@@ -1,0 +1,161 @@
+"""
+tests/test_ai_moderation.py
+Exercises the ACTUAL AiModerationService (JSON parsing, key-pool failover,
+error handling) using a fake client shaped like the real GroqClient — no
+real network calls, no live API key needed, but this is real code under
+test, not a hand-rolled substitute like FakeAi in test_moderation.py.
+"""
+import pytest
+from services.api_pool import ApiKeyPool, is_valid_groq_key_format
+from services.ai_moderation import AiModerationService, Classification
+
+
+class FakeResponse:
+    def __init__(self, text: str):
+        self.text = text
+
+
+class FakeModels:
+    def __init__(self, script):
+        self.script = script  # list of responses/exceptions to return in order
+        self.calls = 0
+
+    async def generate_content(self, model, contents, **extra):
+        item = self.script[min(self.calls, len(self.script) - 1)]
+        self.calls += 1
+        if isinstance(item, Exception):
+            raise item
+        return FakeResponse(item)
+
+
+class FakeAio:
+    def __init__(self, models):
+        self.models = models
+
+
+class FakeClient:
+    def __init__(self, api_key, script):
+        self.api_key = api_key
+        self.aio = FakeAio(FakeModels(script))
+
+
+def make_factory(script):
+    def factory(api_key):
+        return FakeClient(api_key, script)
+    return factory
+
+
+def groq_pool(keys=None):
+    return ApiKeyPool(
+        keys or ["gsk_test_fixture_key"],
+        provider_name="Groq",
+        format_check=is_valid_groq_key_format,
+        format_hint="'gsk_...'",
+    )
+
+
+@pytest.mark.asyncio
+async def test_no_keys_configured_returns_uncertain():
+    pool = ApiKeyPool([])
+    svc = AiModerationService(pool)
+    classification, reason = await svc.classify_name("Anyone")
+    assert classification == Classification.UNCERTAIN
+    assert "not configured" in reason
+
+
+@pytest.mark.asyncio
+async def test_safe_json_response_parsed_correctly():
+    pool = groq_pool()
+    factory = make_factory(['{"classification":"SAFE","category":"none","confidence":0.99,"reason":"normal name"}'])
+    svc = AiModerationService(pool, client_factory=factory)
+    classification, reason = await svc.classify_name("Rahul Kumar")
+    assert classification == Classification.SAFE
+    assert reason == "No disallowed display-name signal detected"
+
+
+@pytest.mark.asyncio
+async def test_response_wrapped_in_markdown_fences_still_parses():
+    pool = groq_pool()
+    factory = make_factory(['```json\n{"classification":"REJECT","category":"abusive_language","confidence":0.97,"reason":"slur"}\n```'])
+    svc = AiModerationService(pool, client_factory=factory)
+    classification, reason = await svc.classify_name("BadName")
+    assert classification == Classification.REJECT
+    assert reason == "Abusive or hateful display-name category"
+
+
+@pytest.mark.asyncio
+async def test_malformed_json_returns_uncertain_not_a_crash():
+    pool = groq_pool()
+    factory = make_factory(["not valid json at all"])
+    svc = AiModerationService(pool, client_factory=factory)
+    classification, reason = await svc.classify_name("Something")
+    assert classification == Classification.UNCERTAIN
+
+
+@pytest.mark.asyncio
+async def test_api_exception_reports_failure_and_returns_uncertain():
+    pool = groq_pool()
+    factory = make_factory([RuntimeError("503 Service Unavailable")])
+    svc = AiModerationService(pool, client_factory=factory)
+    classification, reason = await svc.classify_name("Something")
+    assert classification == Classification.UNCERTAIN
+    # the key should now be in cooldown, not permanently dead, for a transient error
+    health = pool.health_report()
+    assert health["cooldown"] == 1
+    assert health["unhealthy"] == 0
+
+
+@pytest.mark.asyncio
+async def test_invalid_key_error_marks_key_permanently_unhealthy():
+    pool = groq_pool()
+    factory = make_factory([RuntimeError("400 API_KEY_INVALID")])
+    svc = AiModerationService(pool, client_factory=factory)
+    await svc.classify_name("Something")
+    health = pool.health_report()
+    assert health["unhealthy"] == 1
+
+
+@pytest.mark.asyncio
+async def test_double_check_suspicious_again_routes_to_uncertain():
+    pool = groq_pool()
+    factory = make_factory(['{"classification":"SUSPICIOUS","category":"other","confidence":0.70,"reason":"borderline"}'])
+    svc = AiModerationService(pool, client_factory=factory)
+    classification, reason = await svc.double_check("Borderline Name")
+    assert classification == Classification.UNCERTAIN
+
+
+@pytest.mark.asyncio
+async def test_key_pool_failover_when_one_key_in_cooldown():
+    pool = groq_pool(["gsk_test_key_a", "gsk_test_key_b"])
+    # exhaust key-a first
+    bad_status = pool.get_available_key()
+    pool.report_failure(bad_status, "500 transient", cooldown_seconds=999)
+
+    # only key-b should be selectable now
+    available = pool.get_available_key()
+    assert available is not None
+    assert available.key != bad_status.key
+
+
+@pytest.mark.asyncio
+async def test_severe_reject_json_response_is_parsed_for_name_moderation():
+    pool = groq_pool()
+    factory = make_factory([
+        '{"classification":"PERMANENT_BAN","category":"financial_fraud","confidence":0.98,"reason":"clear illegal promotion"}'
+    ])
+    svc = AiModerationService(pool, client_factory=factory)
+    classification, reason = await svc.classify_name("name text")
+    assert classification == Classification.SEVERE_REJECT
+    assert reason == "Financial-fraud promotion category"
+
+
+
+def test_name_prompt_covers_policy_categories_without_country_bias():
+    from services.ai_moderation import MODERATION_PROMPT
+
+    assert "Child sexual exploitation or abuse" in MODERATION_PROMPT
+    assert "malicious cybercrime services" in MODERATION_PROMPT.casefold()
+    assert "hateful/dehumanizing slurs" in MODERATION_PROMPT
+    assert "Every country and nationality may participate" in MODERATION_PROMPT
+    assert "Do not infer illegal intent from a single generic word" in MODERATION_PROMPT
+    assert "Never quote, spell out, transliterate, or explain the prohibited term" in MODERATION_PROMPT

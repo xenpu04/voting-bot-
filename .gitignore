@@ -1,4 +1,4 @@
-# Local environment and credentials
+# Credentials and local configuration
 .env
 .env.*
 !.env.example
@@ -8,15 +8,17 @@ zevix-voting-backup-key.txt
 **/zevix-voting-backup-key.txt
 **/owner-email
 **/api-token
+**/google-client-id
 **/google-client-secret
 **/oauth-login-secret
+**/oauth-signing-key.pem
 **/platform-data-key
 **/*private*.key
 **/*.pem
 **/*.p12
 **/*.pfx
 
-# Python
+# Python and test artifacts
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -24,28 +26,29 @@ __pycache__/
 .ruff_cache/
 .coverage
 htmlcov/
-.tox/
-.nox/
 .venv/
 venv/
-env/
+.tox/
+.nox/
+*.egg-info/
 
-# Runtime and database state
+# Runtime data, databases, logs and backups
 *.sqlite
 *.sqlite3
 *.db
 *.log
-runtime_cache/*
-!runtime_cache/.gitkeep
-**/data/
+bot/runtime_cache/*
+!bot/runtime_cache/.gitkeep
+creator/data/*
+!creator/data/.gitkeep
+vps-manager/data/*
+!vps-manager/data/.gitkeep
 **/backups/
 **/encrypted_backups/
-**/logs/
 
-# Build outputs and local tooling
+# Build and editor outputs
 build/
 dist/
-*.egg-info/
 .DS_Store
 Thumbs.db
 .vscode/

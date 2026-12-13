@@ -1,161 +1,281 @@
-"""Durable Bot-to-Creator event outbox.
+"""Durable, non-blocking projection sync from the Telegram bot to Creator API.
 
-The Bot remains authoritative for votes/campaigns. Creator API outages never
-block vote commits; event payloads are queued in local SQLite and retried.
+The bot's existing TelegramStorage remains authoritative. This outbox only
+projects committed events to the Mini App database and retries after outages.
 """
 from __future__ import annotations
+
 import asyncio
 import json
 import logging
+import os
 import sqlite3
 import time
 import uuid
 from pathlib import Path
+from typing import Any
+
 import httpx
 
-logger = logging.getLogger("creator_sync")
+logger = logging.getLogger(__name__)
 
 
 class CreatorSyncService:
-    def __init__(self, api_url: str = "", ingest_key: str = "", db_path: str = "runtime_cache/creator_outbox.sqlite3"):
+    def __init__(self, api_url: str, ingest_key: str, db_path: str) -> None:
         self.api_url = (api_url or "").rstrip("/")
         self.ingest_key = ingest_key or ""
-        self.db_path = db_path
-        self._conn: sqlite3.Connection | None = None
-        self._flush_lock = asyncio.Lock()
+        self.db_path = Path(db_path)
+        self.enabled = bool(self.api_url and self.ingest_key)
+        self._client: httpx.AsyncClient | None = None
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
 
-    @property
-    def enabled(self) -> bool:
-        return bool(self.api_url and self.ingest_key)
-
-    async def start(self) -> None:
-        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA synchronous=FULL")
-        self._conn.execute("""
-            CREATE TABLE IF NOT EXISTS outbox (
-                id TEXT PRIMARY KEY,
-                event_type TEXT NOT NULL,
+    def _connect(self):
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(self.db_path, timeout=10)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS creator_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id TEXT NOT NULL UNIQUE,
+                path TEXT NOT NULL,
                 payload TEXT NOT NULL,
-                created_at REAL NOT NULL,
                 attempts INTEGER NOT NULL DEFAULT 0,
                 next_attempt_at REAL NOT NULL DEFAULT 0,
-                last_error TEXT NOT NULL DEFAULT ''
+                created_at REAL NOT NULL,
+                sent_at REAL,
+                last_error TEXT
             )
         """)
-        self._conn.commit()
-        self._stop.clear()
+        db.execute("CREATE INDEX IF NOT EXISTS idx_creator_outbox_pending ON creator_outbox(sent_at,next_attempt_at,id)")
+        db.commit()
+        return db
+
+    async def start(self) -> None:
+        if not self.enabled:
+            logger.info("Creator sync disabled: CREATOR_API_URL or CREATOR_EVENT_INGEST_KEY is not set")
+            return
+        await asyncio.to_thread(lambda: self._connect().close())
+        self._client = httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=3.0))
+        self._task = asyncio.create_task(self._run(), name="creator-outbox-worker")
+        logger.info("Creator sync outbox started")
 
     async def close(self) -> None:
         self._stop.set()
-        if self._task is not None:
+        if self._task:
             self._task.cancel()
             try:
                 await self._task
             except asyncio.CancelledError:
                 pass
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        if self._client:
+            await self._client.aclose()
+            self._client = None
 
-    def _enqueue(self, event_type: str, payload: dict) -> str | None:
-        if self._conn is None or not self.enabled:
-            return None
-        event_id = uuid.uuid4().hex
-        self._conn.execute(
-            "INSERT INTO outbox(id,event_type,payload,created_at) VALUES(?,?,?,?)",
-            (event_id, event_type, json.dumps(payload, ensure_ascii=False, default=str), time.time()),
+    async def enqueue(self, path: str, payload: dict[str, Any], event_id: str | None = None) -> None:
+        if not self.enabled:
+            return
+        event_id = event_id or uuid.uuid4().hex
+        serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        def write():
+            db = self._connect()
+            try:
+                db.execute(
+                    "INSERT OR IGNORE INTO creator_outbox(event_id,path,payload,created_at) VALUES(?,?,?,?)",
+                    (event_id, path, serialized, time.time()),
+                )
+                db.commit()
+            finally:
+                db.close()
+        await asyncio.to_thread(write)
+
+    async def enqueue_giveaway(self, rec, host, bot_username: str, channel=None) -> None:
+        data = rec.data
+        channel_id = data.get("channel_id")
+        channel_username = getattr(channel, "username", None) or data.get("channel_username") or ""
+        channel_title = getattr(channel, "title", None) or data.get("channel_title") or ""
+        await self.enqueue(
+            f"/api/internal/giveaways/{rec.id}",
+            {
+                "host_telegram_user_id": str(host.id),
+                "host_first_name": str(getattr(host, "first_name", "Telegram creator") or "Telegram creator")[:80],
+                "host_username": getattr(host, "username", None),
+                "bot_username": str(bot_username or ""),
+                "channel_id": str(channel_id or ""),
+                "channel_username": str(channel_username or "").lstrip("@"),
+                "channel_title": str(channel_title or "")[:160],
+                "title": str(data.get("title") or "Giveaway")[:100],
+                "description": str(data.get("description") or "")[:600],
+                "prize_label": str(data.get("prize") or "")[:100],
+                "ends_at": (
+                    __import__("datetime").datetime.fromtimestamp(float(data.get("end_time")), __import__("datetime").timezone.utc).isoformat()
+                    if data.get("end_time") else ""
+                ),
+                "status": str(data.get("state") or "ACTIVE").lower(),
+                "discoverable": False,
+                "multi_vote_enabled": bool(data.get("multi_vote_enabled", True)),
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(getattr(rec, "created_at", time.time()) or time.time())),
+            },
         )
-        self._conn.commit()
-        return event_id
 
-    async def enqueue_giveaway(self, record, user, bot_username: str, channel=None):
-        return self._enqueue("giveaway.upsert", {
-            "giveaway_id": record.id, "host_id": int(user.id),
-            "host_username": getattr(user, "username", None),
-            "host_name": getattr(user, "full_name", getattr(user, "first_name", "")),
-            "title": record.data.get("title", ""), "description": record.data.get("description", ""),
-            "prize": record.data.get("prize", ""), "channel_id": record.data.get("channel_id"),
-            "channel_title": getattr(channel, "title", None),
-            "channel_username": getattr(channel, "username", None),
-            "required_channels": record.data.get("required_channels", []),
-            "multi_vote_enabled": bool(record.data.get("multi_vote_enabled", True)),
-            "start_time": record.data.get("start_time"), "end_time": record.data.get("end_time"),
-            "state": record.data.get("state", "ACTIVE"),
-            "max_winners": record.data.get("max_winners", 1),
-        })
+    async def enqueue_giveaway_state(self, rec, bot) -> None:
+        """Re-project a campaign after a state transition such as manual/automatic end."""
+        from types import SimpleNamespace
+        host_id = rec.data.get("host_id")
+        if not host_id:
+            return
+        host = SimpleNamespace(id=host_id, first_name="Telegram creator", username=None)
+        channel = None
+        try:
+            channel = await bot.get_chat(rec.data.get("channel_id"))
+        except Exception:
+            pass
+        await self.enqueue_giveaway(rec, host, getattr(bot, "username", "") or "", channel=channel)
 
-    async def enqueue_participant(self, giveaway_id: str, record, user, status: str):
-        return self._enqueue("participant.upsert", {
-            "participant_id": record.id, "giveaway_id": giveaway_id,
-            "telegram_id": int(user.id), "username": getattr(user, "username", None),
-            "display_name": record.data.get("name", ""), "status": status,
-            "votes": int(record.data.get("votes", 0)),
-        })
+    async def enqueue_participant(self, giveaway_id: str, rec, user, status: str) -> None:
+        moderation = {
+            "approved": "approved",
+            "pending_review": "manual_review",
+            "rejected": "rejected",
+            "severe_rejected": "rejected",
+        }.get(status, "pending")
+        safe_name = str(rec.data.get("name") or "Participant")
+        if moderation != "approved":
+            safe_name = "Hidden participant"
+        outcome = "disqualified" if moderation == "rejected" else "pending"
+        await self.enqueue(
+            f"/api/internal/giveaways/{giveaway_id}/participants",
+            {
+                "telegram_user_id": str(user.id),
+                "display_name": safe_name[:100],
+                "username": getattr(user, "username", None),
+                "profile_photo_url": None,
+                "outcome": outcome,
+                "eligible_voter_count": None,
+                "name_moderation_status": moderation,
+            },
+        )
 
-    async def enqueue_vote_details(self, giveaway_id: str, participant, user, vote_id: str):
-        return self._enqueue("vote.created", {
-            "vote_id": vote_id, "giveaway_id": giveaway_id,
-            "participant_id": participant.id, "voter_id": int(user.id),
-            "voter_name": getattr(user, "full_name", ""), "voter_username": getattr(user, "username", None),
-            "created_at": time.time(),
-        })
+    async def enqueue_channel(self, owner, rec, status: str = "connected") -> None:
+        data = rec.data
+        chat_id = data.get("chat_id")
+        if chat_id is None:
+            return
+        await self.enqueue(
+            "/api/internal/channels",
+            {
+                "channel_record_id": str(rec.id),
+                "owner_telegram_user_id": str(owner.id),
+                "owner_first_name": str(getattr(owner, "first_name", "Telegram creator") or "Telegram creator")[:80],
+                "owner_username": getattr(owner, "username", None),
+                "chat_id": str(chat_id),
+                "username": data.get("username"),
+                "title": str(data.get("title") or data.get("username") or chat_id)[:160],
+                "chat_type": "channel",
+                "status": "removed" if status == "removed" else "connected",
+            },
+            event_id=f"channel:{rec.id}:{status}:{int(time.time())}",
+        )
 
-    async def enqueue_channel(self, user, record, action: str):
-        return self._enqueue("channel.changed", {
-            "channel_record_id": record.id, "owner_id": int(user.id),
-            "chat_id": record.data.get("chat_id"), "title": record.data.get("title", ""),
-            "username": record.data.get("username"), "action": action,
-            "status": record.status,
-        })
+    async def enqueue_results(self, giveaway_id: str, participants, winner_ids: set[str]) -> None:
+        """Project final outcomes for approved entries after a winner decision."""
+        for participant in participants:
+            if participant.status != "approved" or participant.data.get("disqualified"):
+                continue
+            telegram_id = str(participant.data.get("telegram_id") or "")
+            if not telegram_id.isdigit():
+                continue
+            outcome = "won" if str(participant.id) in winner_ids else "not_won"
+            await self.enqueue(
+                f"/api/internal/giveaways/{giveaway_id}/participants",
+                {
+                    "telegram_user_id": telegram_id,
+                    "display_name": str(participant.data.get("name") or "Approved participant")[:100],
+                    "username": participant.data.get("username"),
+                    "profile_photo_url": None,
+                    "outcome": outcome,
+                    "eligible_voter_count": None,
+                    "name_moderation_status": "approved",
+                },
+                event_id=f"result:{giveaway_id}:{participant.id}:{outcome}",
+            )
 
-    async def enqueue_results(self, giveaway_id: str, participants, winner_ids: set[str]):
-        return self._enqueue("giveaway.results", {
-            "giveaway_id": giveaway_id,
-            "participants": [
-                {"participant_id": p.id, "status": p.status, "votes": int(p.data.get("votes", 0)),
-                 "winner": str(p.id) in winner_ids}
-                for p in participants
-            ],
-        })
+    async def enqueue_vote_details(self, giveaway_id: str, participant, user, vote_id: str | None = None) -> None:
+        await self.enqueue(
+            f"/api/internal/giveaways/{giveaway_id}/votes",
+            {
+                "event_id": vote_id or uuid.uuid4().hex,
+                "candidate_telegram_user_id": str(participant.data.get("telegram_id")),
+                "is_anonymous": False,
+                "voter_telegram_user_id": str(user.id),
+                "voter_display_name": str(getattr(user, "full_name", "") or "")[:100],
+                "voter_username": getattr(user, "username", None),
+                "voter_profile_photo_url": None,
+            },
+            event_id=vote_id,
+        )
 
-    async def enqueue_giveaway_state(self, record, bot=None):
-        if record is None:
-            return None
-        return self._enqueue("giveaway.state", {
-            "giveaway_id": record.id, "state": record.data.get("state", record.status),
-            "ended_at": record.data.get("ended_at"), "ended_reason": record.data.get("ended_reason"),
-        })
+    async def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                await self.flush_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Creator outbox worker error")
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=2.0)
+            except asyncio.TimeoutError:
+                pass
 
-    async def flush_pending(self, limit: int = 50) -> int:
-        if not self.enabled or self._conn is None:
+    async def flush_once(self, limit: int = 20) -> int:
+        if not self.enabled or not self._client:
             return 0
-        async with self._flush_lock:
-            rows = self._conn.execute(
-                "SELECT id,event_type,payload,attempts FROM outbox WHERE next_attempt_at<=? ORDER BY created_at LIMIT ?",
-                (time.time(), limit),
-            ).fetchall()
-            delivered = 0
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                for event_id, event_type, payload, attempts in rows:
+        def read_rows():
+            db = self._connect()
+            try:
+                rows = db.execute(
+                    "SELECT * FROM creator_outbox WHERE sent_at IS NULL AND next_attempt_at<=? ORDER BY id LIMIT ?",
+                    (time.time(), limit),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                db.close()
+        rows = await asyncio.to_thread(read_rows)
+        sent = 0
+        for row in rows:
+            try:
+                response = await self._client.post(
+                    self.api_url + row["path"],
+                    json=json.loads(row["payload"]),
+                    headers={"X-ZEVIX-INGEST-KEY": self.ingest_key},
+                )
+                if response.status_code >= 400:
+                    raise RuntimeError(f"Creator API HTTP {response.status_code}")
+                def mark_sent():
+                    db = self._connect()
                     try:
-                        response = await client.post(
-                            f"{self.api_url}/internal/events",
-                            headers={"Authorization": f"Bearer {self.ingest_key}", "Idempotency-Key": event_id},
-                            json={"event_id": event_id, "event_type": event_type, "payload": json.loads(payload)},
+                        db.execute("UPDATE creator_outbox SET sent_at=?,last_error=NULL WHERE id=?", (time.time(), row["id"]))
+                        db.commit()
+                    finally:
+                        db.close()
+                await asyncio.to_thread(mark_sent)
+                sent += 1
+            except Exception as exc:
+                attempts = int(row["attempts"]) + 1
+                delay = min(300, 2 ** min(attempts, 8))
+                def mark_retry():
+                    db = self._connect()
+                    try:
+                        db.execute(
+                            "UPDATE creator_outbox SET attempts=?,next_attempt_at=?,last_error=? WHERE id=?",
+                            (attempts, time.time() + delay, str(exc)[:250], row["id"]),
                         )
-                        response.raise_for_status()
-                        self._conn.execute("DELETE FROM outbox WHERE id=?", (event_id,))
-                        delivered += 1
-                    except Exception as exc:
-                        delay = min(3600, 5 * (2 ** min(int(attempts), 9)))
-                        self._conn.execute(
-                            "UPDATE outbox SET attempts=attempts+1,next_attempt_at=?,last_error=? WHERE id=?",
-                            (time.time() + delay, type(exc).__name__, event_id),
-                        )
-                        logger.warning("Creator event %s deferred (%s)", event_type, type(exc).__name__)
-                    self._conn.commit()
-            return delivered
+                        db.commit()
+                    finally:
+                        db.close()
+                await asyncio.to_thread(mark_retry)
+                logger.warning("Creator sync event %s queued for retry", row["event_id"])
+        return sent

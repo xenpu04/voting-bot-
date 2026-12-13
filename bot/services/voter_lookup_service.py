@@ -1,4 +1,23 @@
-"""Owner-only voter profile/history lookup across all giveaways."""
+"""
+services/voter_lookup_service.py
+
+Owner-only "search by Telegram User ID" lookup for the /admin panel.
+Given a Telegram user id, finds every VOTE this person has ever cast,
+across every giveaway, and groups it into one user-centric profile:
+
+    USER ID -> USER PROFILE -> SUMMARY -> THAT USER'S VOTING HISTORY
+
+Deliberately separate from ExportService.voting_details():
+  - ExportService.voting_details() is per-giveaway (needs a giveaway_id),
+    Premium+host gated, and its audit trail also includes host
+    MANUAL_VOTE add/remove actions (spec 67).
+  - This service is global across every giveaway, owner-only, and only
+    about votes a voter themselves cast — a host add/remove isn't
+    something the voter did, so it's excluded here.
+
+Both read from the same underlying VOTE records; nothing is duplicated
+into a new table.
+"""
 from __future__ import annotations
 from storage.record_manager import RecordManager
 
@@ -7,33 +26,48 @@ class VoterLookupService:
     def __init__(self, records: RecordManager):
         self.records = records
 
-    async def lookup(self, telegram_id: int) -> dict | None:
-        user_records = await self.records.find("USER", user_id=int(telegram_id))
-        bot_users = await self.records.find("BOT_USER", user_id=int(telegram_id))
-        votes = await self.records.find("VOTE", voter_id=int(telegram_id))
-        if not user_records and not bot_users and not votes:
+    async def lookup(self, user_id: int) -> dict | None:
+        """Returns None if this user id has never cast a vote anywhere.
+        Otherwise a profile dict with a 'history' list (newest vote
+        first). Never raises on missing/partial data — a deleted
+        giveaway or participant just falls back to '—' rather than
+        crashing the lookup.
+        """
+        votes = await self.records.find("VOTE", voter_id=user_id)
+        if not votes:
             return None
-        profile_rec = user_records[-1] if user_records else (bot_users[-1] if bot_users else None)
-        history = []
-        for vote in votes:
-            giveaway_id = vote.data.get("giveaway_id")
-            participant_id = vote.data.get("participant_id")
-            participant = await self.records.get(participant_id) if participant_id else None
-            giveaway = await self.records.get(giveaway_id) if giveaway_id else None
+
+        history: list[dict] = []
+        for v in votes:
+            participant = await self.records.get(v.data.get("participant_id"))
+            candidate_name = (participant.data.get("name") if participant else None) or "—"
             history.append({
-                "created_at": vote.created_at,
-                "giveaway_id": giveaway_id,
-                "giveaway_title": giveaway.data.get("title", "Unknown") if giveaway else "Unknown",
-                "participant_id": participant_id,
-                "participant_name": participant.data.get("name", "Unknown") if participant else "Unknown",
-                "status": vote.status,
-                "restored": bool(vote.data.get("restored")),
+                "at": v.created_at,
+                "giveaway_id": v.data.get("giveaway_id"),
+                "candidate_name": candidate_name,
+                "status": v.status,
             })
+        # Newest first — a lookup is almost always "what has this person
+        # been doing lately", not a chronological replay.
+        history.sort(key=lambda r: r["at"] or 0, reverse=True)
+
+        # The most recently cast vote carries the freshest snapshot of
+        # this voter's name/username (names/usernames can change; we
+        # never guess or merge across records, just prefer the latest).
+        latest = max(votes, key=lambda v: v.created_at or 0)
+        display_name = (latest.data.get("voter_name") or "").strip() or None
+        username = (latest.data.get("voter_username") or "").strip() or None
+
+        giveaway_ids = {v.data.get("giveaway_id") for v in votes}
+        timestamps = [v.created_at for v in votes if v.created_at]
+
         return {
-            "telegram_id": int(telegram_id),
-            "username": profile_rec.data.get("username") if profile_rec else None,
-            "name": profile_rec.data.get("name") if profile_rec else None,
-            "history": sorted(history, key=lambda item: item["created_at"], reverse=True),
+            "user_id": user_id,
+            "display_name": display_name,
+            "username": username,
             "total_votes": len(votes),
-            "valid_votes": sum(1 for vote in votes if vote.status == "valid"),
+            "unique_giveaways": len(giveaway_ids),
+            "first_vote_at": min(timestamps) if timestamps else None,
+            "last_vote_at": max(timestamps) if timestamps else None,
+            "history": history,
         }

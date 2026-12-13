@@ -1,62 +1,264 @@
-"""Publish approved contestant posts once and refresh their vote cards."""
+"""
+services/contestant_service.py
+
+Publishes an APPROVED participant as a contestant profile in the voting
+channel. This is the piece that was entirely missing from the previous
+build: approval only ever updated a database row and DMed the participant
+— the contestant stayed invisible inside the bot, so nobody could vote for
+them. /publish existed as a manual host command, but nothing called it
+automatically on approval.
+
+Idempotency: publishing is guarded by an atomic find-or-create on a
+CONTESTANT_PUBLISH record keyed by participant_id (see
+storage/telegram_storage.py:save_if_unique, which takes the write lock
+for the whole check-then-write). This means:
+  - two concurrent approvals of the same participant (double-tapped
+    Approve, or an auto-approve racing a manual override) can only ever
+    result in ONE channel post
+  - a bot restart, a repeated background scan, or calling publish() again
+    for an already-published contestant is always a safe no-op
+  - the manual /publish (bulk "catch up") path and the automatic
+    on-approval path share this exact same function, so there is one
+    authoritative implementation, not two competing ones
+"""
 from __future__ import annotations
 import logging
+import time
+from telegram import Bot
 from telegram.error import TelegramError
+from storage.record_manager import RecordManager
+from services.giveaway_service import GiveawayService
+from services.participant_service import ParticipantService
 from utils.formatting import participant_card
-from utils.keyboards import vote_button,disqualified_vote_button
-logger=logging.getLogger("contestant_service")
+from utils.keyboards import vote_button, disqualified_vote_button
+
+logger = logging.getLogger("contestant_service")
+
+
 class ContestantService:
-    def __init__(self,records,giveaway_service,participant_service):
-        self.records=records;self.giveaway_service=giveaway_service;self.participant_service=participant_service
-    async def publish_if_needed(self,bot,giveaway_id,participant_id):
-        participant=await self.records.get(participant_id)
-        giveaway=await self.giveaway_service.get(giveaway_id)
-        if not participant or participant.type!="PARTICIPANT" or participant.status!="approved" or not giveaway:return False
-        claim,created=await self.records.save_if_unique("CONTESTANT_PUBLISH",{"participant_id":participant_id},
-            {"participant_id":participant_id,"giveaway_id":giveaway_id},status="pending")
-        if not created:return claim.status=="done"
-        try:
-            msg=await bot.send_message(chat_id=giveaway.data["channel_id"],
-                text=participant_card(participant.data.get("name",""),participant.id,participant.data.get("votes",0)),
-                parse_mode="HTML",
-                reply_markup=vote_button(giveaway_id,participant_id,participant.data.get("votes",0),getattr(bot,"username",None)))
-        except TelegramError as exc:
-            await self.records.update(claim.id,status="failed",data={"error":type(exc).__name__})
-            logger.warning("Contestant publication failed (%s)",type(exc).__name__)
+    def __init__(self, records: RecordManager, giveaway_service: GiveawayService, participant_service: ParticipantService):
+        self.records = records
+        self.giveaway_service = giveaway_service
+        self.participant_service = participant_service
+
+    async def remove_published_entry(self, bot: Bot, participant_id: str) -> bool:
+        """Remove a rejected participant's public voting-channel message.
+
+        The PARTICIPANT record is retained as an audit trail; only its live
+        publication flags are changed. Missing/already-deleted Telegram posts
+        are treated as successfully absent. Other Telegram failures are
+        logged and reported as False so the moderator sees that cleanup failed.
+        """
+        participant = await self.records.get(participant_id)
+        if participant is None or participant.type != "PARTICIPANT":
             return False
-        await self.records.update(claim.id,status="done",data={"message_id":msg.message_id})
-        await self.records.update(participant_id,data={"published":True,"channel_id":giveaway.data["channel_id"],"message_id":msg.message_id})
+
+        channel_id = participant.data.get("channel_id")
+        message_id = participant.data.get("message_id")
+        removed = not (channel_id and message_id)
+        if channel_id and message_id:
+            try:
+                await bot.delete_message(chat_id=channel_id, message_id=message_id)
+                removed = True
+            except TelegramError as exc:
+                error_text = str(exc).lower()
+                if "message to delete not found" in error_text or "message_id_invalid" in error_text:
+                    removed = True
+                else:
+                    logger.warning(
+                        "Could not remove rejected contestant post %s from channel %s: %s",
+                        participant_id, channel_id, exc,
+                    )
+                    removed = False
+
+        # Preserve the identifiers for audit/debugging while marking the
+        # entry as no longer published. Rejection status remains authoritative
+        # for vote and winner eligibility.
+        await self.records.update(
+            participant_id,
+            data={
+                "published": False,
+                "removed_from_channel": removed,
+                "removed_channel_id": channel_id,
+                "removed_message_id": message_id,
+            },
+        )
+        claims = await self.records.find("CONTESTANT_PUBLISH", participant_id=participant_id)
+        for claim in claims:
+            await self.records.update(
+                claim.id,
+                status="removed" if removed else "remove_failed",
+                data={"removed_at": time.time()},
+            )
+        return removed
+
+    async def publish_if_needed(self, bot: Bot, giveaway_id: str, participant_id: str) -> bool:
+        """Returns True if this call actually published the contestant just
+        now, False if it was already published, not approved, or failed."""
+        participant = await self.records.get(participant_id)
+        if participant is None or participant.type != "PARTICIPANT":
+            return False
+        if participant.status != "approved":
+            return False  # only APPROVED participants ever become contestants
+
+        giveaway = await self.giveaway_service.get(giveaway_id)
+        if giveaway is None:
+            return False
+
+        # Atomic claim: only the caller that actually creates this record
+        # gets to post the channel message. Every other (concurrent or
+        # later) caller sees created=False and does nothing.
+        claim, created = await self.records.save_if_unique(
+            "CONTESTANT_PUBLISH",
+            unique_fields={"participant_id": participant_id},
+            data={"participant_id": participant_id, "giveaway_id": giveaway_id},
+            status="pending",
+        )
+        if not created:
+            return False
+
+        try:
+            msg = await bot.send_message(
+                chat_id=giveaway.data["channel_id"],
+                text=participant_card(participant.data["name"], participant.data["telegram_id"], participant.data.get("votes", 0)),
+                parse_mode="HTML",
+                reply_markup=vote_button(giveaway_id, participant_id, participant.data.get("votes", 0), getattr(bot, "username", None)),
+            )
+        except TelegramError as e:
+            # Channel post genuinely failed (bot not admin, missing Post
+            # Messages right, channel gone, etc.) — release the claim so a
+            # later retry (e.g. host fixes permissions and re-runs the
+            # manual publish) can actually succeed, instead of silently
+            # believing it already worked (spec: no silent false-success).
+            logger.warning("Failed to publish contestant %s to channel %s: %s", participant_id, giveaway.data.get("channel_id"), e)
+            await self.records.update(claim.id, status="failed", data={"error": str(e)[:300]})
+            return False
+
+        await self.records.update(claim.id, status="done", data={"message_id": msg.message_id})
+        await self.participant_service.records.update(
+            participant_id,
+            data={
+                "published": True,
+                "channel_id": giveaway.data["channel_id"],
+                "message_id": msg.message_id,
+            },
+        )
         return True
-    async def publish_all_pending(self,bot,giveaway_id):
-        count=0
-        for p in await self.participant_service.list_for_giveaway(giveaway_id,status="approved"):
-            if await self.publish_if_needed(bot,giveaway_id,p.id):count+=1
+
+    async def publish_all_pending(self, bot: Bot, giveaway_id: str) -> int:
+        """Catch-up publish for any approved-but-not-yet-published entries
+        (e.g. approvals that happened before this feature existed, or a
+        channel-permission failure that needs retrying). Safe to call as
+        often as needed — already-published contestants are always
+        no-ops."""
+        approved = await self.participant_service.list_for_giveaway(giveaway_id, status="approved")
+        count = 0
+        for p in approved:
+            if await self.publish_if_needed(bot, giveaway_id, p.id):
+                count += 1
         return count
-    async def refresh_card(self,bot,participant_id):
-        p=await self.records.get(participant_id)
-        if not p or not p.data.get("channel_id") or not p.data.get("message_id"):return False
+
+    # ------------------------------------------------------------------
+    # Live vote-count refresh
+    # ------------------------------------------------------------------
+    async def refresh_card(self, bot: Bot, participant_id: str) -> bool:
+        """Re-syncs the Vote button on a published contestant's channel
+        card with their current vote count.
+
+        Bug fixed: cast_vote (the public Vote button) always kept its own
+        card in sync because it edits the exact message the tapped
+        callback_query came from — but every OTHER path that changes a
+        participant's vote count (host /addvote, /removevote, /undo, and
+        the membership-leave/rejoin deduction+restoration in
+        services/background_tasks.job_membership_monitor) only ever wrote
+        the new total to storage. None of them touched the channel
+        message, so the "Vote - N" button shown to everyone silently went
+        stale the moment a host adjusted votes manually or a voter left
+        the required channel. Every one of those call sites should call
+        this right after mutating votes.
+
+        No-op (never raises) if the participant was never published, or
+        if the channel post is gone/uneditable (e.g. deleted, or the bot
+        lost Post/Edit rights) — vote totals themselves are already
+        correct in storage regardless of whether the card can be
+        refreshed, so a display-refresh failure must never surface as an
+        error to the caller.
+        """
+        participant = await self.records.get(participant_id)
+        if participant is None or participant.type != "PARTICIPANT":
+            return False
+        channel_id = participant.data.get("channel_id")
+        message_id = participant.data.get("message_id")
+        if not channel_id or not message_id:
+            return False  # never published (or publish failed) — nothing to refresh
+
+        giveaway_id = participant.data.get("giveaway_id")
+        votes = participant.data.get("votes", 0)
         try:
-            await bot.edit_message_reply_markup(chat_id=p.data["channel_id"],message_id=p.data["message_id"],
-                reply_markup=vote_button(p.data.get("giveaway_id"),p.id,p.data.get("votes",0),getattr(bot,"username",None)))
-            return True
-        except TelegramError:return False
-    async def remove_published_entry(self,bot,participant_id):
-        p=await self.records.get(participant_id)
-        if not p:return False
-        try:
-            if p.data.get("channel_id") and p.data.get("message_id"):
-                await bot.delete_message(chat_id=p.data["channel_id"],message_id=p.data["message_id"])
-        except TelegramError:pass
-        await self.records.update(participant_id,data={"published":False})
+            await bot.edit_message_reply_markup(
+                chat_id=channel_id,
+                message_id=message_id,
+                reply_markup=vote_button(giveaway_id, participant_id, votes, getattr(bot, "username", None)),
+            )
+        except TelegramError as e:
+            logger.warning(
+                "Could not refresh vote card for participant %s in channel %s: %s",
+                participant_id, channel_id, e,
+            )
+            return False
         return True
-    async def _set_disqualified_card(self,bot,participant_id,disqualified):
-        p=await self.records.get(participant_id)
-        if not p or not p.data.get("channel_id") or not p.data.get("message_id"):return False
-        markup=disqualified_vote_button(p.data.get("giveaway_id"),p.id) if disqualified else vote_button(p.data.get("giveaway_id"),p.id,p.data.get("votes",0),getattr(bot,"username",None))
-        text=participant_card(p.data.get("name",""),p.id,p.data.get("votes",0),disqualified)
+
+    # ------------------------------------------------------------------
+    # Disqualify / Undisqualify — live channel card update
+    # ------------------------------------------------------------------
+    async def _set_disqualified_card(self, bot: Bot, participant_id: str, disqualified: bool) -> bool:
+        """Shared implementation for mark_disqualified/mark_requalified.
+        Edits BOTH the card text (struck-through name when disqualified)
+        and the button (swapped to an inert 'Voting Closed' button, or
+        back to the live Vote button) on the participant's published
+        channel post. No-op (never raises) if they were never published —
+        the disqualified flag on the PARTICIPANT record itself is still
+        the real enforcement point (see VoteService.cast_vote); this is
+        only the visible channel reflection of it."""
+        participant = await self.records.get(participant_id)
+        if participant is None or participant.type != "PARTICIPANT":
+            return False
+        channel_id = participant.data.get("channel_id")
+        message_id = participant.data.get("message_id")
+        if not channel_id or not message_id:
+            return False  # never published — nothing in the channel to update
+
+        giveaway_id = participant.data.get("giveaway_id")
+        votes = participant.data.get("votes", 0)
+        name = participant.data.get("name", "")
+        telegram_id = participant.data.get("telegram_id")
+
+        text = participant_card(name, telegram_id, votes, disqualified=disqualified)
+        markup = (
+            disqualified_vote_button(giveaway_id, participant_id)
+            if disqualified
+            else vote_button(giveaway_id, participant_id, votes, getattr(bot, "username", None))
+        )
         try:
-            await bot.edit_message_text(chat_id=p.data["channel_id"],message_id=p.data["message_id"],text=text,parse_mode="HTML",reply_markup=markup)
-            return True
-        except TelegramError:return False
-    async def mark_disqualified(self,bot,participant_id):return await self._set_disqualified_card(bot,participant_id,True)
-    async def mark_requalified(self,bot,participant_id):return await self._set_disqualified_card(bot,participant_id,False)
+            await bot.edit_message_text(
+                chat_id=channel_id, message_id=message_id,
+                text=text, parse_mode="HTML", reply_markup=markup,
+            )
+        except TelegramError as e:
+            logger.warning(
+                "Could not update disqualification card for participant %s in channel %s: %s",
+                participant_id, channel_id, e,
+            )
+            return False
+        return True
+
+    async def mark_disqualified(self, bot: Bot, participant_id: str) -> bool:
+        """Shows the participant's channel card struck through and swaps
+        their Vote button for an inert 'Disqualified' one — called right
+        after ParticipantService.disqualify()."""
+        return await self._set_disqualified_card(bot, participant_id, disqualified=True)
+
+    async def mark_requalified(self, bot: Bot, participant_id: str) -> bool:
+        """Restores the normal (non-struck-through) card and live Vote
+        button — called right after ParticipantService.undisqualify()."""
+        return await self._set_disqualified_card(bot, participant_id, disqualified=False)

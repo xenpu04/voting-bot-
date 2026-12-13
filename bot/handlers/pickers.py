@@ -4,7 +4,10 @@ handlers/pickers.py
 The "no copy-paste" layer: every place the bot previously needed a typed
 giveaway_id or participant_id now has a button-driven equivalent here.
 Users tap a giveaway from a list; hosts tap a participant from a list;
-vote amounts are typed after choosing a participant.
+vote amounts are quick-pick buttons with a "custom amount" fallback for
+anything not covered by the presets (title/description/prize text still
+has to be typed — there's no way around free-text content — but no ID is
+ever typed or pasted anywhere in the app now).
 """
 from __future__ import annotations
 from utils.telegram_helpers import safe_edit
@@ -23,7 +26,7 @@ from handlers import host as host_handlers
 
 async def giveaway_selected_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    action, args = decode(query.data)
+    action, args = decode(query.data)  # action = "pg_dash" / "pg_publish" / "pg_addv" / etc.
     ctx_code = action.split("_", 1)[1]
     giveaway_id = args[0]
 
@@ -41,7 +44,7 @@ async def giveaway_selected_callback(update: Update, context: ContextTypes.DEFAU
             return
         analytics = context.bot_data["analytics"]
         stats = await analytics.giveaway_stats(giveaway_id)
-        await safe_edit(query,
+        await safe_edit(query, 
             dashboard_text(giveaway.data.get("title", ""), stats),
             parse_mode="HTML", reply_markup=host_dashboard(giveaway_id),
         )
@@ -66,7 +69,7 @@ async def giveaway_selected_callback(update: Update, context: ContextTypes.DEFAU
             await query.answer("No approved participants yet.", show_alert=True)
             return
         verb = "add votes to" if ctx_code == "addv" else "remove votes from"
-        await safe_edit(query,
+        await safe_edit(query, 
             f"{'➕' if ctx_code == 'addv' else '➖'} Pick a participant to {verb}:",
             reply_markup=participant_picker(participants, giveaway_id, f"pp_{ctx_code}"),
         )
@@ -104,14 +107,28 @@ async def giveaway_selected_callback(update: Update, context: ContextTypes.DEFAU
             text = leaderboard.format_free(ranked)
         await safe_edit(query, text, parse_mode="HTML", reply_markup=back_home())
         await query.answer()
+
     else:
         await query.answer("Unknown action.", show_alert=True)
 
 
 async def participant_selected_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Pick a participant, then go straight to typing the vote count."""
+    """Pick a participant, then go straight to typing the vote count.
+
+    There used to be an in-between step here: a grid of quick-pick amount
+    buttons (-1/-5/-10/-25/-50/-100) built by utils.keyboards.amount_picker.
+    That step is removed — the host already knows the number they want to
+    add or remove, so a picker of preset numbers doesn't help and only adds
+    an extra tap. It was also broken: each preset button encoded
+    (giveaway_id, participant_id, amount) into its callback_data, but the
+    handler that read it back (the old vote_amount_callback) unpacked FOUR
+    values from a THREE-item list — args[3] didn't exist — so tapping any
+    preset raised an IndexError, which is why votes never actually got
+    added and the user saw "Something went wrong. Please try again."
+    Typing the number, as below, sidesteps that broken path entirely.
+    """
     query = update.callback_query
-    action, args = decode(query.data)
+    action, args = decode(query.data)  # action = "pp_addv" or "pp_remv"
     giveaway_id, participant_id = args[0], args[1]
     direction = "a" if action == "pp_addv" else "r"
 
@@ -125,7 +142,7 @@ async def participant_selected_callback(update: Update, context: ContextTypes.DE
     context.user_data["awaiting_vote_amount"] = {
         "direction": direction, "giveaway_id": giveaway_id, "participant_id": participant_id,
     }
-    await safe_edit(query,
+    await safe_edit(query, 
         f"✏️ Send the number of votes to {verb} as a message.",
         reply_markup=back_home(),
     )
@@ -136,6 +153,7 @@ async def giveaways_menu_action_callback(update: Update, context: ContextTypes.D
     """Handles the 🎁 Giveaways submenu's Create / Manage / Join buttons."""
     query = update.callback_query
     action, _ = decode(query.data)
+
     if action == "gw_create":
         from handlers.giveaway_wizard import start_wizard
         await start_wizard(update, context)
@@ -147,7 +165,7 @@ async def giveaways_menu_action_callback(update: Update, context: ContextTypes.D
         if not giveaways:
             await query.answer("You don't host any giveaways yet — tap 🎁 Create to start one.", show_alert=True)
             return
-        await safe_edit(query,
+        await safe_edit(query, 
             "🗂 <b>Pick a giveaway to manage:</b>", parse_mode="HTML",
             reply_markup=giveaway_picker(giveaways[:20], "pg_dash"),
         )
@@ -162,10 +180,12 @@ async def handle_custom_vote_amount_text(update: Update, context: ContextTypes.D
     pending = context.user_data.get("awaiting_vote_amount")
     if pending is None:
         return False
+
     ok, amount, err = validate_vote_amount(update.message.text)
     if not ok:
         await update.message.reply_text(f"❌ {err} Try again.")
         return True
+
     vote_service = context.bot_data["vote_service"]
     context.user_data.pop("awaiting_vote_amount", None)
     try:

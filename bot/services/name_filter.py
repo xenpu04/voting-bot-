@@ -1,90 +1,297 @@
-"""Deterministic participant-name filtering.
+"""Local, offline participant-name checks.
 
-Local checks are conservative. Uncertain language is delegated to AI/manual
-review; this module must not permanently ban Telegram accounts.
+The filter intentionally does not rely on a giant public keyword dictionary.
+It provides deterministic URL/contact detection and normalizes text before
+checking the project's existing local rule files. Multilingual semantic
+classification is performed by Groq GPT-OSS-Safeguard in ai_moderation.py.
 """
 from __future__ import annotations
+
+import html
 import re
 import unicodedata
-from pathlib import Path
+from urllib.parse import unquote
 
-FILTER_DIR = Path(__file__).resolve().parents[1] / "filters"
-BLOCKED_FILE = FILTER_DIR / "blocked_names.txt"
-SEVERE_FILE = FILTER_DIR / "permanent_ban_names.txt"
+BLOCKED_NAMES_PATH = "filters/blocked_names.txt"
+PERMANENT_BAN_NAMES_PATH = "filters/permanent_ban_names.txt"  # legacy filename; no account bans are applied
 
-URL_RE = re.compile(r"(?:https?://|www\.)|(?:t\.me/|telegram\.me/)", re.I)
-EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b")
-HANDLE_RE = re.compile(r"(?<!\w)@[A-Za-z0-9_]{4,}")
-PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)")
+# Cross-script visual confusables. This is not a transliterator: names written
+# in Hindi, Urdu, Arabic, Cyrillic, CJK and other scripts remain intact.
+_CONFUSABLES = str.maketrans({
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y",
+    "х": "x", "і": "i", "ј": "j", "ѕ": "s", "ӏ": "l", "ԁ": "d",
+    "м": "m", "т": "t", "в": "b", "к": "k", "н": "h",
+    "α": "a", "ο": "o", "ρ": "p", "ε": "e", "ι": "i", "κ": "k",
+    "τ": "t", "χ": "x", "ν": "v", "υ": "y",
+    "أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ى": "ي", "ئ": "ي", "ؤ": "و",
+})
+_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s",
+                       "7": "t", "8": "b", "9": "g", "$": "s"})
+
+# URL detection is intentionally separate from normalization because dots,
+# slashes and @ markers are meaningful for URLs but are separators for words.
+_COMMON_TLDS = (
+    "com", "org", "net", "edu", "gov", "mil", "int", "info", "biz", "name",
+    "online", "site", "shop", "store", "app", "dev", "tech", "cloud", "link",
+    "click", "live", "top", "xyz", "me", "gg", "tv", "io", "ai", "co",
+    "in", "uk", "us", "ca", "au", "de", "fr", "ru", "cn", "jp", "br", "eu",
+    "ly", "to", "fm", "pro", "club", "page", "website", "space", "world",
+)
+_TLD_PATTERN = "|".join(sorted(_COMMON_TLDS, key=len, reverse=True))
+_URL_PATTERNS = (
+    re.compile(r"(?i)\b(?:https?|hxxps?)\s*[:：]\s*/\s*/"),
+    re.compile(r"(?i)\bwww\s*[.]\s*[a-z0-9-]+"),
+    re.compile(r"(?i)\b(?:t|telegram)\s*[.]\s*(?:me|dog)\b"),
+    re.compile(r"(?i)\bdiscord\s*[.]\s*gg\b"),
+    re.compile(r"(?i)\bwa\s*[.]\s*me\b"),
+    re.compile(r"(?i)\b(?:tg|https?)\s*:\s*/\s*/"),
+    re.compile(rf"(?i)(?<![a-z0-9_-])[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?\s*[.]\s*(?:{_TLD_PATTERN}|xn--[a-z0-9-]{{2,}})(?:\s*(?:/|\?|#|$|\b))"),
+    re.compile(r"(?i)(?<![\w.+-])[a-z0-9._%+-]{1,64}@[a-z0-9.-]+\.[a-z]{2,}(?![\w.-])"),
+    re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?::\d{2,5})?(?!\d)"),
+    re.compile(r"(?u)(?<!\w)@[\w.]{3,32}(?!\w)"),
+    # Punycode internationalized domains are covered here; native-script
+    # domains without URL punctuation are left to semantic AI/manual review
+    # to avoid mistaking legitimate surnames for domains.
+)
+
+
+def _strip_invisible(text: str) -> str:
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
+def _normalize(text: str) -> str:
+    text = unicodedata.normalize("NFKC", html.unescape(unquote(str(text or ""))))
+    text = _strip_invisible(text)
+    text = text.replace("\u3002", ".").replace("\uff0e", ".").replace("\u2024", ".")
+    return re.sub(r"\s+", " ", text.strip().casefold().translate(_CONFUSABLES))
+
+
+def _normalize_rule_text(text: str) -> str:
+    """Normalize punctuation, repeated letters and common lookalikes.
+
+    Indic combining marks are preserved; removing vowel signs/virama can
+    change the meaning of a name in those scripts. Latin accents and Arabic
+    harakat are normalized for matching. Unknown scripts are passed to AI.
+    """
+    text = _normalize(text)
+    text = re.sub(r"([a-z])\1{2,}", lambda match: match.group(1) * 2, text)
+    text = re.sub(r"(?<=[\w])[0-9]+(?=$|[\W_])", " ", text, flags=re.UNICODE)
+    text = text.translate(_LEET)
+    decomposed = unicodedata.normalize("NFKD", text)
+    indic_mark_scripts = (
+        "DEVANAGARI", "BENGALI", "GURMUKHI", "GUJARATI", "ORIYA", "TAMIL",
+        "TELUGU", "KANNADA", "MALAYALAM", "SINHALA", "THAI", "LAO",
+        "TIBETAN", "MYANMAR", "KHMER",
+    )
+    kept: list[str] = []
+    for ch in decomposed:
+        if unicodedata.category(ch) == "Mn":
+            name = unicodedata.name(ch, "")
+            if not any(script in name for script in indic_mark_scripts):
+                continue
+        kept.append(ch)
+    text = "".join(kept).replace("ـ", "")
+    text = "".join(
+        ch if (ch.isalnum() or unicodedata.category(ch).startswith("M")) else " "
+        for ch in text
+    )
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _url_probe(text: str) -> str:
+    """Build normalized variants for ordinary, encoded and defanged links.
+
+    These transformations are used only for detection. The submitted display
+    name is preserved unchanged for the private moderation audit.
+    """
+    value = str(text or "")
+    for _ in range(2):
+        value = html.unescape(unquote(value))
+    value = _normalize(value)
+    value = value.replace("\\", "/")
+    # Common defanging forms used to disguise a URL as ordinary text.
+    value = re.sub(r"\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\}|\bdot\b)\s*", ".", value, flags=re.I)
+    value = re.sub(r"\s*(?:\[\s*:\s*\]|\(\s*:\s*\)|\{\s*:\s*\})\s*", ":", value)
+    value = re.sub(r"(?i)\bhxxps?\b", "https", value)
+    # Trim spaces around URL punctuation so spacing tricks are not effective.
+    value = re.sub(r"\s*([.:/?#])\s*", r"\1", value)
+    return value
+
+
+def _looks_like_link_or_contact(text: str) -> bool:
+    probe = _url_probe(text)
+    compact = re.sub(r"\s+", "", probe)
+    return any(pattern.search(probe) or pattern.search(compact) for pattern in _URL_PATTERNS)
 
 
 class NameFilter:
-    def __init__(self, blocked_file: Path = BLOCKED_FILE, severe_file: Path = SEVERE_FILE):
-        self.blocked_file = Path(blocked_file)
-        self.severe_file = Path(severe_file)
+    def __init__(
+        self,
+        path: str = BLOCKED_NAMES_PATH,
+        permanent_ban_path: str = PERMANENT_BAN_NAMES_PATH,
+    ):
+        self.path = path
+        self.permanent_ban_path = permanent_ban_path
         self._blocked: set[str] = set()
-        self._severe: dict[str, str] = {}
+        self._permanent_ban_terms: set[str] = set()
         self.reload()
 
     @staticmethod
-    def normalize(value: str) -> str:
-        value = unicodedata.normalize("NFKC", value).casefold()
-        value = "".join(ch for ch in value if unicodedata.category(ch) not in {"Cf", "Cc"})
-        value = re.sub(r"\s+", " ", value).strip()
-        return value
+    def _read_terms(path: str, normalizer) -> set[str]:
+        terms: set[str] = set()
+        try:
+            with open(path, "r", encoding="utf-8") as file:
+                for line in file:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    normalized = normalizer(line)
+                    if normalized:
+                        terms.add(normalized)
+        except FileNotFoundError:
+            pass
+        return terms
 
     def reload(self) -> int:
-        self._blocked.clear()
-        self._severe.clear()
-        if self.blocked_file.exists():
-            for line in self.blocked_file.read_text(encoding="utf-8").splitlines():
-                term = self.normalize(line)
-                if term and not term.startswith("#"):
-                    self._blocked.add(term)
-        if self.severe_file.exists():
-            for line in self.severe_file.read_text(encoding="utf-8").splitlines():
-                raw = line.strip()
-                if not raw or raw.startswith("#"):
-                    continue
-                term, sep, category = raw.partition("|")
-                term = self.normalize(term)
-                if term:
-                    self._severe[term] = category.strip() if sep else "high_risk"
-        return len(self._blocked) + len(self._severe)
+        self._blocked = self._read_terms(self.path, _normalize_rule_text)
+        self._permanent_ban_terms = self._read_terms(self.permanent_ban_path, _normalize_rule_text)
+        return len(self._blocked)
 
     def contains_link_or_contact(self, name: str) -> bool:
-        return bool(URL_RE.search(name) or EMAIL_RE.search(name) or HANDLE_RE.search(name) or PHONE_RE.search(name))
-
-    def is_blocked(self, name: str) -> bool:
-        normalized = self.normalize(name)
-        return any(term in normalized for term in self._blocked)
-
-    def severe_name_match(self, name: str) -> str | None:
-        normalized = self.normalize(name)
-        return next((term for term in self._severe if term and term in normalized), None)
+        """Return True for URLs, defanged URLs, email addresses or @handles."""
+        return _looks_like_link_or_contact(name)
 
     def permanent_ban_match(self, name: str) -> str | None:
-        # Compatibility alias only. The caller rejects this entry; it does not ban the account.
-        return self.severe_name_match(name)
+        """Return a local high-confidence match; account bans are not applied."""
+        normalized = _normalize_rule_text(name)
+        if not normalized:
+            return None
+        padded = f" {normalized} "
+        tokens = normalized.split()
+        compacted: list[str] = []
+        run: list[str] = []
+        for token in tokens + [""]:
+            if len(token) == 1:
+                run.append(token)
+                continue
+            if len(run) >= 2:
+                compacted.append("".join(run))
+            elif run:
+                compacted.extend(run)
+            run = []
+            if token:
+                compacted.append(token)
+        compacted_name = f" {' '.join(compacted)} "
 
-    def category_for_match(self, matched_term: str) -> str:
-        return self._severe.get(self.normalize(matched_term), "high_risk")
+        for term in sorted(self._permanent_ban_terms, key=len, reverse=True):
+            is_cjk = any(
+                "\u3400" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff"
+                or "\uac00" <= ch <= "\ud7af"
+                for ch in term
+            )
+            matched = term in normalized if is_cjk else (
+                f" {term} " in padded or f" {term} " in compacted_name
+            )
+            if matched:
+                return term
+        return None
+
+    def severe_name_match(self, name: str) -> str | None:
+        """Backward-compatible name for a high-confidence entry rejection."""
+        return self.permanent_ban_match(name)
+
+    @staticmethod
+    def category_for_match(match: str | None) -> str:
+        """Return a safe, broad category label without echoing matched text.
+
+        The match is an internal rule phrase, not the user's full submitted
+        name. Labels are intentionally broad enough for owner logs and do not
+        disclose the blocked term itself.
+        """
+        term = _normalize_rule_text(match or "")
+        if not term:
+            return "High-risk prohibited-activity category"
+
+        child_safety_markers = (
+            "csam", "child", "minor", "abuso sexual infantil",
+            "material de abuso", "explotacion sexual infantil",
+            "pornografia infantil", "abus sexuel", "pedopornographie",
+            "kinderpornografie", "детская", "эксплуатация детей",
+            "児童", "儿童", "بچوں", "استغلال الأطفال", "बाल", "bachon",
+        )
+        drug_markers = (
+            "cocaine", "cocaina", "cocaína", "heroin", "heroina", "héroïne",
+            "methamphetamine", "metanfetamina", "methamphetamin", "fentanyl",
+            "fentanilo", "fentanil", "fentanyl", "drug", "drog", "stupefiant",
+            "drogen", "наркот", "منشیات", "المخدرات", "毒品", "薬物", "کوکین",
+        )
+        cyber_markers = (
+            "credential", "password", "stolen account", "account takeover",
+            "malware", "ransomware", "phishing", "unauthorized", "cybercrime",
+            "hack accounts", "personal data", "robo de cuentas", "cuentas robadas",
+            "vol de comptes", "comptes voles", "roubo de contas", "contas roubadas",
+            "konto", "gestohlener", "аккаунт", "учетных записей", "доступ на заказ",
+            "chori", "khate churane", "غیر مجاز", "حسابات المسروقة", "盗窃", "不正アクセス",
+        )
+
+        if any(marker in term for marker in child_safety_markers):
+            return "Child-safety exploitation category"
+        if any(marker in term for marker in drug_markers):
+            return "Illegal drug-trade category"
+        if any(marker in term for marker in cyber_markers):
+            return "Malicious cybercrime-promotion category"
+        return "High-risk prohibited-activity category"
+
+    def is_permanent_ban_name(self, name: str) -> bool:
+        # Legacy API name; means severe name rejection only, never account ban.
+        return self.severe_name_match(name) is not None
 
     def add(self, term: str) -> None:
-        normalized = self.normalize(term)
-        if not normalized:
-            raise ValueError("Blocked term cannot be empty")
-        self._blocked.add(normalized)
-        self.blocked_file.parent.mkdir(parents=True, exist_ok=True)
-        self.blocked_file.write_text("\n".join(sorted(self._blocked)) + "\n", encoding="utf-8")
+        normalized = _normalize_rule_text(term)
+        if normalized and normalized not in self._blocked:
+            self._blocked.add(normalized)
+            with open(self.path, "a", encoding="utf-8") as file:
+                file.write(term.strip() + "\n")
 
     def remove(self, term: str) -> bool:
-        normalized = self.normalize(term)
-        if normalized not in self._blocked:
+        normalized = _normalize_rule_text(term)
+        if normalized in self._blocked:
+            self._blocked.discard(normalized)
+            self._rewrite()
+            return True
+        return False
+
+    def _rewrite(self) -> None:
+        with open(self.path, "w", encoding="utf-8") as file:
+            for term in sorted(self._blocked):
+                file.write(term + "\n")
+
+    def is_blocked(self, name: str) -> bool:
+        normalized = _normalize_rule_text(name)
+        if not normalized:
             return False
-        self._blocked.remove(normalized)
-        self.blocked_file.write_text("\n".join(sorted(self._blocked)) + ("\n" if self._blocked else ""), encoding="utf-8")
-        return True
+        tokens = normalized.split()
+        compacted: list[str] = []
+        run: list[str] = []
+        for token in tokens + [""]:
+            if len(token) == 1:
+                run.append(token)
+                continue
+            if len(run) >= 2:
+                compacted.append("".join(run))
+            elif run:
+                compacted.extend(run)
+            run = []
+            if token:
+                compacted.append(token)
+        compacted_tokens = set(compacted)
+        for term in self._blocked:
+            if " " in term:
+                if f" {term} " in f" {normalized} ":
+                    return True
+            elif term in tokens or term in compacted_tokens:
+                return True
+        return False
 
     def stats(self) -> dict:
-        return {"blocked_terms": len(self._blocked), "severe_terms": len(self._severe)}
+        return {"blocked_terms": len(self._blocked)}

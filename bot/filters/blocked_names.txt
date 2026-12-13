@@ -1,0 +1,4 @@
+admin
+bot owner
+moderator
+telegram support

@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#101310">
+  <meta name="theme-color" content="#101613">
+  <meta name="color-scheme" content="dark">
   <title>ZEVIX Creator</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -12,109 +13,191 @@
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
-  <div class="app-shell" id="appShell">
-    <aside class="sidebar">
-      <a class="brand" href="#" data-page="overview" aria-label="ZEVIX Creator home">
-        <span class="brand-mark">Z</span><span class="brand-copy"><strong>ZEVIX</strong><small>CREATOR STUDIO</small></span>
-      </a>
-      <div class="side-label">WORKSPACE</div>
-      <nav class="side-nav" aria-label="Main navigation">
-        <button class="nav-item active" data-page="overview"><span class="nav-icon">⌂</span>Overview</button>
-        <button class="nav-item" data-page="campaigns"><span class="nav-icon">◈</span>Events</button>
-        <button class="nav-item" data-page="discover"><span class="nav-icon">⌕</span>Discover</button>
-        <button class="nav-item" data-page="activity"><span class="nav-icon">↗</span>My activity</button>
-        <button class="nav-item" data-page="channels"><span class="nav-icon">◎</span>Channels</button>
-      </nav>
-      <div class="side-label side-label-gap">ACCOUNT</div>
-      <nav class="side-nav">
-        <button class="nav-item" data-page="plans"><span class="nav-icon">◇</span>Plans</button>
-        <button class="nav-item" data-page="support"><span class="nav-icon">↗</span>Support</button>
-        <button class="nav-item" data-page="profile"><span class="nav-icon">○</span>Profile</button>
-        <button class="nav-item owner-only hidden" data-page="owner"><span class="nav-icon">⬡</span>Owner console</button>
-      </nav>
-      <div class="sidebar-bottom">
-        <div class="sidebar-status"><span class="status-dot"></span><span>Connected to Telegram</span></div>
-        <div class="sidebar-user"><div class="avatar" id="sideAvatar">—</div><div class="user-meta"><strong id="sideName">Loading profile</strong><small id="sideUsername">Telegram account</small></div></div>
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar">
+    <a class="brand" href="#" data-page="overview" aria-label="ZEVIX Creator home">
+      <span class="brand-mark">Z</span><span class="brand-copy"><strong>ZEVIX</strong><small>CREATOR STUDIO</small></span>
+    </a>
+    <div class="nav-label">WORKSPACE</div>
+    <nav class="main-nav">
+      <button class="nav-item active" data-page="overview"><span class="nav-icon" data-icon="grid"></span><span>Overview</span></button>
+      <button class="nav-item" data-page="discover"><span class="nav-icon" data-icon="compass"></span><span>Discover</span></button>
+      <button class="nav-item" data-page="campaigns"><span class="nav-icon" data-icon="layers"></span><span>Campaigns</span></button>
+      <button class="nav-item" data-page="bot"><span class="nav-icon" data-icon="bot"></span><span>Bot manager</span></button>
+      <button class="nav-item" data-page="channels"><span class="nav-icon" data-icon="radio"></span><span>Channels</span></button>
+      <button class="nav-item" data-page="activity"><span class="nav-icon" data-icon="activity"></span><span>My activity</span></button>
+    </nav>
+    <div class="nav-label nav-label-spaced">ACCOUNT</div>
+    <nav class="main-nav">
+      <button class="nav-item" data-page="features"><span class="nav-icon" data-icon="sliders"></span><span>Features</span></button>
+      <button class="nav-item" data-page="premium"><span class="nav-icon" data-icon="spark"></span><span>Premium</span></button>
+      <button class="nav-item" data-page="support"><span class="nav-icon" data-icon="life"></span><span>Support</span></button>
+      <button class="nav-item" data-page="promo"><span class="nav-icon" data-icon="ticket"></span><span>Promo code</span></button>
+      <button class="nav-item owner-nav hidden" data-page="owner"><span class="nav-icon" data-icon="shield"></span><span>Master console</span></button>
+    </nav>
+    <div class="sidebar-footer">
+      <div class="secure-mark"><span class="secure-dot"></span><span>Telegram identity protection</span></div>
+      <div class="side-profile" id="sideProfile">
+        <div class="avatar avatar-small" id="sideAvatar">Z</div>
+        <div class="side-profile-copy"><strong id="sideName">Open in Telegram</strong><small id="sideHandle">Profile detection</small></div>
+        <span class="side-chevron">···</span>
       </div>
-    </aside>
+    </div>
+  </aside>
 
-    <main class="main-area">
-      <header class="topbar">
-        <button class="mobile-menu" id="mobileMenu" aria-label="Open navigation">☰</button>
-        <div class="breadcrumb"><span>Creator Studio</span><b>/</b><strong id="pageTitle">Overview</strong></div>
-        <div class="topbar-actions">
-          <button class="icon-button" id="refreshButton" aria-label="Refresh data" title="Refresh">↻</button>
-          <button class="icon-button" id="themeButton" aria-label="Toggle theme" title="Appearance">◐</button>
-          <div class="avatar small-avatar" id="topAvatar">—</div>
+  <main class="main-area">
+    <header class="topbar">
+      <button class="icon-button mobile-only" id="menuButton" aria-label="Open navigation"><span data-icon="menu"></span></button>
+      <div class="breadcrumbs"><span>Workspace</span><i>/</i><strong id="pageCrumb">Overview</strong></div>
+      <div class="topbar-actions">
+        <div class="language-control">
+          <label class="visually-hidden" for="languageSelect">Interface language</label>
+          <select id="languageSelect" aria-label="Interface language" disabled>
+            <option value="en">English</option>
+          </select>
+          <button class="language-retry" id="retryLanguagesButton" type="button" title="Retry language service" aria-label="Retry language service">↻</button>
         </div>
-      </header>
-
-      <div class="content-wrap">
-        <section class="page active" id="page-overview">
-          <div class="welcome-row">
-            <div><p class="eyebrow">CREATOR WORKSPACE</p><h1>Good to see you, <span id="welcomeName">Creator</span></h1><p class="subheading">Your campaigns and activity, in one place.</p></div>
-            <div class="welcome-actions"><button class="button button-secondary" data-page="discover">Explore campaigns <span>↗</span></button><a class="button button-primary" id="openBotButton" href="#">Open bot <span>↗</span></a></div>
-          </div>
-          <div class="metric-grid">
-            <article class="metric-card"><div class="metric-label">My campaigns <span class="metric-symbol">◈</span></div><div class="metric-value" id="metricCampaigns">—</div><div class="metric-foot">Created from your bot account</div></article>
-            <article class="metric-card"><div class="metric-label">Active campaigns <span class="metric-symbol">◉</span></div><div class="metric-value" id="metricActive">—</div><div class="metric-foot">Currently accepting activity</div></article>
-            <article class="metric-card"><div class="metric-label">My entries <span class="metric-symbol">◇</span></div><div class="metric-value" id="metricEntries">—</div><div class="metric-foot">Your giveaway participation</div></article>
-            <article class="metric-card"><div class="metric-label">Votes cast <span class="metric-symbol">↗</span></div><div class="metric-value" id="metricVotes">—</div><div class="metric-foot">Recorded by the Telegram bot</div></article>
-          </div>
-          <div class="section-heading"><div><p class="eyebrow">YOUR WORK</p><h2>Recent campaigns</h2></div><button class="text-button" data-page="campaigns">View all <span>→</span></button></div>
-          <div class="campaign-grid" id="overviewCampaigns"></div>
-        </section>
-
-        <section class="page" id="page-campaigns">
-          <div class="page-heading"><div><p class="eyebrow">YOUR CAMPAIGNS</p><h1>Events</h1><p class="subheading">Campaign information synced from your voting bot.</p></div><a class="button button-primary" id="createFromCampaigns" href="#">Create in bot <span>↗</span></a></div>
-          <div class="filter-row"><button class="filter-chip active" data-campaign-filter="all">All</button><button class="filter-chip" data-campaign-filter="ACTIVE">Active</button><button class="filter-chip" data-campaign-filter="ENDED">Ended</button></div>
-          <div class="campaign-grid" id="campaignList"></div>
-        </section>
-
-        <section class="page" id="page-discover">
-          <div class="page-heading"><div><p class="eyebrow">COMMUNITY</p><h1>Discover campaigns</h1><p class="subheading">Public campaigns shared by participating creators.</p></div></div>
-          <div class="campaign-grid" id="discoverList"></div>
-        </section>
-
-        <section class="page" id="page-activity">
-          <div class="page-heading"><div><p class="eyebrow">YOUR ACCOUNT</p><h1>My activity</h1><p class="subheading">Your entries and voting history from Telegram.</p></div></div>
-          <div class="activity-columns"><article class="panel"><div class="panel-heading"><h3>My entries</h3></div><div id="entryHistory"></div></article><article class="panel"><div class="panel-heading"><h3>Votes cast</h3></div><div id="voteHistory"></div></article></div>
-        </section>
-
-        <section class="page" id="page-channels">
-          <div class="page-heading"><div><p class="eyebrow">CONNECTED DESTINATIONS</p><h1>Channels</h1><p class="subheading">Channels connected through the Telegram bot.</p></div><a class="button button-secondary" id="manageChannelsBot" href="#">Manage in bot <span>↗</span></a></div>
-          <div class="panel"><div id="channelList"></div></div>
-        </section>
-
-        <section class="page" id="page-plans">
-          <div class="page-heading"><div><p class="eyebrow">CREATOR ACCESS</p><h1>Plans & access</h1><p class="subheading">View available service information. Purchases are handled separately by the bot.</p></div></div>
-          <div class="panel" id="plansPanel"><div class="empty-state"><div class="empty-icon">◇</div><h3>No plans are currently published</h3><p>Plan details will appear here when configured by the service owner.</p></div></div>
-        </section>
-
-        <section class="page" id="page-support">
-          <div class="page-heading"><div><p class="eyebrow">WE'RE HERE TO HELP</p><h1>Support</h1><p class="subheading">Send a request to the service team.</p></div></div>
-          <form class="panel support-form" id="supportForm">
-            <label for="supportCategory">Request type</label><select id="supportCategory" required><option value="">Choose a category</option><option>Technical issue</option><option>Account access</option><option>Campaign question</option><option>Feature request</option><option>Other</option></select>
-            <label for="supportMessage">Message</label><textarea id="supportMessage" rows="5" minlength="5" maxlength="1500" required placeholder="Describe what you need help with…"></textarea>
-            <div class="form-footer"><span id="supportStatus" class="muted"></span><button class="button button-primary" type="submit">Send request <span>↗</span></button></div>
-          </form>
-        </section>
-
-        <section class="page" id="page-profile">
-          <div class="page-heading"><div><p class="eyebrow">ACCOUNT DETAILS</p><h1>My profile</h1><p class="subheading">Your Telegram identity, detected automatically.</p></div></div>
-          <div class="profile-panel panel"><div class="profile-avatar avatar" id="profileAvatar">—</div><div class="profile-info"><h2 id="profileName">—</h2><p id="profileHandle" class="muted">—</p><span class="account-tag">Telegram account</span></div></div>
-          <div class="panel profile-details" id="profileDetails"></div>
-        </section>
-
-        <section class="page" id="page-owner">
-          <div class="page-heading"><div><p class="eyebrow">RESTRICTED AREA</p><h1>Owner console</h1><p class="subheading">Service overview. Access is granted by the bot's numeric Owner ID list.</p></div></div>
-          <div class="metric-grid owner-metrics"><article class="metric-card"><div class="metric-label">Campaigns</div><div class="metric-value" id="ownerCampaigns">—</div></article><article class="metric-card"><div class="metric-label">Active</div><div class="metric-value" id="ownerActive">—</div></article><article class="metric-card"><div class="metric-label">Participants</div><div class="metric-value" id="ownerParticipants">—</div></article><article class="metric-card"><div class="metric-label">Votes</div><div class="metric-value" id="ownerVotes">—</div></article></div>
-        </section>
+        <span class="connection-pill" id="connectionState"><i></i> Connecting</span>
+        <button class="profile-trigger" id="profileButton" aria-label="Open profile">
+          <div class="avatar avatar-top" id="topAvatar">Z</div>
+          <span class="profile-trigger-name" id="topName">Account</span>
+          <span class="chevron">⌄</span>
+        </button>
       </div>
-      <div class="toast" id="toast" role="status" aria-live="polite"></div>
-    </main>
-  </div>
-  <div class="loading-screen" id="loadingScreen"><div class="loading-mark">Z</div><div class="loading-line"></div><p>Connecting to your workspace</p></div>
-  <script src="/static/app.js" defer></script>
+    </header>
+
+    <div class="content-wrap">
+      <section class="page active" id="page-overview">
+        <div class="welcome-row">
+          <div>
+            <div class="eyebrow">CREATOR WORKSPACE</div>
+            <h1>Good to see you, <span id="welcomeName">creator</span><span class="title-period">.</span></h1>
+            <p class="page-subtitle">Your giveaways, channels and creator activity in one place.</p>
+          </div>
+          <button class="button button-primary" data-open-bot><span data-icon="bot"></span> Open ZEVIX bot</button>
+        </div>
+        <div class="metric-grid">
+          <article class="metric-card"><div class="metric-top"><span>Giveaways</span><span class="metric-icon" data-icon="layers"></span></div><strong id="metricGiveaways">—</strong><small>Campaigns linked to your account</small></article>
+          <article class="metric-card"><div class="metric-top"><span>Participants</span><span class="metric-icon" data-icon="users"></span></div><strong id="metricParticipants">—</strong><small>Approved participant records</small></article>
+          <article class="metric-card"><div class="metric-top"><span>Channels</span><span class="metric-icon" data-icon="radio"></span></div><strong id="metricChannels">—</strong><small>Channels connected through ZEVIX</small></article>
+          <article class="metric-card"><div class="metric-top"><span>Membership</span><span class="metric-icon" data-icon="crown"></span></div><strong class="metric-word" id="metricPlan">—</strong><small id="metricPlanSub">Creator account status</small></article>
+        </div>
+        <div class="overview-grid">
+          <section class="panel panel-large">
+            <div class="section-head"><div><div class="eyebrow">YOUR WORKSPACE</div><h2>Recent campaigns</h2></div><button class="text-button" data-page="campaigns">View all <span>→</span></button></div>
+            <div id="overviewCampaigns" class="campaign-list"><div class="skeleton-row"></div><div class="skeleton-row"></div></div>
+          </section>
+          <section class="panel">
+            <div class="section-head"><div><div class="eyebrow">ACCOUNT</div><h2>Creator profile</h2></div><button class="round-arrow" data-page="profile" aria-label="Open profile">↗</button></div>
+            <div class="profile-summary">
+              <div class="avatar avatar-large" id="overviewAvatar">Z</div>
+              <div><strong id="overviewName">Detecting profile</strong><small id="overviewUsername">Telegram profile</small></div>
+            </div>
+            <div class="info-lines">
+              <div><span>Creator ID</span><strong id="overviewCreatorId">—</strong></div>
+              <div><span>Telegram ID</span><strong id="overviewTelegramId">—</strong></div>
+              <div><span>Premium until</span><strong id="overviewPremiumUntil">—</strong></div>
+            </div>
+            <button class="button button-secondary button-full" data-page="profile">View profile details</button>
+          </section>
+        </div>
+        <section class="panel quick-panel">
+          <div class="section-head"><div><div class="eyebrow">QUICK ACCESS</div><h2>Creator tools</h2></div></div>
+          <div class="quick-grid">
+            <button class="quick-action" data-page="campaigns"><span data-icon="layers"></span><b>Campaign manager</b><small>Review your giveaways</small></button>
+            <button class="quick-action" data-page="channels"><span data-icon="radio"></span><b>Channel network</b><small>Check connected channels</small></button>
+            <button class="quick-action" data-page="features"><span data-icon="sliders"></span><b>Feature controls</b><small>Configure available modules</small></button>
+            <button class="quick-action" data-page="support"><span data-icon="life"></span><b>Contact support</b><small>Send a private request</small></button>
+          </div>
+        </section>
+      </section>
+
+      <section class="page" id="page-discover">
+        <div class="page-heading"><div class="eyebrow">ZEVIX NETWORK</div><h1>Discover <span class="title-period">.</span></h1><p class="page-subtitle">Public campaigns shared by participating creators.</p></div>
+        <div class="filter-bar"><label class="search-box"><span data-icon="search"></span><input id="discoverSearch" type="search" placeholder="Search campaigns or channels"></label><button class="button button-secondary" id="refreshDiscover"><span data-icon="refresh"></span> Refresh</button></div>
+        <div class="discover-grid" id="discoverList"><div class="empty-state"><span data-icon="compass"></span><h3>Loading public campaigns</h3><p>Only active, publicly listed campaigns appear here.</p></div></div>
+        <p class="subtle-note">Voting takes place in the giveaway's Telegram channel and bot conversation. This Mini App does not submit votes.</p>
+      </section>
+
+      <section class="page" id="page-campaigns">
+        <div class="page-heading page-heading-inline"><div><div class="eyebrow">CREATOR MANAGEMENT</div><h1>Your campaigns<span class="title-period">.</span></h1><p class="page-subtitle">Campaign records synced from your ZEVIX bot.</p></div><button class="button button-primary" data-open-bot><span data-icon="plus"></span> Create in bot</button></div>
+        <div class="table-wrap"><table><thead><tr><th>CAMPAIGN</th><th>CHANNEL</th><th>PARTICIPANTS</th><th>VOTING RULE</th><th>STATUS</th><th>DISCOVER</th></tr></thead><tbody id="campaignTable"><tr><td colspan="6" class="table-empty">Loading campaign records…</td></tr></tbody></table></div>
+      </section>
+
+      <section class="page" id="page-bot">
+        <div class="page-heading"><div class="eyebrow">PREMIUM CREATOR TOOL</div><h1>Bot manager<span class="title-period">.</span></h1><p class="page-subtitle">Connect a separate customer bot for webhook-based tools. The ZEVIX voting bot uses long polling and must not be connected here.</p></div>
+        <div class="bot-manager-grid">
+          <section class="panel"><div class="section-head"><div><div class="eyebrow">CURRENT CONNECTION</div><h2>Connected bot</h2></div><button class="text-button" id="refreshBot">Refresh ↻</button></div><div id="activeBotCard" class="bot-status-box"><div class="empty-state compact">Loading bot connection…</div></div></section>
+          <form class="panel form-panel" id="connectBotForm"><div class="eyebrow">NEW CONNECTION</div><h2>Connect another bot</h2><p class="body-muted">Paste a BotFather token for a separate bot. Never paste the main ZEVIX polling bot token here. The token is validated with Telegram and stored encrypted on the server.</p><label>Bot token<input type="password" name="bot_token" minlength="30" maxlength="180" required autocomplete="off" placeholder="123456:ABC…"></label><label class="check-line"><input type="checkbox" name="confirm_separate_bot" required> <span>I confirm this is a separate bot token, not the ZEVIX system bot.</span></label><button class="button button-primary" type="submit">Connect bot</button><p class="subtle-note">This feature requires an active Premium entitlement and the backend's encryption key. Webhook-based bots are separate from the main long-polling bot.</p></form>
+        </div>
+      </section>
+
+      <section class="page" id="page-channels">
+        <div class="page-heading page-heading-inline"><div><div class="eyebrow">CONNECTED TELEGRAM CHATS</div><h1>Channels<span class="title-period">.</span></h1><p class="page-subtitle">Channels verified and connected through your bot.</p></div><button class="button button-primary" data-open-bot><span data-icon="plus"></span> Manage in bot</button></div>
+        <div class="channel-grid" id="channelList"><div class="empty-state"><span data-icon="radio"></span><h3>Loading connected channels</h3></div></div>
+      </section>
+
+      <section class="page" id="page-activity">
+        <div class="page-heading"><div class="eyebrow">YOUR PARTICIPATION</div><h1>My activity<span class="title-period">.</span></h1><p class="page-subtitle">Your own entries and their current results.</p></div>
+        <div class="metric-grid metric-grid-compact">
+          <article class="metric-card"><div class="metric-top"><span>Entries</span><span data-icon="layers"></span></div><strong id="activityEntries">—</strong></article>
+          <article class="metric-card"><div class="metric-top"><span>Wins</span><span data-icon="award"></span></div><strong id="activityWins">—</strong></article>
+          <article class="metric-card"><div class="metric-top"><span>Not won</span><span data-icon="minus"></span></div><strong id="activityNotWon">—</strong></article>
+          <article class="metric-card"><div class="metric-top"><span>Votes received</span><span data-icon="chart"></span></div><strong id="activityVotes">—</strong></article>
+        </div>
+        <div class="panel"><div class="section-head"><div><div class="eyebrow">PARTICIPATION HISTORY</div><h2>Your entries</h2></div><button class="text-button" id="refreshActivity">Refresh <span>↻</span></button></div><div id="activityList" class="activity-list"><div class="skeleton-row"></div></div><button class="button button-secondary button-centered hidden" id="loadMoreActivity">Load more</button></div>
+      </section>
+
+      <section class="page" id="page-features">
+        <div class="page-heading"><div class="eyebrow">CONFIGURATION</div><h1>Feature controls<span class="title-period">.</span></h1><p class="page-subtitle">Turn available creator modules on or off for your account.</p></div>
+        <div class="feature-grid" id="featureGrid"><div class="empty-state">Loading feature configuration…</div></div>
+      </section>
+
+      <section class="page" id="page-premium">
+        <div class="premium-hero">
+          <div class="premium-copy"><div class="eyebrow">ZEVIX MEMBERSHIP</div><h1>Creator, <span>with more control.</span></h1><p>Premium access is managed by the ZEVIX Master Owner. Payment and checkout are currently disabled in this release.</p><div class="premium-status" id="premiumStatus">Checking account entitlement…</div></div>
+          <div class="premium-art" aria-hidden="true"><div class="premium-ring ring-one"></div><div class="premium-ring ring-two"></div><div class="premium-core">Z</div></div>
+        </div>
+        <div class="premium-columns"><section class="panel"><div class="eyebrow">YOUR PLAN</div><h2 id="premiumPlanTitle">Account status</h2><p id="premiumPlanText" class="body-muted">Premium details are loaded from your Creator account.</p><div class="info-lines"><div><span>Status</span><strong id="premiumPlanStatus">—</strong></div><div><span>Valid until</span><strong id="premiumPlanUntil">—</strong></div></div></section><section class="panel"><div class="eyebrow">AVAILABLE CONTROLS</div><h2>Premium features</h2><ul class="check-list"><li>Additional connected channel management</li><li>Advanced creator modules</li><li>Eligible bot-management controls</li><li>Extended campaign tools</li></ul></section></div>
+      </section>
+
+      <section class="page" id="page-support">
+        <div class="page-heading"><div class="eyebrow">HELP DESK</div><h1>Support<span class="title-period">.</span></h1><p class="page-subtitle">Send a private request to the ZEVIX team.</p></div>
+        <div class="support-layout">
+          <form class="panel form-panel" id="supportForm"><div class="eyebrow">NEW REQUEST</div><h2>How can we help?</h2><label>Subject<input name="subject" minlength="4" maxlength="100" required placeholder="What do you need help with?"></label><label>Message<textarea name="message" minlength="10" maxlength="3000" rows="6" required placeholder="Describe the issue with relevant details. Do not include passwords or bot tokens."></textarea></label><button class="button button-primary" type="submit">Send support request</button></form>
+          <section class="panel"><div class="section-head"><div><div class="eyebrow">YOUR REQUESTS</div><h2>Support history</h2></div><button class="text-button" id="refreshSupport">Refresh ↻</button></div><div id="supportList" class="support-list"><div class="empty-state compact">Loading requests…</div></div></section>
+        </div>
+      </section>
+
+      <section class="page" id="page-promo">
+        <div class="page-heading"><div class="eyebrow">MEMBERSHIP REDEMPTION</div><h1>Promo code<span class="title-period">.</span></h1><p class="page-subtitle">Redeem a code issued by the ZEVIX team.</p></div>
+        <form class="panel promo-panel" id="promoForm"><div class="promo-icon" data-icon="ticket"></div><div><h2>Have a creator code?</h2><p class="body-muted">Enter the code exactly as provided. A valid code is applied to your Creator account.</p></div><label class="promo-input"><span>CODE</span><input name="code" maxlength="40" required placeholder="ENTER CODE" autocomplete="off"></label><button class="button button-primary" type="submit">Redeem code</button><p class="form-message" id="promoMessage" aria-live="polite"></p></form>
+      </section>
+
+      <section class="page" id="page-owner">
+        <div class="page-heading"><div class="eyebrow">RESTRICTED ACCESS</div><h1>Master console<span class="title-period">.</span></h1><p class="page-subtitle">Owner-only overview and support operations.</p></div>
+        <div class="metric-grid">
+          <article class="metric-card"><div class="metric-top"><span>Creator accounts</span></div><strong id="ownerCreators">—</strong></article>
+          <article class="metric-card"><div class="metric-top"><span>Connected bot records</span></div><strong id="ownerBots">—</strong></article>
+          <article class="metric-card"><div class="metric-top"><span>Public live campaigns</span></div><strong id="ownerCampaigns">—</strong></article>
+          <article class="metric-card"><div class="metric-top"><span>Premium accounts</span></div><strong id="ownerPremium">—</strong></article>
+        </div>
+        <div class="owner-grid"><section class="panel"><div class="section-head"><div><div class="eyebrow">SUPPORT OPERATIONS</div><h2>Incoming requests</h2></div><button class="text-button" id="refreshOwnerSupport">Refresh ↻</button></div><div id="ownerSupportList" class="support-list"></div></section><section class="panel"><div class="section-head"><div><div class="eyebrow">SYSTEM HISTORY</div><h2>Audit events</h2></div><button class="text-button" id="refreshAudit">Refresh ↻</button></div><div id="auditList" class="audit-list"></div></section></div>
+        <form class="panel promo-admin" id="createPromoForm"><div class="eyebrow">OWNER TOOL</div><h2>Create promo code</h2><div class="form-grid"><label>Code<input name="code" minlength="4" maxlength="40" required></label><label>Premium days<input name="premium_days" type="number" min="1" max="3650" value="30" required></label><label>Maximum redemptions<input name="max_redemptions" type="number" min="1" max="100000" value="1" required></label><label>Expires at (optional, ISO-8601)<input name="expires_at" placeholder="2027-01-31T23:59:00+05:30"></label></div><button class="button button-primary" type="submit">Create code</button></form>
+      </section>
+
+      <section class="page" id="page-profile">
+        <div class="page-heading"><div class="eyebrow">ACCOUNT DETAILS</div><h1>My profile<span class="title-period">.</span></h1><p class="page-subtitle">Automatically detected from the Telegram account that opened this app.</p></div>
+        <div class="profile-page-grid"><section class="panel profile-panel"><div class="profile-large-row"><div class="avatar avatar-xl" id="profileAvatar">Z</div><div><h2 id="profileName">Telegram profile</h2><p id="profileUsername" class="body-muted">Username unavailable</p><span class="state-pill" id="profilePlan">Account status unavailable</span></div></div><div class="info-lines"><div><span>Telegram ID</span><strong id="profileTelegramId">—</strong></div><div><span>Creator ID</span><strong id="profileCreatorId">—</strong></div><div><span>Account created</span><strong id="profileCreatedAt">—</strong></div><div><span>Premium until</span><strong id="profilePremiumUntil">—</strong></div></div></section><section class="panel"><div class="eyebrow">ACCOUNT SECURITY</div><h2>Identity verification</h2><p class="body-muted">Your profile is detected inside Telegram. Each private request is validated using Telegram's signed launch data. ZEVIX does not create a separate email/password login session.</p><div class="security-state"><span class="security-indicator" id="securityIndicator"></span><div><strong id="securityTitle">Waiting for Telegram</strong><small id="securityText">Open this page from the ZEVIX bot menu.</small></div></div></section></div>
+      </section>
+
+      <footer class="app-footer"><span>ZEVIX CREATOR</span><span>Giveaways stay in the Telegram bot. This app manages your creator workspace.</span></footer>
+    </div>
+  </main>
+</div>
+<div class="toast-region" id="toastRegion" aria-live="polite"></div>
+<div class="modal-backdrop hidden" id="detailModal"><section class="modal"><button class="modal-close" data-close="detailModal" aria-label="Close">×</button><div id="detailBody"></div></section></div>
+<div class="modal-backdrop hidden" id="identityModal"><section class="identity-modal"><div class="brand-mark">Z</div><div class="eyebrow">ZEVIX CREATOR</div><h2>Open your workspace in Telegram</h2><p>This Mini App reads your Telegram profile automatically. Open it from the ZEVIX bot menu to continue.</p><a class="button button-primary" id="openBotLink" href="#" target="_blank" rel="noopener">Open ZEVIX bot</a></section></div>
+<script src="/static/app.js"></script>
 </body>
 </html>

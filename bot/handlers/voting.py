@@ -20,17 +20,22 @@ from utils.keyboards import vote_button, vote_confirmation_keyboard
 
 async def publish_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Manual catch-up publish (e.g. approvals that landed while the bot's
-    channel permissions were broken). Normal approvals publish automatically
-    now — see services/contestant_service.py."""
+    channel permissions were broken). Normal approvals publish
+    automatically now — see services/contestant_service.py — so this is a
+    safety net, not the primary path, and shares the exact same idempotent
+    implementation so there is one authoritative publish flow."""
     giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
     contestant_service = context.bot_data["contestant_service"]
+
     if not context.args:
         await update.message.reply_text("Usage: /publish <giveaway_id>")
         return
     giveaway_id = context.args[0]
+
     if not await giveaway_service.is_host(giveaway_id, update.effective_user.id):
         await update.message.reply_text("❌ Only the host can publish this giveaway.")
         return
+
     posted = await contestant_service.publish_all_pending(context.bot, giveaway_id)
     if posted == 0:
         await update.message.reply_text("Nothing new to publish — every approved entry is already in the channel.")
@@ -95,6 +100,7 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.answer("Please slow down and try again shortly.", show_alert=True)
         return
 
+    # Acknowledge before storage/network work: callback queries expire quickly.
     try:
         await query.answer("Checking your eligibility…")
     except BadRequest:
@@ -171,8 +177,10 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
         try:
             await contestant_service.refresh_card(context.bot, participant_id)
         except Exception:
+            # The count is committed in bot storage. A channel card refresh is best-effort.
             pass
 
+    # Creator sync is an optional durable projection; it must never hold up vote acceptance.
     creator_sync = context.bot_data.get("creator_sync")
     if creator_sync:
         try:
@@ -193,39 +201,3 @@ async def vote_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     except BadRequest:
         pass
-
-
-async def check_vote_membership_callback(update:Update,context:ContextTypes.DEFAULT_TYPE):
-    query=update.callback_query
-    _,args=decode(query.data)
-    giveaway_id=args[0] if args else ""
-    participant_id=context.user_data.get("pending_vote_participant_id")
-    participant=await context.bot_data["records"].get(participant_id) if participant_id else None
-    if not participant or participant.data.get("giveaway_id")!=giveaway_id:
-        await query.answer("Vote session expired. Reopen the channel Vote button.",show_alert=True);return
-    giveaway=await context.bot_data["giveaway_service"].get(giveaway_id)
-    if not giveaway or giveaway.data.get("state")!="ACTIVE":
-        await query.answer("This giveaway has ended.",show_alert=True);return
-    status,details=await context.bot_data["membership_service"].check_membership_of_all(
-        update.effective_user.id,giveaway.data.get("required_channels") or [])
-    if status=="unknown":
-        await query.answer("Telegram still cannot verify membership. Nothing was counted; retry shortly.",show_alert=True);return
-    if status=="not_member":
-        targets=[]
-        for channel_id in details:
-            try:
-                chat=await context.bot.get_chat(channel_id)
-                url=f"https://t.me/{chat.username}" if chat.username else getattr(chat,"invite_link",None)
-                if not url and chat.type=="channel":
-                    try:url=(await context.bot.create_chat_invite_link(chat.id)).invite_link
-                    except Exception:url=None
-                targets.append((str(channel_id),url))
-            except Exception:targets.append((str(channel_id),None))
-        await query.answer("Join every required channel first.",show_alert=True)
-        await query.edit_message_reply_markup(reply_markup=vote_membership_gate_keyboard(giveaway_id,targets))
-        return
-    await query.answer("Membership verified.")
-    await query.edit_message_text(
-        "✅ <b>MEMBERSHIP VERIFIED</b>\n\n"
-        f"Selected entry: <b>{esc(participant.data.get('name'))}</b>\n\nConfirm your vote below.",
-        parse_mode="HTML",reply_markup=vote_confirmation_keyboard(participant_id))

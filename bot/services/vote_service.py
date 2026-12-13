@@ -1,59 +1,248 @@
-"""Campaign-scoped voting with atomic uniqueness and host vote adjustments."""
+"""
+services/vote_service.py
+Implements per-giveaway voting rules, self-vote protection, atomic duplicate
+prevention, host add/remove vote, undo, and membership-driven vote
+deduction/restoration. The host chooses multi-vote ON/OFF at campaign setup.
+"""
 from __future__ import annotations
-class VoteError(Exception): pass
+from storage.record_manager import RecordManager
+from services.audit_service import AuditService
+
+
+class VoteError(Exception):
+    pass
+
+
 class VoteService:
-    def __init__(self,records,audit): self.records=records; self.audit=audit
-    async def multi_vote_enabled(self,giveaway_id):
-        campaign=await self.records.get(giveaway_id)
-        return bool(campaign and campaign.data.get("multi_vote_enabled",True))
-    async def _participant(self,giveaway_id,participant_id):
-        p=await self.records.get(participant_id)
-        return p if p and p.type=="PARTICIPANT" and p.data.get("giveaway_id")==giveaway_id else None
-    async def cast_vote(self,giveaway_id,participant_id,voter_id,voter_name="",voter_username=""):
-        campaign=await self.records.get(giveaway_id)
-        if campaign is None or campaign.data.get("state")!="ACTIVE": raise VoteError("giveaway_ended")
-        p=await self._participant(giveaway_id,participant_id)
-        if p is None: raise VoteError("invalid_participant")
-        if p.status!="approved": raise VoteError("not_approved")
-        if p.data.get("disqualified"): raise VoteError("disqualified")
-        if int(p.data.get("telegram_id",0))==int(voter_id): raise VoteError("self_vote")
-        unique={"giveaway_id":giveaway_id,"voter_id":int(voter_id)}
-        if campaign.data.get("multi_vote_enabled",True): unique["participant_id"]=participant_id
-        vote,created=await self.records.save_if_unique(
-            "VOTE",unique,{"giveaway_id":giveaway_id,"participant_id":participant_id,
-            "voter_id":int(voter_id),"voter_name":voter_name,"voter_username":voter_username},status="valid")
-        if not created: raise VoteError("already_voted")
-        await self._increment(participant_id,1)
-        await self.audit.log("vote_cast",voter_id,giveaway_id,{"participant_id":participant_id,"vote_id":vote.id})
+    def __init__(self, records: RecordManager, audit: AuditService):
+        self.records = records
+        self.audit = audit
+
+    # ------------------------------------------------------------------
+    # Normal voting
+    # ------------------------------------------------------------------
+    async def multi_vote_enabled(self, giveaway_id: str) -> bool:
+        """Return the immutable vote mode stored on the giveaway.
+
+        ON: one vote per Telegram account per contestant.
+        OFF: one total vote per Telegram account in that giveaway.
+        Legacy campaigns without the field default to ON to preserve their
+        previous one-vote-per-contestant behaviour.
+        """
+        giveaway = await self.records.get(giveaway_id)
+        return True if giveaway is None else bool(giveaway.data.get("multi_vote_enabled", True))
+
+    async def has_voted(self, giveaway_id: str, participant_id: str, voter_id: int) -> bool:
+        multi_enabled = await self.multi_vote_enabled(giveaway_id)
+        scope = (
+            {"giveaway_id": giveaway_id, "participant_id": participant_id, "voter_id": voter_id}
+            if multi_enabled
+            else {"giveaway_id": giveaway_id, "voter_id": voter_id}
+        )
+        existing = await self.records.find_one("VOTE", **scope)
+        return existing is not None and existing.status == "valid"
+
+    async def _get_scoped_participant(self, giveaway_id: str, participant_id: str):
+        """Loophole close: callback_data (and /addvote's typed participant_id)
+        both carry a giveaway_id and a participant_id as two SEPARATE, unlinked
+        values. Without this check, nothing stops a forged callback_query — or
+        a host running /addvote with a participant_id copied from someone
+        else's giveaway — from crediting votes to a participant who doesn't
+        actually belong to that giveaway, or who was never approved. Every
+        vote mutation must go through here rather than trusting the pair as
+        given."""
+        participant = await self.records.get(participant_id)
+        if participant is None or participant.type != "PARTICIPANT":
+            return None
+        if participant.data.get("giveaway_id") != giveaway_id:
+            return None
+        return participant
+
+    async def cast_vote(
+        self,
+        giveaway_id: str,
+        participant_id: str,
+        voter_id: int,
+        voter_name: str | None = None,
+        voter_username: str | None = None,
+    ):
+        """
+        Enforce the host-selected rule stored on this giveaway. Multi ON
+        permits one vote per contestant per Telegram account; Multi OFF
+        permits one total vote per Telegram account in this giveaway.
+        Self-voting is disabled in both modes.
+
+        The storage layer performs an atomic find-or-create with the matching
+        unique scope, so rapid double taps and concurrent callbacks cannot
+        create duplicate votes. The Mini App never chooses or overrides this
+        rule; the Telegram Bot's saved giveaway record is authoritative.
+        """
+        participant = await self._get_scoped_participant(giveaway_id, participant_id)
+        if participant is None:
+            raise VoteError("invalid_participant")
+        if participant.status != "approved":
+            # Blocks voting for a still-pending or already-rejected entry —
+            # a forged/replayed callback pointing at one of those must not
+            # count, even if the giveaway_id/participant_id pair is real.
+            raise VoteError("not_approved")
+        if participant.data.get("disqualified"):
+            # Host caught this contestant cheating and disqualified them
+            # via the dashboard — their channel button is already swapped
+            # to a non-voting one, but this is the actual enforcement in
+            # case of a forged/replayed callback_query.
+            raise VoteError("disqualified")
+        if participant.data.get("telegram_id") == voter_id:
+            raise VoteError("self_vote")
+
+        multi_enabled = await self.multi_vote_enabled(giveaway_id)
+        unique_fields = {"giveaway_id": giveaway_id, "voter_id": voter_id}
+        if multi_enabled:
+            unique_fields["participant_id"] = participant_id
+        vote, created = await self.records.save_if_unique(
+            "VOTE",
+            unique_fields=unique_fields,
+            data={
+                "giveaway_id": giveaway_id,
+                "participant_id": participant_id,
+                "voter_id": voter_id,
+                "multi_vote_enabled": multi_enabled,
+                "kind": "NORMAL",
+                # Captured at cast time purely so the Premium
+                # owner voter-lookup screen can show a human name
+                # instead of a bare numeric id. Telegram gives no way to
+                # look a user up by id after the fact unless they have
+                # since messaged the bot, so if it isn't recorded here it
+                # is gone for good. Both are optional — an older VOTE
+                # record without them simply displays the voter id.
+                "voter_name": (voter_name or "").strip(),
+                "voter_username": (voter_username or "").strip(),
+            },
+            status="valid",
+        )
+        if not created:
+            raise VoteError("already_voted")
+
+        await self._bump_participant_votes(participant_id, +1)
+        await self.audit.log(
+            "vote_cast", voter_id, giveaway_id=giveaway_id,
+            details={"participant_id": participant_id, "vote_id": vote.id},
+        )
         return vote
-    async def _increment(self,participant_id,delta):
-        rec=await self.records.get(participant_id)
-        if rec: await self.records.update(participant_id,data={"votes":max(0,int(rec.data.get("votes",0))+int(delta))})
-    async def add_manual_vote(self,giveaway_id,participant_id,host_id,amount):
-        if amount<=0 or await self._participant(giveaway_id,participant_id) is None: raise VoteError("invalid_participant")
-        action=await self.records.save("MANUAL_VOTE",{"giveaway_id":giveaway_id,"participant_id":participant_id,"host_id":host_id,"amount":amount,"direction":"ADD"},status="valid")
-        await self._increment(participant_id,amount); await self.audit.log("manual_vote_add",host_id,giveaway_id,{"participant_id":participant_id,"amount":amount})
-        return action
-    async def remove_manual_vote(self,giveaway_id,participant_id,host_id,amount):
-        if amount<=0 or await self._participant(giveaway_id,participant_id) is None: raise VoteError("invalid_participant")
-        action=await self.records.save("MANUAL_VOTE",{"giveaway_id":giveaway_id,"participant_id":participant_id,"host_id":host_id,"amount":amount,"direction":"REMOVE"},status="valid")
-        await self._increment(participant_id,-amount); await self.audit.log("manual_vote_remove",host_id,giveaway_id,{"participant_id":participant_id,"amount":amount})
-        return action
-    async def undo_last_manual_action(self,giveaway_id,host_id):
-        rows=await self.records.find("MANUAL_VOTE",giveaway_id=giveaway_id,host_id=host_id)
-        rows=[r for r in rows if not r.data.get("undone")]
-        if not rows: raise VoteError("nothing_to_undo")
-        last=rows[-1]; delta=-int(last.data["amount"]) if last.data["direction"]=="ADD" else int(last.data["amount"])
-        await self._increment(last.data["participant_id"],delta)
-        await self.records.update(last.id,data={"undone":True})
-        return last,last.data["participant_id"]
-    async def deduct_for_membership_leave(self,giveaway_id,voter_id,participant_id):
-        row=await self.records.find_one("VOTE",giveaway_id=giveaway_id,voter_id=voter_id,participant_id=participant_id)
-        if not row or row.status!="valid": return None
-        updated=await self.records.update(row.id,status="deducted",data={"deduction_reason":"left_required_channel"})
-        await self._increment(participant_id,-1); return updated
-    async def restore_after_membership_rejoin(self,giveaway_id,voter_id,participant_id):
-        row=await self.records.find_one("VOTE",giveaway_id=giveaway_id,voter_id=voter_id,participant_id=participant_id)
-        if not row or row.status!="deducted": return None
-        updated=await self.records.update(row.id,status="valid",data={"restored":True})
-        await self._increment(participant_id,1); return updated
+
+    # ------------------------------------------------------------------
+    # Host manual votes (spec 24-26)
+    # ------------------------------------------------------------------
+    async def add_manual_vote(self, giveaway_id: str, participant_id: str, host_id: int, amount: int):
+        if amount <= 0:
+            raise VoteError("invalid_amount")
+        if await self._get_scoped_participant(giveaway_id, participant_id) is None:
+            raise VoteError("invalid_participant")
+        vote = await self.records.save(
+            "MANUAL_VOTE",
+            {
+                "giveaway_id": giveaway_id,
+                "participant_id": participant_id,
+                "host_id": host_id,
+                "amount": amount,
+                "direction": "ADD",
+            },
+            status="valid",
+        )
+        await self._bump_participant_votes(participant_id, amount)
+        await self.audit.log(
+            "manual_vote_add", host_id, giveaway_id=giveaway_id,
+            details={"participant_id": participant_id, "amount": amount, "vote_id": vote.id},
+        )
+        return vote
+
+    async def remove_manual_vote(self, giveaway_id: str, participant_id: str, host_id: int, amount: int):
+        if amount <= 0:
+            raise VoteError("invalid_amount")
+        if await self._get_scoped_participant(giveaway_id, participant_id) is None:
+            raise VoteError("invalid_participant")
+        vote = await self.records.save(
+            "MANUAL_VOTE",
+            {
+                "giveaway_id": giveaway_id,
+                "participant_id": participant_id,
+                "host_id": host_id,
+                "amount": amount,
+                "direction": "REMOVE",
+            },
+            status="valid",
+        )
+        await self._bump_participant_votes(participant_id, -amount)
+        await self.audit.log(
+            "manual_vote_remove", host_id, giveaway_id=giveaway_id,
+            details={"participant_id": participant_id, "amount": amount, "vote_id": vote.id},
+        )
+        return vote
+
+    async def undo_last_manual_action(self, giveaway_id: str, host_id: int):
+        """Undo the most recent MANUAL_VOTE by this host for this giveaway.
+
+        Returns (undo_rec, participant_id) — callers need participant_id
+        to refresh that contestant's live vote-count button in the
+        channel (undoing a manual vote changes the total just like the
+        original add/remove did, so the channel card must be re-synced
+        the same way)."""
+        manual_votes = await self.records.find("MANUAL_VOTE", giveaway_id=giveaway_id, host_id=host_id)
+        if not manual_votes:
+            raise VoteError("nothing_to_undo")
+        last = sorted(manual_votes, key=lambda r: r.created_at)[-1]
+        if last.data.get("undone"):
+            raise VoteError("already_undone")
+
+        participant_id = last.data["participant_id"]
+        reverse_amount = -last.data["amount"] if last.data["direction"] == "ADD" else last.data["amount"]
+        await self._bump_participant_votes(participant_id, reverse_amount)
+        await self.records.update(last.id, data={"undone": True})
+        undo_rec = await self.records.save(
+            "AUDIT",
+            {
+                "action": "undo_event",
+                "actor_id": host_id,
+                "giveaway_id": giveaway_id,
+                "details": {"reverted_vote_id": last.id, "amount": reverse_amount},
+            },
+        )
+        return undo_rec, participant_id
+
+    # ------------------------------------------------------------------
+    # Membership-driven deduction / restoration (spec 29-30)
+    # ------------------------------------------------------------------
+    async def deduct_for_membership_leave(self, giveaway_id: str, voter_id: int, participant_id: str):
+        vote = await self.records.find_one(
+            "VOTE", giveaway_id=giveaway_id, participant_id=participant_id, voter_id=voter_id
+        )
+        if not vote or vote.status != "valid":
+            return None  # nothing to deduct — idempotent no-op
+        await self.records.update(vote.id, status="deducted", data={"deduction_reason": "left_required_channel"})
+        await self._bump_participant_votes(participant_id, -1)
+        await self.audit.log(
+            "vote_deducted", voter_id, giveaway_id=giveaway_id,
+            details={"participant_id": participant_id, "vote_id": vote.id},
+        )
+        return vote
+
+    async def restore_after_membership_rejoin(self, giveaway_id: str, voter_id: int, participant_id: str):
+        vote = await self.records.find_one(
+            "VOTE", giveaway_id=giveaway_id, participant_id=participant_id, voter_id=voter_id
+        )
+        if not vote or vote.status != "deducted":
+            return None  # idempotent no-op (e.g. already valid, or never voted)
+        await self.records.update(vote.id, status="valid", data={"restored": True})
+        await self._bump_participant_votes(participant_id, +1)
+        await self.audit.log(
+            "vote_restored", voter_id, giveaway_id=giveaway_id,
+            details={"participant_id": participant_id, "vote_id": vote.id},
+        )
+        return vote
+
+    # ------------------------------------------------------------------
+    async def _bump_participant_votes(self, participant_id: str, delta: int):
+        p = await self.records.get(participant_id)
+        if p is None:
+            return
+        new_total = max(0, p.data.get("votes", 0) + delta)
+        await self.records.update(participant_id, data={"votes": new_total})

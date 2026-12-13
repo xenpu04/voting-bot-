@@ -1,6 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
 .env
-.venv
-__pycache__
-*.pyc
+.env.*
+.env.example
 runtime_cache/*
 !runtime_cache/.gitkeep
+tests/
+ops_tests/

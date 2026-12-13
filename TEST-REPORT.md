@@ -1,30 +1,31 @@
 # Test Report — ZEVIX Complete Test-Bot Source
 
-Date of the last recorded source release: 2026-12-01.
+Date: 2026-12-01
 
-## Recorded test results
+## Fresh local checks
 
-| Check | Result | Limitation |
+| Check | Result | Environment / limitation |
 |---|---:|---|
-| Bot pytest suite | 224 passed | Temporary Telegram import compatibility shim; no live Telegram networking |
-| Creator backend suite | 38 passed | FastAPI TestClient / local SQLite |
-| Targeted Bot wizard, membership, privacy, dashboard and photo-review set | 34 passed | Temporary Telegram import shim |
-| Creator frontend JavaScript syntax | Passed | `node --check` |
-| Python AST syntax | 114 files passed | Bot and Creator source |
-| ZIP CRC and secret/runtime scan | Passed | Test archives only |
+| Full Bot pytest suite | **224 passed** | Temporary minimal Telegram import compatibility shim; no real Telegram networking |
+| Creator backend tests | **38 passed** | FastAPI TestClient / local SQLite |
+| Bot targeted wizard, membership, moderation privacy, host dashboard and photo-review tests | **34 passed** | Temporary Telegram import shim |
+| Creator frontend JavaScript (`node --check`) | Passed | Static syntax check |
+| Python AST syntax parse | **114 files passed** | Bot and Creator application source |
+| ZIP `testzip()` CRC validation | Passed | Both full and compact archives |
+| Archive secret/runtime scan | Passed | Excludes env/secrets, DBs, snapshots, logs, caches, compiled files |
 
-## Covered Bot regressions
+## Bot-specific new regression coverage
 
-- Per-giveaway Multi ON/OFF uniqueness and duplicate protection.
-- Channel Vote deep-link → Bot DM → membership gate → confirmation.
-- Unknown membership/API timeout does not count a vote.
-- Campaign wizard title/duration validation, vote-rule capture, cancel and timeout.
-- Shared moderation alerts/cards mask names and full Telegram IDs; Main Owner private alerts retain details.
-- Photo moderation uses separate `PHOTO_REVIEW` records and callbacks. Photo decisions do not modify participant-entry approval state; duplicate pending submissions are blocked.
-- Groq image model default is configurable via `GROQ_IMAGE_MODERATION_MODEL`; no live Groq request was performed.
+- Per-giveaway Multi ON/OFF mode and atomic duplicate protection.
+- Channel Vote deep-link opens Bot DM; membership gate and confirmation flow.
+- Membership check unknown/timeout is not treated as confirmed non-membership.
+- Campaign wizard requires title and bounded duration, captures host vote rule, supports cancel and timeout.
+- Shared moderation alerts and review/dashboard cards mask names and full Telegram IDs; Main Owner private alerts contain full detail.
+- Photo moderation has independent `PHOTO_REVIEW` records and dedicated Approve/Reject callbacks. Photo decisions do not change participant entry status; shared cards redact identity; duplicate pending photo submissions are blocked.
+- The configured image model defaults to `qwen/qwen3.8-27b`; the older `qwen/qwen3.6-27b` was retired. A test asserts the configured default; no live Groq API request was made.
 
-## Important limitation
+## Important interpretation
 
-The Bot suite was run with a temporary compatibility shim because `python-telegram-bot` was unavailable in the earlier execution environment. Passing these tests does not prove real PTB 22.8 startup, polling, callback delivery, rate limiting or permissions. Install `bot/requirements.txt` in Railway/a normal Python 3.12 environment and test with a separate BotFather test bot.
+The full Bot suite was run with a temporary compatibility shim for `telegram` imports because `python-telegram-bot` is not installed in this execution environment. A package installation attempt could not reach PyPI due DNS/network restrictions. Therefore, **224 passing Bot tests do not prove the real PTB 22.8 handler/runtime/network stack**. Install `bot/requirements.txt` in Railway/a normal Python 3.12 environment and verify application startup, polling, callbacks, rate limiter and channel permissions with a separate test bot.
 
-No real BotFather token, Telegram API, Railway project, production database, active giveaway or production scheduler was accessed.
+No real BotFather token was used. No live Telegram API calls were made. No Railway deployment was created. No production database, token, active giveaway, channel post or scheduler was accessed or modified.

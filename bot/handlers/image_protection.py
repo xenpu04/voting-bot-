@@ -102,6 +102,8 @@ async def handle_photo_message(update: Update, context: ContextTypes.DEFAULT_TYP
         )
         return True
 
+    # The photo has a separate review record so its Approve/Reject controls
+    # cannot change the participant's existing approved entry status.
     review = await participant_service.records.save(
         "PHOTO_REVIEW",
         {
@@ -160,6 +162,7 @@ async def handle_photo_message(update: Update, context: ContextTypes.DEFAULT_TYP
             parse_mode="HTML", reply_markup=photo_review_buttons(review.id),
         )
         if destination != owner_id:
+            # Main Owner receives a private copy with the full identity.
             await context.bot.send_photo(
                 chat_id=owner_id, photo=file_id, caption=owner_caption,
                 parse_mode="HTML", reply_markup=photo_review_buttons(review.id),

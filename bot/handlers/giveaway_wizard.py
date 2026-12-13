@@ -268,11 +268,40 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     There is no default/fallback channel for real hosts, ever — every host,
     Premium or not, must connect a channel they themselves administer (and
-    that the bot itself is an admin of) before a giveaway can be created there:
-      - Host has zero connected channels -> ask them to connect one.
-      - Host has one or more connected channels -> ALWAYS shown a host-channel picker.
-      - Premium hosts with multiple connected channels can choose a separate join-gate channel.
-    Ownership and the bot's live posting rights are re-verified for every selection.
+    that the bot itself is an admin of) before a giveaway can be created
+    there:
+      - Host has zero connected channels -> ask them to connect one
+        (the bot asks for the channel's details) before anything is
+        created. Connecting requires BOTH: the requesting user is
+        themselves an admin of that channel, AND the bot is an admin of
+        it with posting/editing rights — checked live against Telegram,
+        never assumed (see ChannelService). Either check failing means
+        the channel is rejected and nothing is created.
+      - Host has one or more connected channels -> ALWAYS shown a "pick a
+        channel to host in" screen first (see host_channel_selected_
+        callback below) — this is a deliberate tap every single time,
+        even when there's only one channel or an active channel is
+        already set, so a giveaway never lands somewhere the host didn't
+        explicitly choose for THIS giveaway. Nothing is created yet at
+        this point.
+
+    Picking the host channel (host_channel_selected_callback) re-verifies
+    ownership and live bot rights, then:
+      - Non-Premium host -> proceeds to campaign details after choosing
+        the hosting channel. required_channels is just that one channel.
+      - Premium host with exactly one connected channel -> proceeds to
+        campaign details after choosing it.
+      - Premium host with more than one connected channel -> asked one
+        more tap: keep the join-gate the same as the hosting channel, or
+        require a different connected channel to join THIS giveaway
+        (join_channel_selected_callback / join_channel_same_callback).
+        This is the Premium-only "custom join-gate channel" permission —
+        it's scoped to the one giveaway being created, never a global
+        setting, so a host's other giveaways are unaffected.
+
+    Once channel routing is verified, every host completes title, optional
+    description/prize, duration, minimum-vote and winner-count fields, then
+    chooses the voting mode for this giveaway.
     """
     giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
     user = update.effective_user
@@ -281,11 +310,14 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
     channel_service = context.bot_data.get("channel_service")
 
     if channel_service is None:
+        # Bare-bot_data test environments only — see docstring above.
+        # Never reachable in the real running bot.
         channel_id = _resolve_channel_id(giveaway_service)
         await _finish_creation(update, context, user, channel_id, [CONFIG.required_channel])
         return
 
     owned = await channel_service.list_for_owner(user.id)
+
     if not owned:
         clear_awaiting_states(context.user_data)
         context.user_data["awaiting_channel_input"] = True
@@ -298,7 +330,9 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def host_channel_selected_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handles picking the hosting channel for this giveaway."""
+    """Handles picking the hosting channel for THIS giveaway (gw_host_pick).
+    Ownership and live bot rights are re-verified from the stored CHANNEL
+    record itself, never trusted from the callback alone."""
     query = update.callback_query
     _, args = decode(query.data)
     if not args:
@@ -307,6 +341,7 @@ async def host_channel_selected_callback(update: Update, context: ContextTypes.D
     channel_record_id = args[0]
     user = update.effective_user
     channel_service = context.bot_data["channel_service"]
+
     owned = await channel_service.get_owned(channel_record_id, user.id)
     if owned is None:
         await query.answer("❌ Access denied.", show_alert=True)
@@ -320,6 +355,7 @@ async def host_channel_selected_callback(update: Update, context: ContextTypes.D
 
     premium_service = context.bot_data.get("premium_service")
     is_premium = bool(premium_service) and await premium_service.is_active(user.id)
+
     all_owned = await channel_service.list_for_owner(user.id)
     others = [c for c in all_owned if c.id != channel_record_id]
 
@@ -336,21 +372,28 @@ async def host_channel_selected_callback(update: Update, context: ContextTypes.D
 
 
 async def join_channel_same_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Premium join-gate step: keep the join-gate equal to the hosting channel."""
+    """Premium join-gate step: keep the join-gate the same as the
+    hosting channel just picked (gw_join_same)."""
     query = update.callback_query
     user = update.effective_user
     channel_record_id = context.user_data.pop("gw_pending_host_channel_id", None)
     channel_service = context.bot_data["channel_service"]
+
     owned = None if channel_record_id is None else await channel_service.get_owned(channel_record_id, user.id)
     if owned is None:
         await query.answer("Session expired — please tap Create again.", show_alert=True)
         return
+
     chat_id = owned.data["chat_id"]
     await _finish_creation(update, context, user, chat_id, [chat_id])
 
 
 async def join_channel_selected_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Premium join-gate step: require a different connected channel for this giveaway."""
+    """Premium join-gate step: require a DIFFERENT connected channel to
+    join THIS giveaway than the one it's hosted in (gw_join_pick). Both
+    the hosting channel and the chosen join-gate channel are re-verified
+    as owned by this host from their stored CHANNEL records — never
+    trusted from user_data/callback_data alone."""
     query = update.callback_query
     _, args = decode(query.data)
     if not args:
@@ -372,22 +415,3 @@ async def join_channel_selected_callback(update: Update, context: ContextTypes.D
         return
 
     await _finish_creation(update, context, user, host_owned.data["chat_id"], [join_owned.data["chat_id"]])
-
-
-async def discoverability_setting_callback(update:Update,context:ContextTypes.DEFAULT_TYPE):
-    query=update.callback_query
-    _,args=__import__("security.callbacks",fromlist=["decode"]).decode(query.data)
-    value=args[0] if args else ""
-    if value not in {"on","off"}:
-        await query.answer("Invalid visibility setting.",show_alert=True);return
-    pending=context.user_data.get("gw_pending_create")
-    if not pending or pending.get("step")!="discoverability":
-        await query.answer("Creation session expired. Start again.",show_alert=True);return
-    pending["discoverable"]=(value=="on")
-    pending["step"]="voting_mode"
-    context.user_data["gw_pending_create"]=pending
-    await query.answer()
-    await query.edit_message_text(
-        "⚙️ <b>VOTING MODE</b>\\n\\nChoose the voting rule for this giveaway. It is fixed after publication.",
-        parse_mode="HTML",reply_markup=multi_vote_mode_keyboard(),
-    )

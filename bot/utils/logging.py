@@ -1,27 +1,40 @@
-"""Structured, secret-conscious logging configuration."""
+"""
+utils/logging.py
+Central logging setup. Filters out anything that looks like a secret
+before it ever hits stdout/log files (spec section 77).
+"""
 from __future__ import annotations
 import logging
-import os
+import re
+
+from security.secrets import SECRET_ENV_VARS
+
+_SECRET_PATTERN = re.compile(
+    r"(" + "|".join(re.escape(v) for v in SECRET_ENV_VARS) + r")\s*[:=]\s*\S+",
+    re.IGNORECASE,
+)
 
 
-class SecretRedactionFilter(logging.Filter):
+class RedactingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        text = record.getMessage()
-        for name in ("BOT_TOKEN", "GROQ_API_KEY", "BACKUP_ENCRYPTION_KEY", "CREATOR_EVENT_INGEST_KEY"):
-            value = os.getenv(name, "")
-            if value and value in text:
-                text = text.replace(value, "[REDACTED]")
-        record.msg = text
-        record.args = ()
+        try:
+            msg = record.getMessage()
+        except Exception:
+            return True
+        if _SECRET_PATTERN.search(msg):
+            record.msg = "[redacted log line — potential secret]"
+            record.args = ()
         return True
 
 
-def setup_logging() -> None:
-    level = os.getenv("LOG_LEVEL", "INFO").upper()
+def setup_logging(level: int = logging.INFO) -> None:
     handler = logging.StreamHandler()
-    handler.addFilter(SecretRedactionFilter())
-    handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s"))
-    root = logging.getLogger()
-    root.handlers.clear()
-    root.addHandler(handler)
-    root.setLevel(level)
+    handler.addFilter(RedactingFilter())
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+        handlers=[handler],
+    )
+    # Keep noisy libraries quieter
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("telegram").setLevel(logging.WARNING)

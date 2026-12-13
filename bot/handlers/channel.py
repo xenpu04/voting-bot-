@@ -224,6 +224,10 @@ async def select_channel_callback(update: Update, context: ContextTypes.DEFAULT_
     user_id = update.effective_user.id
     channel_service: ChannelService = context.bot_data["channel_service"]
 
+    # Ownership check happens INSIDE set_active_channel (get_owned), not
+    # just here — but we also short-circuit obviously-foreign ids early
+    # so a stale/manipulated callback gets Access Denied, not a generic
+    # verification-failed screen (which would leak that the id exists).
     owned = await channel_service.get_owned(channel_record_id, user_id)
     if owned is None:
         await _show_access_denied(query)

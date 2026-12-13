@@ -57,6 +57,7 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 Copy the first Fernet value to Bot `BACKUP_ENCRYPTION_KEY`, the second to Creator `ZEVIX_BOT_TOKEN_ENCRYPTION_KEY`, and the random value to both event-ingest variables. Save the values privately; do not paste them into chat or commit them.
 
+
 ### Service 2 — Creator Mini App
 
 - Root Directory: `/creator`
@@ -123,6 +124,7 @@ English works without another service. Extra languages are enabled only after a 
 ## G. Do not cut over production from this test deployment
 
 Do not paste production database files or keys into this test app. Production migration needs a separately reviewed backup/restore test, active campaign inventory, scheduler validation, one-poller cutover and owner approval. See `SAFE-CUTOVER-HINGLISH.md`.
+
 
 ## H. Final validation after first Railway deploy
 

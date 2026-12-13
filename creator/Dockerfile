@@ -1,11 +1,21 @@
 FROM python:3.12-slim
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    ZEVIX_DATABASE_PATH=/srv/zevix/data/zevix.db
+
 WORKDIR /srv/zevix
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+
+COPY requirements-runtime.txt ./
+RUN pip install --no-cache-dir --disable-pip-version-check -r requirements-runtime.txt
+
 COPY app ./app
-RUN mkdir -p /srv/zevix/data && useradd --create-home --uid 10002 creator && chown -R creator:creator /srv/zevix
-USER creator
-ENV CREATOR_DATA_DIR=/srv/zevix/data
-EXPOSE 8080
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
+RUN useradd --system --uid 10002 --create-home zevix \
+    && mkdir -p /srv/zevix/data \
+    && chown -R zevix:zevix /srv/zevix
+
+USER zevix
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)" || exit 1
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

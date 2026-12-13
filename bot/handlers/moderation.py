@@ -1,8 +1,12 @@
 """handlers/moderation.py — manual review APPROVE/REJECT buttons (spec 20-21).
 
-Fix: every registration decision can be represented in the review queue, while
-high-confidence severe-name decisions remain non-overridable. Review decisions
-are atomic, role-checked, idempotent and synchronized to the Creator projection.
+Fix: previously only names the AI/local-filter marked "pending_review" ever
+got a review card with buttons — a clean auto-approve or auto-reject (e.g.
+a name the local filter or AI flagged as clearly bad, including bad words
+in other languages) never surfaced to a human at all, so a host had no way
+to catch a false positive/negative. Now EVERY registration decision posts
+a review card to the review chat, and admins can approve/reject (i.e.
+override) regardless of what the automated decision was.
 """
 from __future__ import annotations
 from utils.telegram_helpers import safe_edit, current_html
@@ -31,6 +35,11 @@ async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     giveaway_id = participant.data["giveaway_id"]
+
+    # CRITICAL: verify the clicker is currently an admin of the configured
+    # review chat — never trust that this button was only shown to admins.
+    # Global bot admins may action the owner's centralized moderation queue;
+    # giveaway-local review admins remain authorized as before.
     is_reviewer = permissions.is_bot_admin(update.effective_user.id) or await permissions.is_review_admin(
         giveaway_id, update.effective_user.id
     )
@@ -42,6 +51,8 @@ async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     title = giveaway.data.get("title") if giveaway else "the giveaway"
     previous_status = participant.status
 
+    # High-confidence severe name matches are final for that entry. Do not let
+    # a stale/forged callback bypass the hard local/AI policy decision.
     if action == "review_ok" and participant.data.get("severe_moderation"):
         await query.answer(
             "High-risk name rejections cannot be overridden from the review queue.",
@@ -49,6 +60,8 @@ async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    # Atomic decision: only the first authorized action can win. Duplicate
+    # buttons from a retry or mirrored card become harmless after this transition.
     decision = "approved" if action == "review_ok" else "rejected"
     decided = await participant_service.decide_review(
         participant_id, update.effective_user.id, decision, reason="Manual review"
@@ -188,7 +201,7 @@ async def photo_review_callback(update: Update, context: ContextTypes.DEFAULT_TY
     label = "✅ PHOTO APPROVED" if decision == "approved" else "❌ PHOTO REJECTED"
     try:
         await safe_edit(
-            query, current_html(query.message) + f"\\n\\n<b>Final decision:</b> {label}",
+            query, current_html(query.message) + f"\n\n<b>Final decision:</b> {label}",
             parse_mode="HTML", reply_markup=None,
         )
     except Exception:

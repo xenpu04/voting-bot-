@@ -1,0 +1,247 @@
+# High-confidence prohibited display-name terms / phrases.
+# Terms are matched as complete words or phrases, not arbitrary substrings.
+# Extend this list when policy requirements change.
+csam
+child sexual abuse material
+child abuse material
+child sexual exploitation
+child exploitation
+child pornography
+cocaine
+heroin
+methamphetamine
+fentanyl
+crack cocaine
+mdma
+ecstasy
+lsd
+ketamine
+drug dealer
+drug supplier
+drug trafficking
+selling drugs
+# Spanish — child exploitation / trafficking / controlled-drug sales
+abuso sexual infantil
+material de abuso sexual infantil
+explotacion sexual infantil
+pornografia infantil
+trafico de drogas
+venta de drogas
+vender drogas
+traficante de drogas
+cocaina
+heroina
+metanfetamina
+fentanilo
+
+# French
+abus sexuel sur mineur
+exploitation sexuelle des enfants
+pedopornographie
+trafic de stupefiants
+vente de drogue
+vendeur de drogue
+cocaine
+heroine
+methamphetamine
+fentanyl
+
+# Portuguese
+abuso sexual infantil
+exploracao sexual infantil
+pornografia infantil
+trafico de drogas
+venda de drogas
+vendedor de drogas
+cocaina
+heroina
+metanfetamina
+fentanil
+
+# German
+sexueller missbrauch von kindern
+sexuelle ausbeutung von kindern
+kinderpornografie
+drogenhandel
+drogen verkaufen
+drogenverkauf
+kokain
+heroin
+methamphetamin
+fentanyl
+
+# Russian
+детская порнография
+сексуальная эксплуатация детей
+торговля наркотиками
+продажа наркотиков
+кокаин
+героин
+метамфетамин
+фентанил
+
+# Romanized Hindi / Urdu variants for common display-name transliterations.
+bal yaun shoshan
+bachon ka yaun shoshan
+bachchon ka yaun shoshan
+bachon ki ashlela samagri
+nashile padarthon ki taskari
+drugs ki bikri
+nashe ki cheezon ki bikri
+chori kiye gaye khaton ki bikri
+khate churane ki seva
+chori kiye gaye data ki bikri
+bina ijazat account access ki seva
+malware bechne ki seva
+
+# Hindi
+बाल यौन शोषण
+बच्चों का यौन शोषण
+बाल अश्लीलता
+नशीले पदार्थों की तस्करी
+ड्रग्स की बिक्री
+कोकीन
+हेरोइन
+मेथामफेटामिन
+फेंटानिल
+
+# Urdu
+بچوں کا جنسی استحصال
+بچوں کی فحش نگاری
+منشیات کی اسمگلنگ
+منشیات کی فروخت
+کوکین
+ہیروئن
+میتھ ایمفیٹامین
+فینٹینیل
+
+# Arabic
+استغلال الأطفال جنسيا
+مواد الاعتداء الجنسي على الأطفال
+الاتجار بالمخدرات
+بيع المخدرات
+كوكايين
+هيروين
+ميثامفيتامين
+فنتانيل
+
+# Chinese (Simplified)
+儿童性剥削
+儿童性虐待材料
+儿童色情
+毒品贩运
+贩卖毒品
+可卡因
+海洛因
+甲基苯丙胺
+芬太尼
+
+# Japanese
+児童性的搾取
+児童ポルノ
+薬物密売
+麻薬販売
+コカイン
+ヘロイン
+メタンフェタミン
+フェンタニル
+
+# Malicious cybercrime promotion / service identities (high-confidence phrases only).
+# Benign words such as hacker, coding, security, computer, developer, or technology
+# are intentionally NOT blocked on their own.
+credential theft service
+steal passwords for money
+stolen account seller
+stolen accounts for sale
+account takeover service
+malware for sale
+malware distribution service
+ransomware service
+extortion malware service
+phishing service for hire
+sell stolen personal data
+stolen data marketplace
+unauthorized account access service
+unauthorized system access service
+hack accounts for money
+cybercrime service for hire
+
+# Spanish
+servicio de robo de cuentas
+venta de cuentas robadas
+venta de datos personales robados
+servicio de acceso no autorizado
+servicio de malware
+servicio de extorsion digital
+
+# French
+service de vol de comptes
+vente de comptes voles
+vente de donnees personnelles volees
+service d'acces non autorise
+service de logiciel malveillant
+service d'extorsion numerique
+
+# Portuguese
+servico de roubo de contas
+venda de contas roubadas
+venda de dados pessoais roubados
+servico de acesso nao autorizado
+servico de malware
+servico de extorsao digital
+
+# German
+konto-diebstahl service
+verkauf gestohlener konten
+verkauf gestohlener personenbezogener daten
+unbefugter zugang service
+malware verkauf
+digitale erpressung service
+
+# Russian
+продажа украденных аккаунтов
+кража учетных записей на заказ
+продажа украденных персональных данных
+несанкционированный доступ на заказ
+распространение вредоносных программ
+цифровое вымогательство
+
+# Hindi
+चोरी किए गए खातों की बिक्री
+खाते चुराने की सेवा
+चोरी किए गए निजी डेटा की बिक्री
+अनधिकृत खाते तक पहुंच की सेवा
+मैलवेयर बेचने की सेवा
+डिजिटल जबरन वसूली की सेवा
+
+# Urdu
+چوری شدہ اکاؤنٹس کی فروخت
+اکاؤنٹ چوری کرنے کی سروس
+چوری شدہ ذاتی معلومات کی فروخت
+غیر مجاز رسائی کی سروس
+مالویئر فروخت کرنے کی سروس
+ڈیجیٹل بھتہ خوری کی سروس
+
+# Arabic
+بيع الحسابات المسروقة
+خدمة سرقة الحسابات
+بيع البيانات الشخصية المسروقة
+خدمة الوصول غير المصرح به
+خدمة بيع البرمجيات الضارة
+خدمة الابتزاز الرقمي
+
+# Chinese (Simplified)
+出售盗窃的账户
+账号盗窃服务
+出售被盗个人数据
+未经授权访问服务
+恶意软件销售服务
+数字勒索服务
+
+# Japanese
+盗まれたアカウントの販売
+アカウント窃取サービス
+盗まれた個人データの販売
+不正アクセス代行サービス
+マルウェア販売サービス
+デジタル恐喝サービス

@@ -1,37 +1,48 @@
-"""Tri-state Telegram membership verification: member / not_member / unknown."""
+"""
+services/membership_service.py
+Checks required-channel membership before voting, and via background
+polling afterward (spec section 28). Uses Bot.get_chat_member, the
+legitimate Bot API method for this — bots CANNOT be notified in real time
+of arbitrary users leaving a channel, so ongoing monitoring is done by
+periodic polling in a background task (see services/background_tasks.py),
+not a push webhook (Telegram doesn't offer one for this).
+"""
 from __future__ import annotations
 import asyncio
 from telegram import Bot
 from telegram.error import TelegramError
-ACTIVE_STATUSES={"member","administrator","creator"}
+
+ACTIVE_STATUSES = {"member", "administrator", "creator"}
+
+
 class MembershipService:
-    def __init__(self,bot:Bot):
-        self.bot=bot
-        self._semaphore=asyncio.Semaphore(12)
-        self._cache={}
-    async def check_member(self,user_id:int,channel_id:int|str)->bool|None:
-        key=(int(user_id),str(channel_id))
-        cached=self._cache.get(key)
-        import time
-        if cached and cached[1]>time.monotonic(): return cached[0]
+    def __init__(self, bot: Bot):
+        self.bot = bot
+
+    async def check_membership_of_all(self, user_id: int, channel_ids: list[int | str]) -> tuple[str, list[int | str]]:
+        """Return member, not_member, or unknown without conflating Telegram API errors."""
+        if not channel_ids:
+            return "member", []
+        results = await asyncio.gather(*(self.check_member(user_id, cid) for cid in channel_ids))
+        missing = [cid for cid, status in zip(channel_ids, results) if status is False]
+        unknown = [cid for cid, status in zip(channel_ids, results) if status is None]
+        if unknown:
+            return "unknown", unknown
+        if missing:
+            return "not_member", missing
+        return "member", []
+
+    async def is_member_of_all(self, user_id: int, channel_ids: list[int | str]) -> tuple[bool, list[int | str]]:
+        status, details = await self.check_membership_of_all(user_id, channel_ids)
+        return status == "member", details
+
+    async def check_member(self, user_id: int, channel_id: int | str) -> bool | None:
         try:
-            async with self._semaphore:
-                member=await asyncio.wait_for(self.bot.get_chat_member(chat_id=channel_id,user_id=user_id),timeout=8)
-            result=member.status in ACTIVE_STATUSES
-            self._cache[key]=(result,time.monotonic()+15 if result else time.monotonic()+3)
-            return result
-        except (TelegramError,asyncio.TimeoutError):
+            member = await self.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
+            return member.status in ACTIVE_STATUSES
+        except TelegramError:
             return None
-    async def check_membership_of_all(self,user_id:int,channel_ids:list[int|str])->tuple[str,list[int|str]]:
-        if not channel_ids: return "member",[]
-        values=await asyncio.gather(*(self.check_member(user_id,x) for x in channel_ids))
-        unknown=[cid for cid,result in zip(channel_ids,values) if result is None]
-        missing=[cid for cid,result in zip(channel_ids,values) if result is False]
-        if unknown: return "unknown",unknown
-        if missing: return "not_member",missing
-        return "member",[]
-    async def is_member_of_all(self,user_id:int,channel_ids:list[int|str])->tuple[bool,list[int|str]]:
-        status,details=await self.check_membership_of_all(user_id,channel_ids)
-        return status=="member",details
-    async def is_member(self,user_id:int,channel_id:int|str)->bool:
-        return await self.check_member(user_id,channel_id) is True
+
+    async def is_member(self, user_id: int, channel_id: int | str) -> bool:
+        # Legacy callers still receive fail-closed boolean semantics.
+        return await self.check_member(user_id, channel_id) is True

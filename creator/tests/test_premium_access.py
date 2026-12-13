@@ -1,0 +1,489 @@
+import hashlib
+import hmac
+import json
+import time
+import uuid
+from urllib.parse import urlencode
+
+from fastapi.testclient import TestClient
+
+from app import main
+
+client = TestClient(main.app)
+TEST_SYSTEM_TOKEN = "zevix-test-system-token"
+
+
+def make_init_data(user_id: int, photo_url: str | None = None) -> str:
+    user = {"id": user_id, "first_name": "Zevix Tester", "username": f"tester{user_id}"}
+    if photo_url:
+        user["photo_url"] = photo_url
+    fields = {
+        "auth_date": str(int(time.time())),
+        "query_id": f"AAQuery{user_id}",
+        "user": json.dumps(user, separators=(",", ":")),
+    }
+    check = "\n".join(f"{key}={value}" for key, value in sorted(fields.items()))
+    secret = hmac.new(b"WebAppData", TEST_SYSTEM_TOKEN.encode(), hashlib.sha256).digest()
+    fields["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return urlencode(fields)
+
+
+def login_as(monkeypatch, user_id: int, photo_url: str | None = None) -> tuple[str, dict]:
+    """Legacy helper name: resolve by signed Telegram ID, without creating a login session."""
+    monkeypatch.setattr(main, "SYSTEM_BOT_TOKEN", TEST_SYSTEM_TOKEN)
+    init_data = make_init_data(user_id, photo_url)
+    response = client.get("/api/identity", headers={"X-Telegram-InitData": init_data})
+    assert response.status_code == 200, response.text
+    return init_data, response.json()
+
+
+def test_profile_endpoint_returns_telegram_account_and_photo(monkeypatch):
+    token, creator = login_as(monkeypatch, 772001, "https://t.me/i/userpic/320/test.jpg")
+    response = client.get("/api/creator/profile", headers={"X-Telegram-InitData": token})
+    assert response.status_code == 200
+    profile = response.json()
+    assert profile["creator_id"] == creator["creator_id"]
+    assert profile["telegram_user_id"] == "772001"
+    assert profile["username"] == "tester772001"
+    assert profile["profile_photo_url"] == "https://t.me/i/userpic/320/test.jpg"
+    assert profile["identity_source"] == "verified_telegram_numeric_id"
+    assert profile["zevix_login_session_created"] is False
+    assert profile["is_premium"] is False
+
+
+def test_free_user_cannot_access_bot_management_or_connect_bot(monkeypatch):
+    token, _ = login_as(monkeypatch, 772002)
+    headers = {"X-Telegram-InitData": token}
+    get_bot = client.get("/api/creator/bot", headers=headers)
+    connect = client.post(
+        "/api/creator/bots/connect",
+        json={"bot_token": "123456789012345678901234567890123456789"},
+        headers=headers,
+    )
+    assert get_bot.status_code == 403
+    assert connect.status_code == 403
+    assert "Premium" in connect.json()["detail"]
+
+
+def test_free_user_cannot_publish_campaign_or_enable_premium_modules(monkeypatch):
+    token, _ = login_as(monkeypatch, 772003)
+    headers = {"X-Telegram-InitData": token}
+    campaign = client.post(
+        "/api/creator/giveaways",
+        json={
+            "bot_username": "@testbot",
+            "channel_username": "@testchannel",
+            "title": "Sample test campaign",
+            "ends_at": "2099-01-01T00:00:00+00:00",
+        },
+        headers=headers,
+    )
+    modules = client.put(
+        "/api/creator/modules",
+        json={"modules": {"multi_channel": True, "custom_cards": True}},
+        headers=headers,
+    )
+    assert campaign.status_code == 403
+    assert modules.status_code == 403
+
+
+def test_premium_user_sees_bot_endpoint_after_owner_grant(monkeypatch):
+    token, creator = login_as(monkeypatch, 772004)
+    from datetime import timedelta
+    premium_until = (main.utc_now() + timedelta(days=30)).isoformat()
+    with main.db_conn() as db:
+        db.execute("UPDATE creators SET premium_until=? WHERE telegram_user_id=?", (premium_until, "772004"))
+    # A fresh Telegram auth response reflects the current entitlement.
+    token, creator = login_as(monkeypatch, 772004)
+    assert creator["is_premium"] is True
+    response = client.get("/api/creator/bot", headers={"X-Telegram-InitData": token})
+    assert response.status_code == 200
+    assert response.json() is None
+
+
+def test_free_overview_does_not_expose_connected_bot_identity(monkeypatch):
+    token, _ = login_as(monkeypatch, 772005)
+    response = client.get("/api/creator/overview", headers={"X-Telegram-InitData": token})
+    assert response.status_code == 200
+    assert response.json()["bot"] is None
+
+
+def make_giveaway_for_participant(creator_id: str, giveaway_id: str, visibility: str = "unknown") -> None:
+    with main.db_conn() as db:
+        db.execute(
+            "INSERT INTO giveaways(giveaway_id,creator_id,bot_username,channel_username,title,description,prize_label,ends_at,status,participant_count,discoverable,created_at,voting_visibility) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (giveaway_id, creator_id, "sample_vote_bot", "sample_vote_channel", "Sample voting giveaway", "Test campaign", "Sample prize", "2099-01-01T00:00:00+00:00", "live", 2, 0, main.utc_now().isoformat(), visibility),
+        )
+
+
+def test_participation_history_is_private_and_shows_named_voters(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", "test-ingest-secret")
+    giveaway_id = "GW-TEST-VOTE-" + uuid.uuid4().hex[:12].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    ingest_headers = {"X-ZEVIX-INGEST-KEY": "test-ingest-secret"}
+    participant = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participants",
+        headers=ingest_headers,
+        json={
+            "telegram_user_id": str(user_id),
+            "display_name": "Zevix Tester",
+            "username": f"tester{user_id}",
+            "profile_photo_url": "https://t.me/i/userpic/320/participant.jpg",
+            "outcome": "won",
+            "eligible_voter_count": 10,
+        },
+    )
+    assert participant.status_code == 200, participant.text
+    approved_voter = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participants",
+        headers=ingest_headers,
+        json={"telegram_user_id": str(user_id + 1), "display_name": "Voter One", "username": "voter_one", "name_moderation_status": "approved"},
+    )
+    assert approved_voter.status_code == 200, approved_voter.text
+    vote = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/votes",
+        headers=ingest_headers,
+        json={
+            "candidate_telegram_user_id": str(user_id),
+            "voter_telegram_user_id": str(user_id + 1),
+            "voter_display_name": "Voter One",
+            "voter_username": "voter_one",
+            "voter_profile_photo_url": "https://t.me/i/userpic/320/voter.jpg",
+        },
+    )
+    assert vote.status_code == 200, vote.text
+    # A repeat/update for the same voter in the same single-choice giveaway must not inflate totals.
+    repeat_vote = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/votes",
+        headers=ingest_headers,
+        json={
+            "candidate_telegram_user_id": str(user_id),
+            "voter_telegram_user_id": str(user_id + 1),
+            "voter_display_name": "Voter One Updated",
+            "voter_username": "voter_one",
+        },
+    )
+    assert repeat_vote.status_code == 200
+    assert repeat_vote.json()["votes_received"] == 1
+
+    headers = {"X-Telegram-InitData": token}
+    history = client.get("/api/creator/participations", headers=headers)
+    assert history.status_code == 200
+    payload = history.json()
+    assert payload["stats"]["participated"] == 1
+    assert payload["stats"]["wins"] == 1
+    assert payload["stats"]["votes_received"] == 1
+    assert payload["items"][0]["giveaway_id"] == giveaway_id
+    assert payload["items"][0]["not_voted_count"] == 9
+
+    voters = client.get(f"/api/creator/participations/{giveaway_id}/votes", headers=headers)
+    assert voters.status_code == 200
+    assert voters.json()["voters"][0]["voter_display_name"] == "Voter One Updated"
+    assert voters.json()["voters"][0]["voter_telegram_user_id"] == str(user_id + 1)
+    assert voters.json()["not_voted_count"] == 9
+
+    other_token, _ = login_as(monkeypatch, user_id + 2)
+    denied = client.get(
+        f"/api/creator/participations/{giveaway_id}/votes",
+        headers={"X-Telegram-InitData": other_token},
+    )
+    assert denied.status_code == 404
+
+
+def test_rejected_and_pending_voter_names_are_hidden_but_votes_remain_counted(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", "test-ingest-secret")
+    giveaway_id = "GW-TEST-MOD-NAME-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    ingest_headers = {"X-ZEVIX-INGEST-KEY": "test-ingest-secret"}
+    client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participants", headers=ingest_headers,
+        json={"telegram_user_id": str(user_id), "display_name": "Candidate", "name_moderation_status": "approved"},
+    )
+    rejected_id = user_id + 10
+    pending_id = user_id + 11
+    for voter_id, name, moderation in [
+        (rejected_id, "Rejected display name", "rejected"),
+        (pending_id, "Pending review name", "manual_review"),
+    ]:
+        response = client.post(
+            f"/api/internal/giveaways/{giveaway_id}/participants", headers=ingest_headers,
+            json={"telegram_user_id": str(voter_id), "display_name": name, "name_moderation_status": moderation},
+        )
+        assert response.status_code == 200
+        vote = client.post(
+            f"/api/internal/giveaways/{giveaway_id}/votes", headers=ingest_headers,
+            json={"candidate_telegram_user_id": str(user_id), "voter_telegram_user_id": str(voter_id), "voter_display_name": name},
+        )
+        assert vote.status_code == 200
+
+    headers = {"X-Telegram-InitData": token}
+    details = client.get(f"/api/creator/participations/{giveaway_id}/votes", headers=headers)
+    assert details.status_code == 200
+    payload = details.json()
+    assert payload["votes_received"] == 2
+    assert payload["anonymous_votes"] == 0
+    assert payload["hidden_voter_count"] == 2
+    assert payload["voters"] == []
+
+    # An explicit trusted-worker approval makes only that user's voter identity visible.
+    approved = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participants", headers=ingest_headers,
+        json={"telegram_user_id": str(pending_id), "display_name": "Approved name", "name_moderation_status": "approved"},
+    )
+    assert approved.status_code == 200
+    details = client.get(f"/api/creator/participations/{giveaway_id}/votes", headers=headers)
+    assert details.status_code == 200
+    assert details.json()["votes_received"] == 2
+    assert details.json()["hidden_voter_count"] == 1
+    assert [row["voter_telegram_user_id"] for row in details.json()["voters"]] == [str(pending_id)]
+
+
+def test_anonymous_vote_does_not_expose_voter_identity(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", "test-ingest-secret")
+    giveaway_id = "GW-TEST-ANON-" + uuid.uuid4().hex[:12].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    headers = {"X-ZEVIX-INGEST-KEY": "test-ingest-secret"}
+    client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participants",
+        headers=headers,
+        json={"telegram_user_id": str(user_id), "display_name": "Participant", "eligible_voter_count": 4},
+    )
+    response = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/votes",
+        headers=headers,
+        json={"candidate_telegram_user_id": str(user_id), "is_anonymous": True, "voter_telegram_user_id": "123456"},
+    )
+    assert response.status_code == 200
+    details = client.get(
+        f"/api/creator/participations/{giveaway_id}/votes",
+        headers={"X-Telegram-InitData": token},
+    )
+    assert details.status_code == 200
+    assert details.json()["anonymous_votes"] == 1
+    assert details.json()["voters"] == []
+    assert details.json()["voter_identity_available"] is False
+
+
+def test_vote_ingestion_requires_private_internal_key(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", "test-ingest-secret")
+    giveaway_id = "GW-TEST-INGEST-" + uuid.uuid4().hex[:12].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    response = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participants",
+        json={"telegram_user_id": str(user_id), "display_name": "Participant"},
+    )
+    assert response.status_code == 401
+
+
+def test_free_creator_can_open_own_winner_report(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    giveaway_id = "GW-REPORT-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    with main.db_conn() as db:
+        db.execute(
+            "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,username,outcome,joined_at) VALUES(?,?,?,?,?,?,?)",
+            (str(uuid.uuid4()), giveaway_id, str(user_id), "Winner One", "winner_one", "won", main.utc_now().isoformat()),
+        )
+        db.execute(
+            "INSERT INTO giveaway_votes(vote_id,giveaway_id,candidate_telegram_user_id,voter_telegram_user_id,voter_display_name,voter_visible,is_anonymous,created_at) VALUES(?,?,?,?,?,?,?,?)",
+            (str(uuid.uuid4()), giveaway_id, str(user_id), str(user_id + 1), "Voter Two", 1, 0, main.utc_now().isoformat()),
+        )
+    response = client.get(
+        f"/api/creator/giveaways/{giveaway_id}/report",
+        headers={"X-Telegram-InitData": token},
+    )
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["total_votes"] == 1
+    assert report["winner_count"] == 1
+    assert report["winners"][0]["display_name"] == "Winner One"
+    assert report["winners"][0]["telegram_user_id"] == str(user_id)
+
+
+def test_public_winner_report_is_visible_to_free_users_without_full_ids(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    _, creator = login_as(monkeypatch, user_id)
+    giveaway_id = "GW-PUBLIC-REPORT-" + uuid.uuid4().hex[:8].upper()
+    with main.db_conn() as db:
+        db.execute(
+            "INSERT INTO giveaways(giveaway_id,creator_id,bot_username,channel_username,title,description,prize_label,ends_at,status,participant_count,discoverable,created_at,voting_visibility) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (giveaway_id, creator["creator_id"], "public_bot", "public_channel", "Public result", "desc", "Prize", "2000-01-01T00:00:00+00:00", "ended", 1, 1, main.utc_now().isoformat(), "named"),
+        )
+        db.execute(
+            "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,username,outcome,joined_at) VALUES(?,?,?,?,?,?,?)",
+            (str(uuid.uuid4()), giveaway_id, str(user_id), "Public Winner", "public_winner", "won", main.utc_now().isoformat()),
+        )
+    response = client.get(f"/api/discovery/giveaways/{giveaway_id}/report")
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["winner_count"] == 1
+    assert report["winners"][0]["display_name"] == "Public Winner"
+    assert "telegram_user_id" not in report["winners"][0]
+    assert "creator_id" not in report["giveaway"]
+
+
+def test_private_giveaway_report_is_not_public(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    _, creator = login_as(monkeypatch, user_id)
+    giveaway_id = "GW-PRIVATE-REPORT-" + uuid.uuid4().hex[:8].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    response = client.get(f"/api/discovery/giveaways/{giveaway_id}/report")
+    assert response.status_code == 404
+
+
+def test_translation_endpoint_fails_clearly_when_no_provider_is_configured(monkeypatch):
+    english = client.post("/api/translate", json={"target_language": "en", "texts": ["Winner report"]})
+    assert english.status_code == 200
+    assert english.json()["translations"] == ["Winner report"]
+    monkeypatch.setattr(main, "TRANSLATION_API_URL", "")
+    translated = client.post("/api/translate", json={"target_language": "hi", "texts": ["Winner report"]})
+    assert translated.status_code == 503
+    assert "LibreTranslate" in translated.json()["detail"]
+
+
+def test_translation_endpoint_uses_configured_libretranslate_batch(monkeypatch):
+    calls = []
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+        def json(self):
+            return {"translatedText": ["Informe del ganador", "Votantes"]}
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def post(self, url, json):
+            calls.append((url, json))
+            return FakeResponse()
+    monkeypatch.setattr(main, "TRANSLATION_API_URL", "http://translator.test")
+    monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
+    nonce = uuid.uuid4().hex
+    texts = [f"Unique winner report text {nonce}", f"Unique voter list text {nonce}"]
+    translated = client.post("/api/translate", json={"target_language": "es", "texts": texts})
+    assert translated.status_code == 200, translated.text
+    assert translated.json()["translations"] == ["Informe del ganador", "Votantes"]
+    assert translated.json()["provider"] == "libretranslate"
+    assert calls and calls[0][1]["source"] == "en" and calls[0][1]["target"] == "es"
+
+
+
+
+def test_language_list_uses_only_targets_advertised_by_libretranslate(monkeypatch):
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+        def json(self):
+            return [
+                {"code": "en", "name": "English", "targets": ["es", "hi"]},
+                {"code": "es", "name": "Spanish", "targets": ["en"]},
+                {"code": "hi", "name": "Hindi", "targets": ["en"]},
+                {"code": "zz", "name": "Unsupported", "targets": []},
+            ]
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url):
+            assert url.endswith('/languages')
+            return FakeResponse()
+    monkeypatch.setattr(main, "TRANSLATION_API_URL", "http://translator.test")
+    monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
+    result = client.get('/api/translate/languages')
+    assert result.status_code == 200
+    payload = result.json()
+    assert payload['available'] is True
+    assert {item['code'] for item in payload['languages']} == {'en', 'es', 'hi'}
+
+def test_command_configuration_sets_public_and_owner_slash_menus(monkeypatch):
+    import asyncio
+
+    calls = []
+    async def fake_telegram_api(token, method, payload):
+        calls.append((token, method, payload))
+        return {"ok": True, "result": True}
+
+    monkeypatch.setattr(main, "telegram_api", fake_telegram_api)
+    monkeypatch.setattr(main, "PUBLIC_BASE_URL", "https://creator.example")
+    result = asyncio.run(main.configure_bot_commands("fake-bot-token", "772099", "bot-record-1", "secret-token"))
+    assert result == {"commands_synced": True, "webhook_configured": True}
+    menu_calls = [call for call in calls if call[1] == "setMyCommands"]
+    assert len(menu_calls) == 6
+    private_menu = menu_calls[0][2]
+    group_menu = menu_calls[1][2]
+    owner_menu = menu_calls[2][2]
+    assert {item["command"] for item in private_menu["commands"]} >= {"start", "help", "commands", "settings", "results", "winners"}
+    assert group_menu["scope"] == {"type": "all_group_chats"}
+    assert {item["command"] for item in owner_menu["commands"]} >= {"newgiveaway", "mygiveaways", "participants", "endgiveaway"}
+    assert owner_menu["scope"] == {"type": "chat", "chat_id": 772099}
+    assert calls[-1][1] == "setWebhook"
+    assert calls[-1][2]["url"] == "https://creator.example/api/telegram/webhook/bot-record-1"
+
+
+def test_non_premium_winner_report_not_locked_by_premium_modules(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    giveaway_id = "GW-FREE-RESULT-" + uuid.uuid4().hex[:8].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    with main.db_conn() as db:
+        db.execute(
+            "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,outcome,joined_at) VALUES(?,?,?,?,?,?)",
+            (str(uuid.uuid4()), giveaway_id, str(user_id), "Free Plan Winner", "won", main.utc_now().isoformat()),
+        )
+    result = client.get(f"/api/creator/giveaways/{giveaway_id}/report", headers={"X-Telegram-InitData": token})
+    assert result.status_code == 200
+    assert result.json()["winner_count"] == 1
+
+
+def test_commands_handler_lists_public_and_owner_commands(monkeypatch):
+    import asyncio
+    sent = []
+    async def fake_send(token, chat_id, text, reply_markup=None):
+        sent.append((chat_id, text))
+    monkeypatch.setattr(main, "send_bot_message", fake_send)
+    bot_row = {"owner_telegram_user_id": "772111", "creator_id": "CREATOR-1"}
+    message = {"text": "/commands", "chat": {"id": 772111, "type": "private"}, "from": {"id": 772111}}
+    asyncio.run(main.handle_bot_command(bot_row, message, "test-token"))
+    assert len(sent) == 1
+    assert "/results" in sent[0][1]
+    assert "/newgiveaway" in sent[0][1]
+    assert "/participants" in sent[0][1]
+
+
+def test_identity_resolution_creates_no_zevix_login_session(monkeypatch):
+    init_data, identity = login_as(monkeypatch, 772250)
+    assert identity["telegram_user_id"] == "772250"
+    assert identity["zevix_login_session_created"] is False
+    with main.db_conn() as db:
+        names = {row["name"] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    assert "sessions" not in names
+    # The same signed Telegram ID resolves to the same persistent Creator ID on another request.
+    again = client.get("/api/identity", headers={"X-Telegram-InitData": init_data})
+    assert again.status_code == 200
+    assert again.json()["creator_id"] == identity["creator_id"]
+
+
+def test_old_bearer_token_does_not_authenticate_without_telegram_initdata(monkeypatch):
+    monkeypatch.setattr(main, "SYSTEM_BOT_TOKEN", TEST_SYSTEM_TOKEN)
+    response = client.get("/api/creator/profile", headers={"Authorization": "Bearer legacy-session-token"})
+    assert response.status_code == 401
+
+
+def test_legacy_logout_endpoint_is_not_present():
+    response = client.post("/api/auth/logout")
+    assert response.status_code == 404

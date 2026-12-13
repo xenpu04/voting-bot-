@@ -1,9 +1,17 @@
 FROM python:3.12-slim
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATABASE_DIR=/data BACKUP_DIR=/data/backups CREATOR_OUTBOX_PATH=/data/creator_outbox.sqlite3
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-COPY . .
-RUN useradd --create-home --uid 10001 zevixbot && mkdir -p /data && chown -R zevixbot:zevixbot /app /data
-USER zevixbot
+
+COPY requirements-runtime.txt ./
+RUN pip install --no-cache-dir --disable-pip-version-check -r requirements-runtime.txt
+
+COPY . ./
+RUN useradd --system --uid 10001 --create-home botuser \
+    && mkdir -p /app/runtime_cache \
+    && chown -R botuser:botuser /app
+
+USER botuser
 CMD ["python", "main.py"]

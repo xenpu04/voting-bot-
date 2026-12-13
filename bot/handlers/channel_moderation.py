@@ -44,21 +44,36 @@ async def channel_post_handler(update: Update, context: ContextTypes.DEFAULT_TYP
     post = update.channel_post
     if post is None:
         return
+
+    # Never evaluate the bot's own contestant cards / giveaway messages —
+    # only content actually posted by someone else in the channel.
     if post.from_user is not None and post.from_user.id == context.bot.id:
         return
 
     records = context.bot_data.get("records")
     if not await _is_managed_channel(post.chat, records):
-        return
+        return  # a channel the bot happens to be in, but not one it manages
 
     moderation = context.bot_data.get("channel_moderation")
     if moderation is None:
         return
+
+    # Owner has turned channel-post scanning OFF for this specific
+    # channel via /admin moderation — skip both photo and text scanning
+    # entirely. This is unrelated to, and never affects, the separate
+    # AI name-moderation that checks every giveaway entry name (that one
+    # is always on, free for everyone, and cannot be turned off).
     if not await moderation.is_moderation_enabled(post.chat.id):
         return
 
     sender_id = post.from_user.id if post.from_user else None
 
+    # Photo monitoring is Premium-only for a host's own connected channel
+    # (spec: "IN PREMIUM IT WILL MONITOR ALL PHOTOS ... ON THE CHANNEL") —
+    # the bot's own bootstrap channel is always monitored either way.
+    # Never blocks/removes anything itself; on a flag it only DMs the
+    # channel's owner (see ChannelModerationService.send_alert) —
+    # nothing is ever posted publicly about it in the channel.
     if post.photo:
         if not await moderation.channel_owner_has_premium(post.chat.id):
             return

@@ -1,18 +1,63 @@
-"""Conservative local-plus-AI name moderation pipeline."""
+"""
+services/moderation_pipeline.py
+Name-only moderation pipeline:
+1. Deterministic URL/contact and configured local-rule checks.
+2. One Groq GPT-OSS-Safeguard classification for the submitted name.
+3. Uncertain/ambiguous/API-limited results go to a human review queue.
+
+A participant's language/country never determines eligibility. Severe results
+reject only this entry; the Telegram account is never banned.
+"""
 from __future__ import annotations
 from enum import Enum
-from services.ai_moderation import Classification
-class ModerationOutcome(str,Enum):
-    APPROVE="APPROVE"; REJECT="REJECT"; SEVERE_REJECT="SEVERE_REJECT"; PERMANENT_BAN="SEVERE_REJECT"; MANUAL_REVIEW="MANUAL_REVIEW"
+
+from services.name_filter import NameFilter
+from services.ai_moderation import AiModerationService, Classification
+
+
+class ModerationOutcome(str, Enum):
+    APPROVE = "APPROVE"
+    REJECT = "REJECT"
+    SEVERE_REJECT = "SEVERE_REJECT"
+    # Backward-compatible alias for older callers; no account ban is applied.
+    PERMANENT_BAN = "SEVERE_REJECT"
+    MANUAL_REVIEW = "MANUAL_REVIEW"
+
+
 class ModerationPipeline:
-    def __init__(self,name_filter,ai): self.name_filter=name_filter; self.ai=ai
-    async def evaluate(self,name):
-        if self.name_filter.contains_link_or_contact(name): return ModerationOutcome.REJECT,"Links/contact details are not allowed"
-        if self.name_filter.is_blocked(name): return ModerationOutcome.REJECT,"Blocked by local filter"
-        match=self.name_filter.severe_name_match(name)
-        if match: return ModerationOutcome.SEVERE_REJECT,self.name_filter.category_for_match(match)
-        classification,reason=await self.ai.classify_name(name)
-        if classification==Classification.SAFE: return ModerationOutcome.APPROVE,reason
-        if classification==Classification.REJECT: return ModerationOutcome.REJECT,reason
-        if classification in (Classification.SEVERE_REJECT,Classification.PERMANENT_BAN): return ModerationOutcome.SEVERE_REJECT,reason
-        return ModerationOutcome.MANUAL_REVIEW,reason
+    def __init__(self, name_filter: NameFilter, ai: AiModerationService):
+        self.name_filter = name_filter
+        self.ai = ai
+
+    async def evaluate(self, name: str) -> tuple[ModerationOutcome, str]:
+        # Links/contact details are deterministic and rejected before any AI call.
+        if hasattr(self.name_filter, "contains_link_or_contact") and self.name_filter.contains_link_or_contact(name):
+            return ModerationOutcome.REJECT, "Links and contact details are not allowed in participant names"
+
+        # Owner-maintained local exact-match rules remain available offline.
+        if self.name_filter.is_blocked(name):
+            return ModerationOutcome.REJECT, "Blocked by local name filter"
+
+        severe_match = (
+            self.name_filter.severe_name_match(name)
+            if hasattr(self.name_filter, "severe_name_match")
+            else self.name_filter.permanent_ban_match(name)
+            if hasattr(self.name_filter, "permanent_ban_match")
+            else None
+        )
+        if severe_match:
+            category = self.name_filter.category_for_match(severe_match)
+            return ModerationOutcome.SEVERE_REJECT, category
+
+        classification, reason = await self.ai.classify_name(name)
+        if classification in (Classification.SEVERE_REJECT, Classification.PERMANENT_BAN):
+            return ModerationOutcome.SEVERE_REJECT, reason
+        if classification == Classification.SAFE:
+            return ModerationOutcome.APPROVE, reason
+        if classification == Classification.REJECT:
+            return ModerationOutcome.REJECT, reason
+
+        # SUSPICIOUS/UNCERTAIN includes ambiguous acronyms, low-confidence
+        # decisions, malformed responses and Groq quota/network failures.
+        # Do not spend a second API call or auto-approve; route to a person.
+        return ModerationOutcome.MANUAL_REVIEW, reason

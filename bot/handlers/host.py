@@ -109,6 +109,8 @@ async def _mutate_vote(update: Update, context: ContextTypes.DEFAULT_TYPE, direc
             await vote_service.add_manual_vote(giveaway_id, participant_id, update.effective_user.id, amount)
         else:
             await vote_service.remove_manual_vote(giveaway_id, participant_id, update.effective_user.id, amount)
+        # Keep the "Vote - N" button in the channel in sync — vote_service
+        # only updates storage, it never touches the live channel message.
         contestant_service = context.bot_data.get("contestant_service")
         if contestant_service is not None:
             await contestant_service.refresh_card(context.bot, participant_id)
@@ -268,6 +270,7 @@ async def export_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     export_service: ExportService = context.bot_data["export_service"]
+    # Recompute current top-of-leaderboard as "winner" flag context for export
     giveaway = await context.bot_data["giveaway_service"].get(giveaway_id)
     winners_ids = set()
     if giveaway and giveaway.data.get("state") == "ENDED":
@@ -290,13 +293,17 @@ async def export_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_document(InputFile(io.BytesIO(data), filename=filename))
 
 
-_TIEBREAK_SELECTIONS: dict[str, set] = {}
+# ----------------------------------------------------------------------
+# Tie-break selection (spec 33: host-select tie rule)
+# ----------------------------------------------------------------------
+_TIEBREAK_SELECTIONS: dict[str, set] = {}  # giveaway_id -> selected participant_ids (process-local, ephemeral)
 
 
 async def tie_pick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     _, args = decode(query.data)
     giveaway_id, participant_id = args[0], args[1]
+
     if not await _require_host_callback(update, context, giveaway_id):
         return
 
@@ -307,6 +314,8 @@ async def tie_pick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         selected.add(participant_id)
 
     vote_service: VoteService = context.bot_data["vote_service"]
+    # Re-derive the full tied candidate set for redraw from the message's
+    # existing buttons rather than re-running selection (keeps this cheap).
     names_by_id = {}
     candidate_ids = []
     for row in query.message.reply_markup.inline_keyboard:
@@ -329,6 +338,7 @@ async def tie_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     query = update.callback_query
     _, args = decode(query.data)
     giveaway_id = args[0]
+
     if not await _require_host_callback(update, context, giveaway_id):
         return
 
@@ -374,6 +384,12 @@ async def _require_host_callback(update: Update, context: ContextTypes.DEFAULT_T
 
 
 async def _require_premium_callback(update: Update, context: ContextTypes.DEFAULT_TYPE, feature: str, giveaway_id: str) -> bool:
+    """Gate for the four dashboard features that are now Premium-only:
+    🚫 Disqualify User, 🔎 Check Voting Details (already gated
+    separately below), 👥 Participants, 📈 Analytics. Edits the
+    dashboard message in place to the same premium-upsell screen the
+    Voting Details button already used, rather than a popup alert, so
+    the host still has the normal 'Get Premium' button to tap."""
     premium = context.bot_data["premium_service"]
     if await premium.is_active(update.effective_user.id):
         return True
@@ -388,12 +404,19 @@ async def _require_premium_callback(update: Update, context: ContextTypes.DEFAUL
     return False
 
 
+# ----------------------------------------------------------------------
+# Host dashboard button actions (previously the keyboard existed with no
+# handlers behind it at all — every one of these ten buttons is now wired.
+# ----------------------------------------------------------------------
 async def dashboard_action_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     action, args = decode(query.data)
     giveaway_id = args[0]
 
     if action == "h_disq_noop":
+        # Public button shown on a disqualified contestant's channel
+        # card — anyone can tap it, not just the host, so it must NOT go
+        # through the host-only gate below.
         await query.answer("🚫 This entry has been disqualified and can no longer receive votes.", show_alert=True)
         return
 
@@ -402,7 +425,8 @@ async def dashboard_action_callback(update: Update, context: ContextTypes.DEFAUL
 
     handlers_by_action = {
         "h_participants": _dash_participants,
-        "h_votes": _dash_votes,
+        "h_votes": _dash_votes,       # legacy code, kept so any dashboard
+                                       # still open in an old chat keeps working
         "h_disq": _dash_disqualify_menu,
         "h_disq_start": _dash_disq_start,
         "h_undisq_start": _dash_undisq_start,
@@ -419,6 +443,10 @@ async def dashboard_action_callback(update: Update, context: ContextTypes.DEFAUL
         await query.answer("Unknown action.", show_alert=True)
         return
     await fn(update, context, giveaway_id)
+
+
+async def _back_to_dashboard_kb(giveaway_id: str):
+    return host_dashboard(giveaway_id)
 
 
 async def _dash_participants(update, context, giveaway_id):
@@ -492,6 +520,8 @@ async def _dash_undisq_start(update, context, giveaway_id):
 
 
 async def handle_disqualify_id_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Returns True if this text message was consumed as a Telegram user
+    ID for the 🚫 Disqualify / ♻️ Undisqualify flow."""
     pending = context.user_data.get("awaiting_disqualify_id")
     if pending is None:
         return False
@@ -550,7 +580,7 @@ async def handle_disqualify_id_text(update: Update, context: ContextTypes.DEFAUL
             f"their entry is now shown crossed out in the channel and can no longer receive votes.",
             parse_mode="HTML", reply_markup=host_dashboard(giveaway_id),
         )
-    else:
+    else:  # undisqualify
         if not participant.data.get("disqualified"):
             await update.message.reply_text(
                 f"ℹ️ {display_label} is not currently disqualified.",
@@ -604,9 +634,9 @@ async def _dash_reviews(update, context, giveaway_id):
         is_main_owner = int(update.effective_user.id) == int(CONFIG.owner_id)
         if is_main_owner:
             identity_line = (
-                f"""👤 Participant: <a href="tg://user?id={telegram_id}">{esc(p.data.get('name'))}</a>\n"""
+                f"👤 Participant: <a href=\"tg://user?id={telegram_id}\">{esc(p.data.get('name'))}</a>\n"
                 f"🆔 Telegram ID: <code>{telegram_id}</code>\n"
-                f"""🔗 <a href="tg://user?id={telegram_id}">View Profile</a>"""
+                f"🔗 <a href=\"tg://user?id={telegram_id}\">View Profile</a>"
             )
         else:
             identity_line = (
@@ -616,8 +646,8 @@ async def _dash_reviews(update, context, giveaway_id):
         await context.bot.send_message(
             chat_id=update.effective_user.id,
             text=(
-                f"🛡 <b>MANUAL VERIFICATION</b>\\n\\n"
-                f"{identity_line}\\n\\n"
+                f"🛡 <b>MANUAL VERIFICATION</b>\n\n"
+                f"{identity_line}\n\n"
                 f"🤖 Status: {spoiler_mask(p.data.get('moderation_reason', 'pending'))}"
             ),
             parse_mode="HTML",
@@ -646,7 +676,7 @@ async def _dash_analytics(update, context, giveaway_id):
     analytics = context.bot_data["analytics"]
     giveaway = await giveaway_service.get(giveaway_id)
     stats = await analytics.giveaway_stats(giveaway_id)
-    await safe_edit(query,
+    await safe_edit(query, 
         dashboard_text(giveaway.data.get("title", "") if giveaway else "", stats),
         parse_mode="HTML",
         reply_markup=host_dashboard(giveaway_id),
@@ -655,16 +685,21 @@ async def _dash_analytics(update, context, giveaway_id):
 
 
 async def _dash_end(update, context, giveaway_id):
-    """End needs an explicit confirmation so accidental taps do not terminate campaigns."""
+    """⏹ End button — BUG FIX: this used to end the giveaway (and
+    announce winners) immediately on tap, with no way to back out of a
+    stray or accidental press. It now only shows a confirmation screen;
+    the giveaway is only actually ended once the host explicitly taps
+    "✅ Yes, End Giveaway" (see _dash_end_confirmed below)."""
     query = update.callback_query
     giveaway_service = context.bot_data["giveaway_service"]
     giveaway = await giveaway_service.get(giveaway_id)
     if giveaway is None or giveaway.data.get("state") != "ACTIVE":
         await query.answer("ℹ️ This giveaway has already been ended.", show_alert=True)
         return
+
     await safe_edit(
         query,
-        "⚠️ <b>END THIS GIVEAWAY?</b>\\n\\n"
+        "⚠️ <b>END THIS GIVEAWAY?</b>\n\n"
         "This stops new entries and votes, selects the winner(s), and "
         "announces them in the channel. This cannot be undone.",
         parse_mode="HTML",
@@ -674,9 +709,12 @@ async def _dash_end(update, context, giveaway_id):
 
 
 async def _dash_end_confirmed(update, context, giveaway_id):
+    """✅ Yes, End Giveaway — the actual end logic, only ever reached
+    after the confirmation step in _dash_end above."""
     query = update.callback_query
     giveaway_service = context.bot_data["giveaway_service"]
     winner_service = context.bot_data["winner_service"]
+
     ended = await giveaway_service.end_giveaway(giveaway_id, update.effective_user.id, reason="host_ended")
     creator_sync = context.bot_data.get("creator_sync")
     if creator_sync is not None:
@@ -688,25 +726,29 @@ async def _dash_end_confirmed(update, context, giveaway_id):
         await query.answer("ℹ️ This giveaway has already been ended.", show_alert=True)
         return
     winners = await winner_service.select_winners(giveaway_id, update.effective_user.id)
+
     if isinstance(winners, dict) and winners.get("needs_host_selection"):
         candidates = winners["candidates"]
-        await safe_edit(query,
+        await safe_edit(query, 
             f"🏁 There's a {len(candidates)}-way tie at the top. Pick the winner(s):",
             reply_markup=tie_break_picker(giveaway_id, [c.id for c in candidates],
                                            {c.id: c.data["name"] for c in candidates}),
         )
         await query.answer()
         return
+
     if not winners:
         await _queue_creator_results(context, giveaway_id, set())
         await safe_edit(query, "🏁 Giveaway ended. No participant met the minimum vote requirement.")
         await query.answer()
         return
+
     await _queue_creator_results(context, giveaway_id, {str(w.id) for w in winners})
-    lines = ["🏆 <b>GIVEAWAY ENDED</b>\\n▰▰▰▰▰▰▱▱▱▱▱▱\\n<i>Congratulations to our winners!</i>\\n"]
+    lines = ["🏆 <b>GIVEAWAY ENDED</b>\n▰▰▰▰▰▰▱▱▱▱▱▱\n<i>Congratulations to our winners!</i>\n"]
     for w in winners:
-        lines.append(f"<blockquote>🥇 <b>{esc(w.data['name'])}</b>\\n🆔 <code>{w.data['telegram_id']}</code>\\n🗳 {w.data.get('votes', 0)} votes</blockquote>")
-    text = "\\n\\n".join(lines)
+        lines.append(f"<blockquote>🥇 <b>{esc(w.data['name'])}</b>\n🆔 <code>{w.data['telegram_id']}</code>\n🗳 {w.data.get('votes', 0)} votes</blockquote>")
+    text = "\n\n".join(lines)
+
     giveaway = await giveaway_service.get(giveaway_id)
     if giveaway:
         await context.bot.send_message(chat_id=giveaway.data["channel_id"], text=text, parse_mode="HTML")
@@ -715,6 +757,8 @@ async def _dash_end_confirmed(update, context, giveaway_id):
 
 
 async def _dash_end_cancel(update, context, giveaway_id):
+    """❌ Cancel on the end-confirmation screen — backs out to the
+    dashboard without touching the giveaway at all."""
     query = update.callback_query
     giveaway_service = context.bot_data["giveaway_service"]
     analytics = context.bot_data["analytics"]

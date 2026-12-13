@@ -40,6 +40,14 @@ _STATUS_LABEL = {
 
 
 async def _join_url_for_channel(bot, ref) -> str | None:
+    """Best-effort invite link for a required-channel reference — either
+    a public '@username' (trivial) or a private numeric chat_id, for
+    which we ask Telegram for (or generate) an invite link. The bot is
+    guaranteed to be an admin of any channel a host connected themselves
+    (verified at connect time in services/channel_service.py), so this
+    should virtually always succeed for those; the bot's own default
+    channel is expected to be public. Never raises — a failed lookup
+    just means no join button is shown for that one channel."""
     ref = str(ref)
     if ref.startswith("@"):
         return f"https://t.me/{ref.lstrip('@')}"
@@ -55,6 +63,12 @@ async def _join_url_for_channel(bot, ref) -> str | None:
 
 
 async def _check_required_channels(update: Update, context: ContextTypes.DEFAULT_TYPE, giveaway, message) -> bool:
+    """Per-giveaway join gate (spec: required_channels — a Premium host's
+    own connected channel(s), or the bot's default channel for everyone
+    else). Real, live Telegram verification every time, exactly like the
+    bot-wide /start gate — never assumes a prior pass still holds.
+    Returns True if the user may proceed, False if a gate screen was
+    shown instead (caller must stop)."""
     required = giveaway.data.get("required_channels") or [CONFIG.required_channel]
     membership_service: MembershipService = context.bot_data["membership_service"]
     status, details = await membership_service.check_membership_of_all(update.effective_user.id, required)
@@ -113,7 +127,9 @@ async def check_giveaway_membership_callback(update: Update, context: ContextTyp
 
 
 async def join_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE, message=None):
-    """message override is used when invoked from callback membership verification."""
+    """message: override for the message to reply on — used when this is
+    invoked from a callback (post-membership-check) rather than a real
+    /start or /join text command."""
     message = message or update.message
     giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
     participant_service: ParticipantService = context.bot_data["participant_service"]
@@ -135,6 +151,9 @@ async def join_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE, message=N
     if not await _check_required_channels(update, context, giveaway, message):
         return
 
+    # State-aware: don't even ask for a name if this user already has a
+    # live (pending/approved) entry, and show the CORRECT message if their
+    # last entry was rejected instead of a generic "already joined".
     active = await participant_service.get_active_entry(giveaway_id, update.effective_user.id)
     if active is not None:
         status_word = "pending review" if active.status == "pending_review" else "approved"
@@ -144,8 +163,8 @@ async def join_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE, message=N
     latest = await participant_service.latest_entry(giveaway_id, update.effective_user.id)
     if latest is not None and latest.status == "rejected":
         await message.reply_text(
-            f"{heading('❌', 'ENTRY REJECTED')}\\n\\n"
-            f"Your entry was not approved.\\n\\n"
+            f"{heading('❌', 'ENTRY REJECTED')}\n\n"
+            f"Your entry was not approved.\n\n"
             "You are not eligible with this name. Please try another name.",
             parse_mode="HTML",
             reply_markup=resubmit_keyboard(giveaway_id),
@@ -155,7 +174,7 @@ async def join_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE, message=N
     clear_awaiting_states(context.user_data)
     context.user_data["awaiting_name_for"] = giveaway_id
     await message.reply_text(
-        f"🎁 <b>{esc(giveaway.data.get('title'))}</b>\\n\\n"
+        f"🎁 <b>{esc(giveaway.data.get('title'))}</b>\n\n"
         f"Please send the display name you want to use for this giveaway.",
         parse_mode="HTML",
     )
@@ -163,6 +182,7 @@ async def join_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE, message=N
 
 async def resubmit_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """The 'Submit Again' button on a rejection message."""
+    from security.callbacks import decode
     query = update.callback_query
     _, args = decode(query.data)
     giveaway_id = args[0]
@@ -183,7 +203,7 @@ async def resubmit_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["awaiting_name_for"] = giveaway_id
     await query.answer()
     await query.message.reply_text(
-        f"🎁 <b>{esc(giveaway.data.get('title'))}</b>\\n\\n"
+        f"🎁 <b>{esc(giveaway.data.get('title'))}</b>\n\n"
         f"Please send the display name you want to use for this giveaway.",
         parse_mode="HTML",
     )
@@ -193,7 +213,7 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Generic text router — currently only handles the 'awaiting name' state."""
     giveaway_id = context.user_data.get("awaiting_name_for")
     if not giveaway_id:
-        return
+        return  # not something this handler cares about
 
     anti_abuse: AntiAbuseService = context.bot_data["anti_abuse"]
     if await reject_if_limited(update, anti_abuse.allow_registration(update.effective_user.id)):
@@ -207,13 +227,19 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     participant_service: ParticipantService = context.bot_data["participant_service"]
     giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
+
+    # Acknowledge immediately while the dedicated Groq name classifier runs.
+    # A single model call is used; ambiguous/low-confidence results go to
+    # human review rather than consuming another quota-limited call.
     ack = await update.message.reply_text("⏳ Checking your entry…")
+
     rec, status = await participant_service.register(giveaway_id, update.effective_user.id, name)
     context.user_data.pop("awaiting_name_for", None)
+
     try:
         await ack.delete()
     except Exception:
-        pass
+        pass  # never let a failed cleanup of the ack message block the real result
 
     if status == "already_registered":
         await update.message.reply_text("ℹ️ You've already entered this giveaway.")
@@ -245,9 +271,11 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
     elif status == "approved":
         await update.message.reply_text(
-            "✅ You're in! Your entry has been approved.\\n\\n" + participant_card(name, update.effective_user.id, 0),
+            "✅ You're in! Your entry has been approved.\n\n" + participant_card(name, update.effective_user.id, 0),
             parse_mode="HTML",
         )
+        # Approved participant -> contestant profile in the voting channel,
+        # immediately and exactly once (see ContestantService docstring).
         contestant_service: ContestantService = context.bot_data["contestant_service"]
         await contestant_service.publish_if_needed(context.bot, giveaway_id, rec.id)
     elif status == "rejected":
@@ -266,7 +294,7 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     submitted_name=name,
                     severity="NAME REJECTED",
                 )
-    else:
+    else:  # pending_review
         await update.message.reply_text(
             "🛡 Your entry needs a quick manual review. You'll be notified once it's approved."
         )
@@ -281,27 +309,28 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     category="Ambiguous or low-confidence display-name category",
                 )
 
+    # Review groups receive a redacted card. The Main Owner gets full
+    # submitted-name/profile details through the private notifier above.
+    # Never make a pending/rejected name recoverable from a shared group,
+    # even through a Telegram spoiler or profile deep link.
     review_chat_id = giveaway.data.get("review_chat_id") if giveaway else None
     if review_chat_id:
         telegram_id = int(update.effective_user.id)
         owner_private_destination = int(review_chat_id) == int(CONFIG.owner_id)
         if owner_private_destination:
             display_name = esc(name)
-            identity_line = (
-                f'🆔 User ID : <code>{telegram_id}</code>\n'
-                f'🔗 <a href="tg://user?id={telegram_id}">View Profile</a>'
-            )
+            identity_line = f"🆔 User ID : <code>{telegram_id}</code>\n🔗 <a href=\"tg://user?id={telegram_id}\">View Profile</a>"
         else:
             display_name = "Hidden · Main Owner only"
             identity_line = f"🔐 Account reference : <code>••••{str(abs(telegram_id))[-4:].zfill(4)}</code>"
         await context.bot.send_message(
             chat_id=review_chat_id,
             text=(
-                f"🛡 <b>PARTICIPANT REVIEW</b>\\n\\n"
-                f"👤 <b>Participant:</b> {display_name}\\n"
-                f"{identity_line}\\n\\n"
-                f"🎁 <b>Giveaway:</b> {esc(giveaway.data.get('title'))}\\n"
-                f"🤖 <b>Moderation:</b> {_STATUS_LABEL.get(status, status)}\\n"
+                f"🛡 <b>PARTICIPANT REVIEW</b>\n\n"
+                f"👤 <b>Participant:</b> {display_name}\n"
+                f"{identity_line}\n\n"
+                f"🎁 <b>Giveaway:</b> {esc(giveaway.data.get('title'))}\n"
+                f"🤖 <b>Moderation:</b> {_STATUS_LABEL.get(status, status)}\n"
                 f"📝 <b>Reason:</b> {('Name did not meet the bot naming rules.' if status in {'rejected', 'severe_rejected'} else 'Additional safety review required.' if status == 'pending_review' else 'Automated checks passed.')}"
             ),
             parse_mode="HTML",

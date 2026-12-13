@@ -1,27 +1,23 @@
 # Re-upload reconciliation — 14 December 2026
 
-This note records the re-uploaded archive review for the Bot repository.
+## Integrity and canonical selection
 
-## Canonical application source
-
-The 1 December 2026 integrated Bot + Creator release is the canonical source. Its manifest was checked against every included file size and SHA-256 hash. The Bot and Creator directories in this repository are the maintained application source; older copies must not replace files from this integrated release.
+The integrated `ZEVIX-Verified-TestBot-Source-Full` archive contains 152 manifest-listed files. Every listed file was verified against the embedded SHA-256 digest and byte size before import. The manifest itself is also retained in the repository as a record of the upstream archive, not as a checksum of later deployment-hardening edits.
 
 ## Patch decisions
 
-- The older Bot/VPS operations archive is an earlier base and is not overlaid on the integrated source.
-- The Voting Details patch contains older entrypoint/host-handler variants; the integrated versions include later voting, membership, Creator-sync, rate-limit and privacy changes.
-- The older Creator MVP is superseded by the integrated Creator application.
-- Test-suite and moderation patches were compared against the newer integrated tests. Stale tests are not allowed to force a regression in the later review/privacy workflow.
-- The Groq/name-moderation upgrade's behavior is already represented in the integrated service code. Additional targeted regression tests were reviewed separately.
+- `ZEVIX-Voting-Bot-VPS-Operations-Complete` is an earlier base release and is superseded by the integrated source archive.
+- `ZEVIX-Voting-Details-Fix-Patch`: `services/export_service.py` and `utils/formatting.py` are identical to the integrated source. The patch's `main.py` and `handlers/host.py` omit Creator synchronization, per-campaign voting details and later handlers, so they are not overlaid.
+- `ZEVIX-Name-Moderation-Groq-Safeguard-Upgrade`: `ai_moderation.py` and `moderation_pipeline.py` are identical to the integrated source. The other patch files are an older behavioral variant: it weakens unknown-membership handling and removes Bot vote deep-link/Creator-sync behavior. They are not overlaid.
+- `ZEVIX-Moderation-Final-Fixes-Patch`: service files are identical to the integrated source; its alternative moderation override test describes an older moderation flow and is not substituted.
+- `ZEVIX-Test-Suite-Alignment-Patch`: identical tests are retained from the integrated source. Alternative test files that describe a different host wizard / moderation behavior are not substituted.
+- `ZEVIX-Creator-Platform-MVP` is an earlier Creator implementation; the integrated Creator app and backend supersede it.
+- `ZEVIX_COMPLETE_BUNDLE_v0.3.6` is retained separately under `vps-manager/`. It is not loaded into the Bot or Creator runtime.
 
-## Separate VPS Manager bundle
+## Security treatment
 
-`ZEVIX_COMPLETE_BUNDLE_v0.3.6` is a separate VPS management application, not a Telegram voting-bot dependency. It should be maintained in its own repository or service directory with its own credentials, runtime and deployment review. It is deliberately not executed by the Bot's Railway service.
+The uploaded `zevix-voting-backup-key.txt` files are private key material and are excluded. No `.env`, production token, owner allowlist, OAuth secret, database, user data or backup is imported. The supplied VPS Manager installer originally seeded a hard-coded owner Gmail on a fresh install; this was changed to fail closed unless the operator explicitly supplies `ZEVIX_OWNER_EMAIL` in the local install environment.
 
-## Secret handling
+## Verification scope
 
-The uploaded backup-key file is a secret and is not source code. It must remain outside Git. Configure `BACKUP_ENCRYPTION_KEY` only in the deployment environment / server secret store. Do not commit real `.env` files, API keys, OAuth secrets, private keys, databases or runtime backups.
-
-## Verification boundary
-
-The source import is not equivalent to a live production test. The Bot must still be checked in a dedicated test Telegram bot, private test channel and isolated storage before any production migration. Creator signed-launch-data validation and deployment environment settings must also be tested in the target environment.
+Creator tests were run with the locally available dependencies. VPS Manager tests were run with its bundled tests. Bot syntax compilation passed locally; the complete Bot suite requires `python-telegram-bot` and its extras, which could not be installed in this sandbox because outbound package DNS was unavailable. CI installs the declared dependencies and provides the definitive Bot result. None of these tests prove live Telegram, Groq, Railway, OAuth or target-VPS behavior.

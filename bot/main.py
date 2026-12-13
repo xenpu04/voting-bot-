@@ -261,7 +261,15 @@ async def post_init(application: Application) -> None:
 
 
 async def post_shutdown(application: Application) -> None:
-    """Stop background workers cleanly after PTB stops producing updates."""
+    """Runs once as the bot shuts down (Ctrl+C, SIGTERM, etc.), before the
+    event loop closes. Nothing previously called TelegramStorage.stop(),
+    so its background writer task was simply abandoned mid-`await
+    queue.get()` every time the bot stopped — harmless in effect (the
+    queue is empty at that point almost every time), but it logged an
+    ugly 'Task was destroyed but it is pending!' / 'RuntimeError: Event
+    loop is closed' on every shutdown. Stopping it properly here — after
+    the JobQueue/scheduler has already stopped producing new writes —
+    lets it drain and exit cleanly instead."""
     creator_sync = application.bot_data.get("creator_sync")
     if creator_sync is not None:
         try:
@@ -276,8 +284,21 @@ async def post_shutdown(application: Application) -> None:
             logger.exception("Error stopping storage writer during shutdown")
 
 
+
 async def _probe_premium_icon_support(bot) -> None:
-    """Probe Telegram custom-emoji button support once during startup."""
+    """One-time capability check, run once per process start.
+
+    icon_custom_emoji_id (the premium button icons) either works for
+    EVERY button or NONE of them, decided entirely by Telegram based on
+    the bot owner's account — not something this code can fix by trying
+    harder. Rather than let the first real user hit that failure, send
+    one throwaway probe message to the owner with an icon attached; if
+    Telegram accepts it we leave icons on (default), and if it rejects it
+    we flip the one global switch (utils/premium_emoji.set_icons_supported)
+    so every keyboard built anywhere in the app quietly stops attempting
+    icons from this point on. Either way the owner gets a clear, plain
+    explanation — never a raw stack trace.
+    """
     if not premium_emoji.PREMIUM_EMOJI_IDS:
         return
     sample_id = next(iter(premium_emoji.PREMIUM_EMOJI_IDS.values()))
@@ -307,6 +328,9 @@ async def _probe_premium_icon_support(bot) -> None:
             pass
         return
     except Exception as e:
+        # Any other failure (network hiccup, owner blocked the bot, etc.)
+        # is not evidence icons don't work — leave the flag as-is so we
+        # don't disable a feature over an unrelated transient error.
         logger.warning("Premium emoji probe inconclusive, leaving icons enabled: %s", e)
         return
 
@@ -330,6 +354,8 @@ async def maintenance_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
     if permissions is not None and permissions.is_bot_admin(update.effective_user.id):
         return
+    # Channel posts continue through the independent channel moderation flow;
+    # all other non-admin interactions (private chats, groups and callbacks) pause.
     notice = "🛠 ZEVIX Voting Bot is temporarily under maintenance. Please try again later."
     if update.callback_query:
         await update.callback_query.answer(notice, show_alert=True)
@@ -338,17 +364,40 @@ async def maintenance_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     raise ApplicationHandlerStop
 
 
+# Caps how often this handler will speak into any single chat/DM when the
+# same error condition keeps firing (e.g. a stuck API key). Without this,
+# a persistent bug would resend "Something went wrong" on every single
+# retry — the exact repeat-spam behavior this must never do again.
 _error_reply_limiter = RateLimiter(max_calls=1, per_seconds=120)
+
+
 _ICON_ERROR_HINTS = ("icon_custom_emoji", "icon custom emoji", "button icon")
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     if isinstance(context.error, Forbidden):
+        # Expected, routine Telegram behavior — NOT a bug: the recipient
+        # (a user in a DM, or the bot removed from a group/channel) has
+        # blocked/removed the bot, so Telegram refuses every further send
+        # to them until they unblock/re-add it. This used to fall through
+        # to the generic branch below and log a full ERROR-level stack
+        # trace identical to an actual application bug — alarming, and it
+        # buries real errors in noise every time any user blocks the bot
+        # (which happens routinely for every bot over time). There's also
+        # nothing useful to reply with here: the whole reason we're in
+        # this branch is that we cannot send this chat anything at all.
         logger.info("Skipped update for a chat that has blocked/removed the bot: %s", context.error)
         return
 
     logger.error("Unhandled exception while processing update: %s", context.error, exc_info=context.error)
 
+    # Safety net for the startup probe in _probe_premium_icon_support:
+    # covers a Premium subscription lapsing (or a Fragment username being
+    # dropped) mid-run, well after the one-time boot-time check passed.
+    # Trips the same global switch so every keyboard built anywhere in the
+    # app stops attempting icons from here on — the update that hit this
+    # still shows the generic error below to whoever triggered it, but no
+    # one else pays that cost again.
     if (
         premium_emoji.icons_supported()
         and isinstance(context.error, BadRequest)
@@ -374,6 +423,12 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
     channel_chat_id = update.channel_post.chat.id if is_channel_post else None
 
     if isinstance(update, Update) and not is_channel_post:
+        # Private chats / groups only. A channel post must NEVER get a
+        # public reply here — that is the exact "spam in the channel"
+        # failure mode this bot must not have. Channel-facing content
+        # moderation has its own silent, private-alert-only pipeline
+        # (services/channel_moderation_service.py); this generic handler
+        # has no business posting into a channel under any circumstance.
         try:
             if update.callback_query:
                 await update.callback_query.answer(USER_FACING_ERROR, show_alert=True)
@@ -383,6 +438,11 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
             pass
 
     if is_channel_post and channel_chat_id is not None:
+        # Notify whoever actually connected/administers this channel —
+        # not a random global fallback — so the right person can act.
+        # Friendly, non-technical wording only: this admin is not
+        # necessarily the bot operator and must never receive raw
+        # exception internals (spec: no internal details to non-owners).
         try:
             records = context.bot_data.get("records")
             owner_id = None
@@ -402,8 +462,12 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
                     parse_mode="HTML",
                 )
         except Exception:
-            pass
+            pass  # best-effort only — never let this block owner alerting below
 
+    # Also alert the owner directly in Telegram, not just server logs — so
+    # errors are visible immediately without needing hosting-panel access.
+    # Sanitized: exception type + message only, never secrets, never a full
+    # stack trace (which could leak file paths / internals to a DM).
     try:
         error_type = type(context.error).__name__ if context.error else "UnknownError"
         error_msg = esc(str(context.error)[:300]) if context.error else "—"
@@ -422,11 +486,22 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
             parse_mode="HTML",
         )
     except Exception:
-        pass
+        pass  # never let error reporting itself crash the error handler
 
 
 async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Route free text only when a private/user flow is explicitly awaiting it."""
+    """
+    Routes free-text messages to whichever flow is waiting on this user.
+    Order matters: only one state should be active at a time per user.
+
+    Guard: this must never touch context.user_data for an update that has
+    no effective_user (e.g. an anonymous channel post) — PTB can't key
+    per-user state without a user id, so doing that unconditionally used
+    to raise on every text channel post, which the global error handler
+    then "recovered" from by replying into the channel itself (exactly
+    the public spam this bot must never produce). Channel content has its
+    own dedicated, silent pipeline — see handlers/channel_moderation.py.
+    """
     if update.effective_user is None or update.channel_post is not None:
         return
     if context.user_data.get("gw_pending_create"):
@@ -449,10 +524,12 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             return
     if context.user_data.get("awaiting_name_for"):
         await handle_free_text(update, context)
+        return
+    # No active state — ignore free text outside of any flow.
 
 
 async def photo_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Route photo uploads only to an explicitly active private-chat flow."""
+    """Same guard as text_router — see its docstring."""
     if update.effective_user is None or update.channel_post is not None:
         return
     if await handle_banner_photo(update, context):
@@ -465,7 +542,14 @@ async def photo_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 def build_application() -> Application:
-    """Build PTB Application with separate request pools and global rate limiting."""
+    # Longer connect/read timeouts (default is ~5s, too short on a slow or
+    # congested network) and an optional proxy for networks that block
+    # api.telegram.org directly — this is what was producing
+    # httpcore.ConnectTimeout -> telegram.error.TimedOut on every call,
+    # including the first get_me() during startup. Two separate
+    # HTTPXRequest instances match python-telegram-bot's own default split
+    # (one pool for normal calls, one with a longer read timeout for the
+    # long-poll getUpdates call).
     request_kwargs = dict(
         connect_timeout=CONFIG.connect_timeout,
         read_timeout=CONFIG.read_timeout,
@@ -489,8 +573,17 @@ def build_application() -> Application:
         .build()
     )
 
+    # Makes every plain emoji in HTML-parsed message TEXT/captions render
+    # as its premium custom emoji, the same way buttons already do via
+    # utils/keyboards.py. Swapping the class here (rather than building a
+    # PremiumEmojiBot from scratch) keeps the exact Bot instance/request
+    # pools ApplicationBuilder already wired up — see utils/emoji_bot.py.
     app.bot.__class__ = PremiumEmojiBot
+
+    # Persistent maintenance gate runs before every normal handler group.
     app.add_handler(TypeHandler(Update, maintenance_guard), group=-1)
+
+    # Severe name moderation rejects only the submitted entry; no account-wide ban guard is registered.
 
     # Commands
     app.add_handler(CommandHandler("start", start_cmd))
@@ -516,7 +609,7 @@ def build_application() -> Application:
     app.add_handler(CommandHandler("channels", channels_cmd))
     app.add_handler(CommandHandler(["broadcast", "boadcast"], broadcast_cmd))
 
-    # Callback queries
+    # Callback queries (button presses) — routed by action prefix
     app.add_handler(CallbackQueryHandler(home_callback, pattern=r"^home(:|$)"))
     app.add_handler(CallbackQueryHandler(giveaways_menu_callback, pattern=r"^giveaways(:|$)"))
     app.add_handler(CallbackQueryHandler(profile_menu_callback, pattern=r"^profile(:|$)"))
@@ -551,9 +644,25 @@ def build_application() -> Application:
     app.add_handler(CallbackQueryHandler(giveaway_selected_callback, pattern=r"^pg_(dash|publish|addv|remv|undo|end|exp|lb)(:|$)"))
     app.add_handler(CallbackQueryHandler(participant_selected_callback, pattern=r"^pp_(addv|remv)(:|$)"))
 
-    # Do not let channel posts be consumed by user free-text/photo routers.
+    # Free text router (name entry / payment reference / custom vote amount).
+    # BUG FIX: filters.TEXT/filters.PHOTO match update.effective_message,
+    # which is the channel_post for a channel-post update too — without
+    # the explicit filters.UpdateType.MESSAGE restriction below, a text or
+    # photo channel post would match THESE handlers first (registration
+    # order decides which single handler in a group runs) and would be
+    # silently swallowed by their "not a real user message" guard, so
+    # handlers/channel_moderation.py's channel_post_handler further down
+    # would never even run — i.e. channel moderation (text AND the new
+    # Premium photo monitoring) would silently never fire. Restricting to
+    # real user messages here is what lets channel posts actually reach
+    # the CHANNEL_POST handler below.
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.UpdateType.MESSAGE, text_router))
+    # Photo router (owner-only banner / payment QR uploads) — same fix.
     app.add_handler(MessageHandler(filters.PHOTO & filters.UpdateType.MESSAGE, photo_router))
+    # Channel-content moderation: watches posts in the configured voting
+    # channel and alerts an admin on potentially prohibited content. Event
+    # driven off live channel_post updates only — never a poll, so it can
+    # never spam the channel just because a background job woke up.
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST, channel_post_handler))
 
     app.add_error_handler(error_handler)
@@ -562,6 +671,14 @@ def build_application() -> Application:
 
 def main() -> None:
     setup_logging()
+
+    # The very first thing PTB does is call getMe() to identify the bot.
+    # If this machine can't reach api.telegram.org at all (no internet,
+    # DNS failure, or a firewall/antivirus/ISP blocking Telegram) that call
+    # times out and PTB raises immediately, crashing the process before any
+    # of the bot's own code runs. Retrying with backoff instead of dying
+    # outright means a slow/rate-limited/briefly-down connection recovers
+    # on its own instead of requiring a manual restart every time.
     max_attempts = 5
     delay = 5
     for attempt in range(1, max_attempts + 1):
@@ -574,14 +691,26 @@ def main() -> None:
             if attempt == max_attempts:
                 logger.error(
                     "Could not reach Telegram after %d attempts: %s\n"
-                    "Check internet/DNS/firewall access to api.telegram.org, "
-                    "and use PROXY_URL only when a known working proxy is configured.",
-                    attempt, exc,
+                    "This is a network problem, not a bug in the bot — the "
+                    "process can't open a connection to api.telegram.org "
+                    "from this machine. Check: (1) this machine has working "
+                    "internet access, (2) api.telegram.org isn't blocked by "
+                    "a firewall, antivirus, or your ISP/network, (3) no "
+                    "stray HTTP_PROXY/HTTPS_PROXY environment variables are "
+                    "pointing at a dead proxy, and (4) if Telegram is "
+                    "blocked on this network, set PROXY_URL in .env to a "
+                    "working proxy.",
+                    attempt,
+                    exc,
                 )
                 raise
             logger.warning(
-                "Network error reaching Telegram (attempt %d/%d): %s — retrying in %ds",
-                attempt, max_attempts, exc, delay,
+                "Network error reaching Telegram (attempt %d/%d): %s — "
+                "retrying in %ds",
+                attempt,
+                max_attempts,
+                exc,
+                delay,
             )
             asyncio.run(asyncio.sleep(delay))
             delay = min(delay * 2, 60)
