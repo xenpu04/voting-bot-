@@ -256,3 +256,11 @@ def user_voting_details_keyboard(user_id: int, page: int, total_pages: int) -> I
         rows.append(nav)
     rows.append([InlineKeyboardButton("Home", callback_data="home")])
     return InlineKeyboardMarkup(rows)
+
+
+def discoverability_mode_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Public in Creator Discover · ON", callback_data="gw_discover:on")],
+        [InlineKeyboardButton("Private · OFF", callback_data="gw_discover:off")],
+        [InlineKeyboardButton("Cancel", callback_data="gw_cancel")],
+    ])
