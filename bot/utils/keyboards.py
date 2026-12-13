@@ -106,7 +106,7 @@ def multi_vote_mode_keyboard() -> InlineKeyboardMarkup:
 
 def share_giveaway_keyboard(url: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("Share Giveaway Link", url=url)],
+        [InlineKeyboardButton("Join Giveaway", url=url)],
         [InlineKeyboardButton("My Giveaways", callback_data="gw_manage")],
     ])
 
