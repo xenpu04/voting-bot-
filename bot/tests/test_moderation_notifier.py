@@ -38,4 +38,4 @@ async def test_manual_review_owner_and_shared_cards_have_action_buttons():
     for sent in bot.sent:
         markup = sent["reply_markup"]
         labels = [button.text for row in markup.inline_keyboard for button in row]
-        assert labels == ["✅ Approve", "❌ Reject"]
+        assert labels == ["✅ ᴀᴘᴘʀᴏᴠᴇ", "❌ ʀᴇᴊᴇᴄᴛ"]
