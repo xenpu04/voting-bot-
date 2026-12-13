@@ -124,7 +124,7 @@
     if(page==="activity")loadActivity(true);
     if(page==="features")loadFeatures();
     if(page==="support")loadSupport();
-    if(page==="owner"&&state.owner){loadOwnerOverview();loadOwnerSupport();loadAudit();}
+    if(page==="owner"&&state.owner){loadOwnerOverview();loadOwnerChannels();loadOwnerSupport();loadAudit();}
     if(page==="premium")renderPremium();
     window.scrollTo({top:0,behavior:"smooth"});
   }
@@ -324,7 +324,20 @@
     state.activityHasMore=!!data.has_more;
     if(rows.length) {
       const wrap=document.createElement("div"); wrap.className="activity-items";
-      wrap.innerHTML=rows.map(item=>`<article class="activity-row"><div><strong>${escapeHtml(item.title||item.giveaway_id)}</strong><small>${escapeHtml(item.channel_username?`@${item.channel_username}`:"Channel not recorded")} · ${escapeHtml(dateLabel(item.joined_at))}</small></div><div class="activity-result">${escapeHtml(outcome(item.outcome))}</div><div class="activity-votes"><strong>${formatNumber(item.votes_received)}</strong><small>votes received</small></div><button class="button button-quiet" data-votes="${escapeHtml(item.giveaway_id)}">View voters</button></article>`).join("");
+      wrap.innerHTML=rows.map(item=>{
+        const moderationLabels={approved:"Approved",manual_review:"Manual review",pending:"Pending",rejected:"Rejected"};
+        const moderationStatus=moderationLabels[item.name_moderation_status]||"Not recorded";
+        return `<article class="activity-row">
+          <div><strong>${escapeHtml(item.title||item.giveaway_id)}</strong>
+            <small>Submitted name: ${escapeHtml(item.display_name||"Not recorded")}</small>
+            <small>Entry reference: ${escapeHtml(item.participant_id||"Unavailable")} · ${escapeHtml(moderationStatus)}</small>
+            <small>${escapeHtml(item.channel_username?`@${item.channel_username}`:"Channel not recorded")} · ${escapeHtml(dateLabel(item.joined_at))}</small>
+          </div>
+          <div class="activity-result">${escapeHtml(outcome(item.outcome))}</div>
+          <div class="activity-votes"><strong>${formatNumber(item.votes_received)}</strong><small>votes received</small></div>
+          <button class="button button-quiet" data-votes="${escapeHtml(item.giveaway_id)}">View voters</button>
+        </article>`;
+      }).join("");
       $("activityList").appendChild(wrap);
       wrap.querySelectorAll("[data-votes]").forEach(btn=>btn.addEventListener("click",()=>loadVoteDetails(btn.dataset.votes)));
     }
@@ -410,11 +423,50 @@
       await loadIdentity();
     } catch(err) {$("promoMessage").textContent=err.message||"Promo code could not be redeemed.";}
   }
+
+  async function loadOwnerChannels() {
+    if(!state.owner)return;
+    const list=$("ownerChannelsList");
+    try {
+      const rows=await api("/api/master/channels?limit=200");
+      list.innerHTML=rows.length?rows.map(c=>`<article class="support-row">
+        <div><strong>${escapeHtml(c.title||"Untitled channel")}</strong>
+          <small>${escapeHtml(c.username?`@${c.username}`:c.chat_id)} · ${escapeHtml(c.chat_type||"channel")} · Chat ID ${escapeHtml(c.chat_id)}</small>
+          <small>Creator: ${escapeHtml(c.creator_name||"Creator")} · Telegram ID ${escapeHtml(c.creator_telegram_user_id)}</small>
+          <small>Updated ${escapeHtml(dateLabel(c.updated_at))}</small>
+        </div>${statusPill(c.status)}
+      </article>`).join(""):emptyState("No synced channels","Channels appear after the Bot verifies and syncs them to Creator.","radio");
+    } catch(err) {
+      list.innerHTML=emptyState("Channel inventory unavailable",err.message||"Try again later.","radio");
+    }
+  }
+  async function grantPremium(event) {
+    event.preventDefault();
+    if(!state.owner)return;
+    const form=event.currentTarget;
+    const payload=Object.fromEntries(new FormData(form).entries());
+    payload.days=Number(payload.days);
+    const message=$("grantPremiumMessage");
+    const button=form.querySelector('button[type="submit"]');
+    button.disabled=true;
+    message.textContent="Applying Premium entitlement…";
+    try {
+      const result=await api("/api/master/premium/grant",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+      message.textContent=`Premium enabled until ${dateLabel(result.premium_until)} for Creator ${result.creator_id}.`;
+      toast("Premium access granted.","success");
+      await loadOwnerOverview();
+    } catch(err) {
+      message.textContent=err.message||"Premium grant failed.";
+    } finally {
+      button.disabled=false;
+    }
+  }
   async function loadOwnerOverview() {
     if(!state.owner)return;
     try {
       const d=await api("/api/master/overview");
       setText("ownerCreators",formatNumber(d.creators));setText("ownerBots",formatNumber(d.active_bots));setText("ownerCampaigns",formatNumber(d.public_live_giveaways));setText("ownerPremium",formatNumber(d.premium_accounts));
+      setText("ownerChannels",formatNumber(d.connected_channels));setText("ownerSupportOpen",formatNumber(d.open_support_tickets));setText("ownerPendingReviews",formatNumber(d.pending_name_reviews));
     } catch(err) { toast(err.message||"Owner overview unavailable.","error");}
   }
   async function loadOwnerSupport() {
@@ -448,6 +500,8 @@
   }
   function bindForms() {
     $("supportForm").addEventListener("submit",submitSupport);
+    $("grantPremiumForm").addEventListener("submit",grantPremium);
+    $("refreshOwnerChannels").addEventListener("click",loadOwnerChannels);
     $("connectBotForm").addEventListener("submit",connectSeparateBot);
     $("refreshBot").addEventListener("click",loadActiveBot);
     $("promoForm").addEventListener("submit",redeemPromo);

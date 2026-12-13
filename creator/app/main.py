@@ -977,7 +977,7 @@ def creator_participations(
         ).fetchone()[0]
         total = int(stats["participated"] or 0)
         rows = db.execute(
-            "SELECT p.giveaway_id,p.display_name,p.outcome,p.joined_at,p.eligible_voter_count, "
+            "SELECT p.participant_id,p.giveaway_id,p.display_name,p.name_moderation_status,p.outcome,p.joined_at,p.eligible_voter_count, "
             "g.title,g.channel_username,g.bot_username,g.ends_at,g.status,g.voting_visibility, "
             "(SELECT COUNT(*) FROM giveaway_votes v WHERE v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id) AS votes_received, "
             "(SELECT COUNT(*) FROM giveaway_votes v JOIN giveaway_participants vp ON vp.giveaway_id=v.giveaway_id AND vp.telegram_user_id=v.voter_telegram_user_id "
@@ -1648,6 +1648,27 @@ def master_overview(owner: dict[str, Any] = Depends(require_owner)) -> dict[str,
         "open_support_tickets": open_support,
         "pending_name_reviews": pending_reviews,
     }
+
+
+
+
+@app.get("/api/master/channels")
+def master_channels(
+    owner: dict[str, Any] = Depends(require_owner),
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """List channels explicitly synced from Bot instances; not a Telegram-wide directory."""
+    limit = max(1, min(limit, 250))
+    with db_conn() as db:
+        rows = db.execute(
+            "SELECT cc.channel_record_id,cc.chat_id,cc.username,cc.title,cc.chat_type,cc.status,"
+            "cc.created_at,cc.updated_at,c.telegram_user_id AS creator_telegram_user_id,"
+            "c.username AS creator_username,c.first_name AS creator_name "
+            "FROM creator_channels cc JOIN creators c ON c.creator_id=cc.creator_id "
+            "ORDER BY cc.updated_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 @app.get("/api/master/audit")
