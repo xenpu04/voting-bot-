@@ -372,3 +372,22 @@ async def join_channel_selected_callback(update: Update, context: ContextTypes.D
         return
 
     await _finish_creation(update, context, user, host_owned.data["chat_id"], [join_owned.data["chat_id"]])
+
+
+async def discoverability_setting_callback(update:Update,context:ContextTypes.DEFAULT_TYPE):
+    query=update.callback_query
+    _,args=__import__("security.callbacks",fromlist=["decode"]).decode(query.data)
+    value=args[0] if args else ""
+    if value not in {"on","off"}:
+        await query.answer("Invalid visibility setting.",show_alert=True);return
+    pending=context.user_data.get("gw_pending_create")
+    if not pending or pending.get("step")!="discoverability":
+        await query.answer("Creation session expired. Start again.",show_alert=True);return
+    pending["discoverable"]=(value=="on")
+    pending["step"]="voting_mode"
+    context.user_data["gw_pending_create"]=pending
+    await query.answer()
+    await query.edit_message_text(
+        "⚙️ <b>VOTING MODE</b>\\n\\nChoose the voting rule for this giveaway. It is fixed after publication.",
+        parse_mode="HTML",reply_markup=multi_vote_mode_keyboard(),
+    )
