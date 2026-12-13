@@ -2,10 +2,14 @@
 from __future__ import annotations
 import logging
 import os
+from dotenv import load_dotenv
 from telegram.ext import Application, CommandHandler, MessageHandler, filters
 from bot.config import Settings
 from bot.handlers.menu import menu_message
 from bot.handlers.start import cancel, help_command, start
+
+# Load a local .env when running on a workstation. Railway injects environment variables.
+load_dotenv()
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(), format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 logger = logging.getLogger(__name__)
