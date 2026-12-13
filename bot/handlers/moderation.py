@@ -52,7 +52,7 @@ async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         giveaway_id, update.effective_user.id
     )
     if not is_reviewer:
-        if query.message is not None:
+        if query.message is not None and callable(getattr(query.message, "reply_text", None)):
             await query.message.reply_text("❌ Only authorized review administrators can act on this.")
         return
 
@@ -163,7 +163,7 @@ async def photo_review_callback(update: Update, context: ContextTypes.DEFAULT_TY
         giveaway_id, update.effective_user.id
     )
     if not is_reviewer:
-        if query.message is not None:
+        if query.message is not None and callable(getattr(query.message, "reply_text", None)):
             await query.message.reply_text("❌ Only authorized review administrators can act on this.")
         return
 

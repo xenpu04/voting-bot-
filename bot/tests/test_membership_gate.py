@@ -145,5 +145,8 @@ async def test_check_membership_button_reverifies_live_not_just_trusts_click(rec
 
     await start_handlers.check_membership_callback(FakeUpdateCb(query), context)
 
-    assert any("Still not a member" in (a[0] or "") for a in query.answers)
+    # Callback is acknowledged before the live membership request; the result
+    # is rendered on the message instead of attempting a second callback answer.
+    assert query.answers[0][0] == "Checking membership…"
+    assert query.answers[0][1] is False
     assert "🔒" in (query.edited or "")

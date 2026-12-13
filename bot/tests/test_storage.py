@@ -90,7 +90,7 @@ async def test_save_if_unique_remains_atomic_with_indexed_candidates(records):
 
 def test_telegram_audit_queue_is_bounded_and_reports_overflow(storage):
     import asyncio
-    from telegram_storage import TELEGRAM_AUDIT_QUEUE_MAXSIZE
+    from storage.telegram_storage import TELEGRAM_AUDIT_QUEUE_MAXSIZE
     from storage.models import Record
 
     storage._write_queue = asyncio.Queue(maxsize=1)

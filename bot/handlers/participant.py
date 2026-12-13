@@ -107,7 +107,7 @@ async def check_giveaway_membership_callback(update: Update, context: ContextTyp
     giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
     giveaway = await giveaway_service.get(giveaway_id)
     if giveaway is None or giveaway.data.get("state") != "ACTIVE":
-        if query.message is not None:
+        if query.message is not None and callable(getattr(query.message, "reply_text", None)):
             await query.message.reply_text("That giveaway does not exist or has ended.")
         return
 
@@ -116,7 +116,7 @@ async def check_giveaway_membership_callback(update: Update, context: ContextTyp
     status, details = await membership_service.check_membership_of_all(update.effective_user.id, required)
     if status != "member":
         unknown = status == "unknown"
-        if query.message is not None:
+        if query.message is not None and callable(getattr(query.message, "reply_text", None)):
             await query.message.reply_text(
                 "Telegram could not verify membership. Your entry has not been submitted; please retry."
                 if unknown else "Please join the required channel(s), then tap Check Membership again."
