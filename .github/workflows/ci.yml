@@ -1,15 +1,18 @@
-name: tests
+name: ZEVIX CI
+
 on:
   push:
-    branches: [main, source-rebuild]
+    branches: [main, integration/**]
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
+
 jobs:
   bot-tests:
+    name: Telegram Bot tests
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: bot
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -18,14 +21,14 @@ jobs:
           cache: pip
           cache-dependency-path: bot/requirements.txt
       - run: python -m pip install --upgrade pip
-      - run: pip install -r requirements.txt
-      - run: python -m compileall -q .
-      - run: pytest -q
+      - run: python -m pip install -r bot/requirements.txt
+      - name: Run Bot tests
+        working-directory: bot
+        run: python -m pytest -q -W default
+
   creator-tests:
+    name: Creator API and Mini App tests
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: creator
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,14 +37,23 @@ jobs:
           cache: pip
           cache-dependency-path: creator/requirements.txt
       - run: python -m pip install --upgrade pip
-      - run: pip install -r requirements.txt
-      - run: python -m compileall -q app
-      - run: pytest -q
-  frontend-check:
+      - run: python -m pip install -r creator/requirements.txt
+      - name: Run Creator tests
+        working-directory: creator
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -q -W default
+
+  static-checks:
+    name: Python and JavaScript syntax
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - run: python -m compileall -q bot creator
       - run: node --check creator/app/static/app.js
