@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#101310">
+  <title>ZEVIX Creator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <div class="app-shell" id="appShell">
+    <aside class="sidebar">
+      <a class="brand" href="#" data-page="overview" aria-label="ZEVIX Creator home">
+        <span class="brand-mark">Z</span><span class="brand-copy"><strong>ZEVIX</strong><small>CREATOR STUDIO</small></span>
+      </a>
+      <div class="side-label">WORKSPACE</div>
+      <nav class="side-nav" aria-label="Main navigation">
+        <button class="nav-item active" data-page="overview"><span class="nav-icon">⌂</span>Overview</button>
+        <button class="nav-item" data-page="campaigns"><span class="nav-icon">◈</span>My campaigns</button>
+        <button class="nav-item" data-page="discover"><span class="nav-icon">⌕</span>Discover</button>
+        <button class="nav-item" data-page="activity"><span class="nav-icon">↗</span>My activity</button>
+        <button class="nav-item" data-page="channels"><span class="nav-icon">◎</span>Channels</button>
+      </nav>
+      <div class="side-label side-label-gap">ACCOUNT</div>
+      <nav class="side-nav">
+        <button class="nav-item" data-page="plans"><span class="nav-icon">◇</span>Plans</button>
+        <button class="nav-item" data-page="support"><span class="nav-icon">↗</span>Support</button>
+        <button class="nav-item" data-page="profile"><span class="nav-icon">○</span>Profile</button>
+        <button class="nav-item owner-only hidden" data-page="owner"><span class="nav-icon">⬡</span>Owner console</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="sidebar-status"><span class="status-dot"></span><span>Connected to Telegram</span></div>
+        <div class="sidebar-user"><div class="avatar" id="sideAvatar">—</div><div class="user-meta"><strong id="sideName">Loading profile</strong><small id="sideUsername">Telegram account</small></div></div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <button class="mobile-menu" id="mobileMenu" aria-label="Open navigation">☰</button>
+        <div class="breadcrumb"><span>Creator Studio</span><b>/</b><strong id="pageTitle">Overview</strong></div>
+        <div class="topbar-actions">
+          <button class="icon-button" id="refreshButton" aria-label="Refresh data" title="Refresh">↻</button>
+          <button class="icon-button" id="themeButton" aria-label="Toggle theme" title="Appearance">◐</button>
+          <div class="avatar small-avatar" id="topAvatar">—</div>
+        </div>
+      </header>
+
+      <div class="content-wrap">
+        <section class="page active" id="page-overview">
+          <div class="welcome-row">
+            <div><p class="eyebrow">CREATOR WORKSPACE</p><h1>Good to see you, <span id="welcomeName">Creator</span></h1><p class="subheading">Your campaigns and activity, in one place.</p></div>
+            <div class="welcome-actions"><button class="button button-secondary" data-page="discover">Explore campaigns <span>↗</span></button><a class="button button-primary" id="openBotButton" href="#">Open bot <span>↗</span></a></div>
+          </div>
+          <div class="metric-grid">
+            <article class="metric-card"><div class="metric-label">My campaigns <span class="metric-symbol">◈</span></div><div class="metric-value" id="metricCampaigns">—</div><div class="metric-foot">Created from your bot account</div></article>
+            <article class="metric-card"><div class="metric-label">Active campaigns <span class="metric-symbol">◉</span></div><div class="metric-value" id="metricActive">—</div><div class="metric-foot">Currently accepting activity</div></article>
+            <article class="metric-card"><div class="metric-label">My entries <span class="metric-symbol">◇</span></div><div class="metric-value" id="metricEntries">—</div><div class="metric-foot">Your giveaway participation</div></article>
+            <article class="metric-card"><div class="metric-label">Votes cast <span class="metric-symbol">↗</span></div><div class="metric-value" id="metricVotes">—</div><div class="metric-foot">Recorded by the Telegram bot</div></article>
+          </div>
+          <div class="section-heading"><div><p class="eyebrow">YOUR WORK</p><h2>Recent campaigns</h2></div><button class="text-button" data-page="campaigns">View all <span>→</span></button></div>
+          <div class="campaign-grid" id="overviewCampaigns"></div>
+        </section>
+
+        <section class="page" id="page-campaigns">
+          <div class="page-heading"><div><p class="eyebrow">YOUR CAMPAIGNS</p><h1>My campaigns</h1><p class="subheading">Campaign information synced from your voting bot.</p></div><a class="button button-primary" id="createFromCampaigns" href="#">Create in bot <span>↗</span></a></div>
+          <div class="filter-row"><button class="filter-chip active" data-campaign-filter="all">All</button><button class="filter-chip" data-campaign-filter="ACTIVE">Active</button><button class="filter-chip" data-campaign-filter="ENDED">Ended</button></div>
+          <div class="campaign-grid" id="campaignList"></div>
+        </section>
+
+        <section class="page" id="page-discover">
+          <div class="page-heading"><div><p class="eyebrow">COMMUNITY</p><h1>Discover campaigns</h1><p class="subheading">Public campaigns shared by participating creators.</p></div></div>
+          <div class="campaign-grid" id="discoverList"></div>
+        </section>
+
+        <section class="page" id="page-activity">
+          <div class="page-heading"><div><p class="eyebrow">YOUR ACCOUNT</p><h1>My activity</h1><p class="subheading">Your entries and voting history from Telegram.</p></div></div>
+          <div class="activity-columns"><article class="panel"><div class="panel-heading"><h3>My entries</h3></div><div id="entryHistory"></div></article><article class="panel"><div class="panel-heading"><h3>Votes cast</h3></div><div id="voteHistory"></div></article></div>
+        </section>
+
+        <section class="page" id="page-channels">
+          <div class="page-heading"><div><p class="eyebrow">CONNECTED DESTINATIONS</p><h1>Channels</h1><p class="subheading">Channels connected through the Telegram bot.</p></div><a class="button button-secondary" id="manageChannelsBot" href="#">Manage in bot <span>↗</span></a></div>
+          <div class="panel"><div id="channelList"></div></div>
+        </section>
+
+        <section class="page" id="page-plans">
+          <div class="page-heading"><div><p class="eyebrow">CREATOR ACCESS</p><h1>Plans & access</h1><p class="subheading">View available service information. Purchases are handled separately by the bot.</p></div></div>
+          <div class="panel" id="plansPanel"><div class="empty-state"><div class="empty-icon">◇</div><h3>No plans are currently published</h3><p>Plan details will appear here when configured by the service owner.</p></div></div>
+        </section>
+
+        <section class="page" id="page-support">
+          <div class="page-heading"><div><p class="eyebrow">WE'RE HERE TO HELP</p><h1>Support</h1><p class="subheading">Send a request to the service team.</p></div></div>
+          <form class="panel support-form" id="supportForm">
+            <label for="supportCategory">Request type</label><select id="supportCategory" required><option value="">Choose a category</option><option>Technical issue</option><option>Account access</option><option>Campaign question</option><option>Feature request</option><option>Other</option></select>
+            <label for="supportMessage">Message</label><textarea id="supportMessage" rows="5" minlength="5" maxlength="1500" required placeholder="Describe what you need help with…"></textarea>
+            <div class="form-footer"><span id="supportStatus" class="muted"></span><button class="button button-primary" type="submit">Send request <span>↗</span></button></div>
+          </form>
+        </section>
+
+        <section class="page" id="page-profile">
+          <div class="page-heading"><div><p class="eyebrow">ACCOUNT DETAILS</p><h1>My profile</h1><p class="subheading">Your Telegram identity, detected automatically.</p></div></div>
+          <div class="profile-panel panel"><div class="profile-avatar avatar" id="profileAvatar">—</div><div class="profile-info"><h2 id="profileName">—</h2><p id="profileHandle" class="muted">—</p><span class="account-tag">Telegram account</span></div></div>
+          <div class="panel profile-details" id="profileDetails"></div>
+        </section>
+
+        <section class="page" id="page-owner">
+          <div class="page-heading"><div><p class="eyebrow">RESTRICTED AREA</p><h1>Owner console</h1><p class="subheading">Service overview. Access is granted by the bot's numeric Owner ID list.</p></div></div>
+          <div class="metric-grid owner-metrics"><article class="metric-card"><div class="metric-label">Campaigns</div><div class="metric-value" id="ownerCampaigns">—</div></article><article class="metric-card"><div class="metric-label">Active</div><div class="metric-value" id="ownerActive">—</div></article><article class="metric-card"><div class="metric-label">Participants</div><div class="metric-value" id="ownerParticipants">—</div></article><article class="metric-card"><div class="metric-label">Votes</div><div class="metric-value" id="ownerVotes">—</div></article></div>
+        </section>
+      </div>
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </main>
+  </div>
+  <div class="loading-screen" id="loadingScreen"><div class="loading-mark">Z</div><div class="loading-line"></div><p>Connecting to your workspace</p></div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
