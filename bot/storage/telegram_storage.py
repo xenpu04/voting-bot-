@@ -56,7 +56,7 @@ import time
 from typing import Any, Optional
 
 from telegram import Bot
-from telegram.error import TelegramError
+from telegram.error import RetryAfter, TelegramError
 
 from storage.models import Record, new_id
 
@@ -64,6 +64,12 @@ logger = logging.getLogger("storage")
 
 SNAPSHOT_DIR = "runtime_cache"
 SNAPSHOT_PATH = os.path.join(SNAPSHOT_DIR, "snapshot.json")
+TELEGRAM_AUDIT_QUEUE_MAXSIZE = 2000
+INDEXED_FIELDS = frozenset({
+    "giveaway_id", "participant_id", "voter_id", "telegram_id", "user_id",
+    "host_id", "owner_id", "chat_id", "channel_id", "payment_id",
+    "reference", "code", "key", "record_id", "bot_id",
+})
 
 
 class TelegramStorage:
@@ -80,7 +86,9 @@ class TelegramStorage:
         # In-memory indexes (the runtime cache described above)
         self._by_id: dict[str, Record] = {}
         self._by_type: dict[str, set[str]] = {}
+        self._field_index: dict[tuple[str, str, str], set[str]] = {}
         self._write_failures = 0
+        self._dropped_writes = 0
         self._last_write_ok: float | None = None
         self._last_write_error: str | None = None
 
@@ -95,7 +103,7 @@ class TelegramStorage:
         # so the audit trail still lands in the same order it was
         # produced, it just no longer blocks the caller. See start().
         # ------------------------------------------------------------
-        self._write_queue: asyncio.Queue[Record] = asyncio.Queue()
+        self._write_queue: asyncio.Queue[Record] = asyncio.Queue(maxsize=TELEGRAM_AUDIT_QUEUE_MAXSIZE)
         self._writer_task: asyncio.Task | None = None
         self._pending_writes = 0
 
@@ -142,6 +150,9 @@ class TelegramStorage:
         Telegram itself cannot be replayed (see module docstring), so the
         snapshot IS the recovery mechanism.
         """
+        self._by_id.clear()
+        self._by_type.clear()
+        self._field_index.clear()
         loaded = 0
         corrupt = 0
         if os.path.exists(SNAPSHOT_PATH):
@@ -169,13 +180,60 @@ class TelegramStorage:
             # Create a valid empty checkpoint on first boot. This lets the
             # scheduled encrypted-backup job run even before the first user
             # creates a giveaway, without confusing absence with corruption.
-            self._persist_snapshot()
+            await asyncio.to_thread(self._persist_snapshot)
 
         return {"loaded": loaded, "corrupt": corrupt}
 
+    @staticmethod
+    def _index_token(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+
+    def _remove_record_indexes(self, rec: Record) -> None:
+        type_ids = self._by_type.get(rec.type)
+        if type_ids is not None:
+            type_ids.discard(rec.id)
+            if not type_ids:
+                self._by_type.pop(rec.type, None)
+        for field in INDEXED_FIELDS:
+            if field not in rec.data:
+                continue
+            key = (rec.type, field, self._index_token(rec.data[field]))
+            bucket = self._field_index.get(key)
+            if bucket is not None:
+                bucket.discard(rec.id)
+                if not bucket:
+                    self._field_index.pop(key, None)
+
     def _index_record(self, rec: Record) -> None:
+        previous = self._by_id.get(rec.id)
+        if previous is not None:
+            self._remove_record_indexes(previous)
         self._by_id[rec.id] = rec
         self._by_type.setdefault(rec.type, set()).add(rec.id)
+        for field in INDEXED_FIELDS:
+            if field in rec.data:
+                key = (rec.type, field, self._index_token(rec.data[field]))
+                self._field_index.setdefault(key, set()).add(rec.id)
+
+    def _candidate_record_ids(self, type_: str, field_equals: dict[str, Any]) -> set[str] | None:
+        buckets: list[set[str]] = []
+        for field, value in field_equals.items():
+            if field not in INDEXED_FIELDS:
+                continue
+            bucket = self._field_index.get((type_, field, self._index_token(value)))
+            if bucket is None:
+                return set()
+            buckets.append(bucket)
+        if not buckets:
+            return None
+        smallest = min(buckets, key=len)
+        candidates = set(smallest)
+        for bucket in buckets:
+            if bucket is not smallest:
+                candidates.intersection_update(bucket)
+                if not candidates:
+                    break
+        return candidates
 
     def _persist_snapshot(self) -> None:
         """Synchronous, atomic local checkpoint. Called after every write."""
@@ -214,7 +272,7 @@ class TelegramStorage:
             rid = record_id or new_id(type_.lower())
             rec = Record(type=type_, id=rid, version=1, status=status, data=data)
             self._index_record(rec)
-            self._persist_snapshot()
+            await asyncio.to_thread(self._persist_snapshot)
             self._queue_write(rec)
             return rec
 
@@ -239,7 +297,7 @@ class TelegramStorage:
                 created_at=rec.created_at,
             )
             self._index_record(new_rec)
-            self._persist_snapshot()
+            await asyncio.to_thread(self._persist_snapshot)
             self._queue_write(new_rec)
             return new_rec
 
@@ -269,8 +327,8 @@ class TelegramStorage:
             rec = self._by_id.pop(record_id, None)
             if rec is None:
                 return False
-            self._by_type.get(rec.type, set()).discard(record_id)
-            self._persist_snapshot()
+            self._remove_record_indexes(rec)
+            await asyncio.to_thread(self._persist_snapshot)
         if rec.message_id is not None:
             try:
                 await self.bot.delete_message(chat_id=self.storage_chat_id, message_id=rec.message_id)
@@ -312,7 +370,7 @@ class TelegramStorage:
                 created_at=rec.created_at,
             )
             self._index_record(new_rec)
-            self._persist_snapshot()
+            await asyncio.to_thread(self._persist_snapshot)
             self._queue_write(new_rec)
             return new_rec
 
@@ -332,14 +390,17 @@ class TelegramStorage:
         matching record was returned instead of creating a new one.
         """
         async with self._lock:
-            for rid in self._by_type.get(type_, set()):
+            candidates = self._candidate_record_ids(type_, unique_fields)
+            if candidates is None:
+                candidates = self._by_type.get(type_, set())
+            for rid in candidates:
                 rec = self._by_id[rid]
                 if all(rec.data.get(k) == v for k, v in unique_fields.items()):
                     return rec, False
             rid = new_id(type_.lower())
             rec = Record(type=type_, id=rid, version=1, status=status, data=data)
             self._index_record(rec)
-            self._persist_snapshot()
+            await asyncio.to_thread(self._persist_snapshot)
             self._queue_write(rec)
             return rec, True
 
@@ -349,6 +410,22 @@ class TelegramStorage:
         if status:
             recs = [r for r in recs if r.status == status]
         return sorted(recs, key=lambda r: r.created_at)
+
+    async def find_records(
+        self, type_: str, field_equals: dict[str, Any], *, limit: int | None = None
+    ) -> list[Record]:
+        """Find with indexed scalar fields; fall back to a type scan when needed."""
+        candidates = self._candidate_record_ids(type_, field_equals)
+        if candidates is None:
+            candidates = self._by_type.get(type_, set())
+        results = [
+            self._by_id[rid]
+            for rid in candidates
+            if rid in self._by_id
+            and all(self._by_id[rid].data.get(key) == value for key, value in field_equals.items())
+        ]
+        results.sort(key=lambda record: record.created_at)
+        return results[:limit] if limit is not None else results
 
     async def search_records(self, type_: str, predicate) -> list[Record]:
         """predicate: Callable[[Record], bool]"""
@@ -388,52 +465,56 @@ class TelegramStorage:
     # Telegram write path
     # ------------------------------------------------------------------
     def _queue_write(self, rec: Record) -> None:
-        """Hand a record off to the background writer instead of posting
-        to Telegram inline. The caller already has the record indexed
-        in-memory and checkpointed to the local snapshot at this point —
-        that's what makes votes/approvals/etc. feel instant. The human
-        audit-trail message in the storage chat follows a moment later,
-        in the same order records were produced (single worker, FIFO
-        queue), without anyone waiting on it."""
+        """Queue a best-effort Telegram mirror without unbounded memory growth.
+
+        The local snapshot remains authoritative. If Telegram cannot drain the
+        bounded mirror queue, count the skipped mirror and report DEGRADED
+        health rather than blocking or crashing a vote handler.
+        """
+        try:
+            self._write_queue.put_nowait(rec)
+        except asyncio.QueueFull:
+            self._dropped_writes += 1
+            self._last_write_error = "Telegram audit queue is full; local record remains saved"
+            logger.warning("Telegram audit mirror queue full; skipped %s/%s", rec.type, rec.id)
+            return
         self._pending_writes += 1
-        self._write_queue.put_nowait(rec)
 
     async def _writer_loop(self) -> None:
-        """Background worker: drains the write queue one record at a
-        time and posts each to the storage chat, so Telegram write
-        latency (and Telegram's own rate limits) never blocks a user
-        waiting on a vote/approval/etc. Retries transient failures a
-        few times with backoff before giving up on that single message;
-        health()/consecutive_failures still reflects real trouble so the
-        owner sees it in /admin -> Storage."""
+        """Drain the bounded audit mirror queue without one failure killing it."""
         while True:
             rec = await self._write_queue.get()
+            sent = False
+            last_error: Exception | None = None
             try:
                 for attempt in range(3):
                     try:
                         await self._send_to_telegram(rec)
+                        sent = True
                         break
-                    except TelegramError as e:
-                        self._write_failures += 1
-                        self._last_write_error = str(e)
-                        logger.error(
-                            "Storage write failed for %s (attempt %d/3): %s",
-                            rec.id, attempt + 1, e,
-                        )
+                    except RetryAfter as exc:
+                        last_error = exc
+                        if attempt < 2:
+                            await asyncio.sleep(min(float(exc.retry_after) + 0.25, 60.0))
+                    except Exception as exc:
+                        last_error = exc
                         if attempt < 2:
                             await asyncio.sleep(1.5 * (attempt + 1))
-                        else:
-                            logger.error(
-                                "Giving up on storage write for %s after 3 attempts — "
-                                "it stays in the local index/snapshot (bot keeps working "
-                                "correctly) but is missing from the Telegram audit chat "
-                                "until an owner reconciles it.", rec.id,
-                            )
-                else:
-                    pass
-                if rec.message_id is not None:
+                if sent and rec.message_id is not None:
                     async with self._lock:
-                        self._persist_snapshot()
+                        current = self._by_id.get(rec.id)
+                        if current is not None and current.version == rec.version:
+                            current.message_id = rec.message_id
+                            await asyncio.to_thread(self._persist_snapshot)
+                elif last_error is not None:
+                    self._write_failures += 1
+                    self._last_write_error = str(last_error)
+                    logger.error("Telegram audit mirror failed for %s after retries: %s", rec.id, last_error)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._write_failures += 1
+                logger.exception("Unexpected Telegram audit writer failure for %s", rec.id)
             finally:
                 self._pending_writes = max(0, self._pending_writes - 1)
                 self._write_queue.task_done()
@@ -470,7 +551,9 @@ class TelegramStorage:
             "last_write_error": self._last_write_error,
             "consecutive_failures": self._write_failures,
             "pending_writes": self._pending_writes,
-            "status": "ONLINE" if self._write_failures == 0 else "DEGRADED",
+            "audit_queue_capacity": self._write_queue.maxsize,
+            "dropped_audit_mirrors": self._dropped_writes,
+            "status": "ONLINE" if self._write_failures == 0 and self._dropped_writes == 0 else "DEGRADED",
         }
 
 

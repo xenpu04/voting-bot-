@@ -53,3 +53,55 @@ async def test_snapshot_survives_reindex(storage):
     storage._by_type.clear()
     result = await storage.rebuild_indexes()
     assert result["loaded"] == 1
+
+
+@pytest.mark.asyncio
+async def test_indexed_find_updates_and_removes_field_entries(storage, records):
+    first = await records.save("VOTE", {"giveaway_id": "g1", "participant_id": "p1", "voter_id": 101})
+    await records.save("VOTE", {"giveaway_id": "g1", "participant_id": "p2", "voter_id": 202})
+
+    found = await records.find("VOTE", giveaway_id="g1", voter_id=101)
+    assert [row.id for row in found] == [first.id]
+
+    await records.update(first.id, data={"voter_id": 303})
+    assert await records.find("VOTE", giveaway_id="g1", voter_id=101) == []
+    assert [row.id for row in await records.find("VOTE", giveaway_id="g1", voter_id=303)] == [first.id]
+
+    assert await records.delete(first.id) is True
+    assert await records.find("VOTE", giveaway_id="g1", voter_id=303) == []
+
+
+@pytest.mark.asyncio
+async def test_save_if_unique_remains_atomic_with_indexed_candidates(records):
+    import asyncio
+
+    async def insert():
+        return await records.save_if_unique(
+            "VOTE",
+            {"giveaway_id": "g1", "participant_id": "p1", "voter_id": 777},
+            {"giveaway_id": "g1", "participant_id": "p1", "voter_id": 777},
+            status="valid",
+        )
+
+    results = await asyncio.gather(*(insert() for _ in range(40)))
+    assert sum(1 for _, created in results if created) == 1
+    assert len(await records.find("VOTE", giveaway_id="g1", voter_id=777)) == 1
+
+
+def test_telegram_audit_queue_is_bounded_and_reports_overflow(storage):
+    import asyncio
+    from telegram_storage import TELEGRAM_AUDIT_QUEUE_MAXSIZE
+    from storage.models import Record
+
+    storage._write_queue = asyncio.Queue(maxsize=1)
+    first = Record(type="VOTE", id="v1", version=1, status="valid", data={})
+    second = Record(type="VOTE", id="v2", version=1, status="valid", data={})
+
+    storage._queue_write(first)
+    storage._queue_write(second)
+
+    assert storage._write_queue.maxsize == 1
+    assert storage._write_queue.qsize() == 1
+    assert storage._dropped_writes == 1
+    assert storage.health()["status"] == "DEGRADED"
+    assert TELEGRAM_AUDIT_QUEUE_MAXSIZE > 0
