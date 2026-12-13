@@ -1,0 +1,6 @@
+ZEVIX Complete Test-Bot Release
+Build date: 2026-12-01
+Purpose: isolated test bot + Creator Mini App; NOT a production cutover.
+Production bot token, production database, active giveaways and private backup keys are excluded.
+Tests: Bot 224 passed with temporary Telegram import shim; Creator 38 passed.
+Real python-telegram-bot runtime, Telegram Bot API, Groq credentials and Railway deployment still require live test.

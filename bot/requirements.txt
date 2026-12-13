@@ -1,0 +1,9 @@
+python-telegram-bot[job-queue,rate-limiter]==22.8
+python-dotenv==1.0.1
+httpx==0.28.1
+openpyxl==3.1.5
+cryptography>=42.0.0,<47.0.0
+
+# dev/test only
+pytest==8.3.2
+pytest-asyncio==0.24.0

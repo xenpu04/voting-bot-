@@ -1,0 +1,82 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from services.moderation_event_notifier import ModerationEventNotifier
+
+
+class FakeBot:
+    def __init__(self):
+        self.messages = []
+
+    async def send_message(self, **kwargs):
+        self.messages.append(kwargs)
+
+
+@pytest.mark.asyncio
+async def test_shared_alert_is_redacted_and_owner_receives_full_details():
+    bot = FakeBot()
+    notifier = ModerationEventNotifier(
+        bot=bot, owner_id=12345, log_chat_id=-10098765, display_timezone="Asia/Kolkata"
+    )
+    user = SimpleNamespace(
+        id=777001, first_name="Alex", last_name="Example", username="alex_example", language_code="en"
+    )
+
+    await notifier.notify_name_rejection(
+        user=user, giveaway_id="gw-42", giveaway_title="Weekly Giveaway",
+        category="Disallowed category", submitted_name="Sensitive submitted text", severity="SEVERE"
+    )
+
+    assert [message["chat_id"] for message in bot.messages] == [-10098765, 12345]
+    shared = bot.messages[0]["text"]
+    owner = bot.messages[1]["text"]
+    assert "gw-42" in shared
+    assert "••••7001" in shared
+    assert "Sensitive submitted text" not in shared
+    assert "Alex Example" not in shared
+    assert "@alex_example" not in shared
+    assert "777001" not in shared
+    assert "https://t.me/alex_example" not in shared
+    assert "Hidden · Main Owner only" in shared
+    assert "Sensitive submitted text" in owner
+    assert "Alex Example" in owner
+    assert "@alex_example" in owner
+    assert "777001" in owner
+    assert "https://t.me/alex_example" in owner
+    assert "Previous-name history" in owner
+    assert "not banned or blocked" in owner
+
+
+@pytest.mark.asyncio
+async def test_owner_as_log_destination_receives_detailed_alert_once():
+    bot = FakeBot()
+    notifier = ModerationEventNotifier(bot=bot, owner_id=12345, log_chat_id=12345)
+    user = SimpleNamespace(id=777002, first_name="User", last_name="", username=None, language_code=None)
+
+    await notifier.notify_severe_name_rejection(
+        user=user, giveaway_id="gw-99", giveaway_title="Test",
+        category="High-risk category", submitted_name="Owner-only detail"
+    )
+
+    assert len(bot.messages) == 1
+    assert bot.messages[0]["chat_id"] == 12345
+    assert "tg://user?id=777002" in bot.messages[0]["text"]
+    assert "Owner-only detail" in bot.messages[0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_manual_rejection_does_not_leak_name_to_shared_chat():
+    bot = FakeBot()
+    notifier = ModerationEventNotifier(bot=bot, owner_id=12345, log_chat_id=-10098765)
+    await notifier.notify_manual_name_rejection(
+        telegram_id=991234, giveaway_id="gw-3", giveaway_title="Test", submitted_name="Private display name"
+    )
+    shared, owner = bot.messages
+    assert "Private display name" not in shared["text"]
+    assert "991234" not in shared["text"]
+    assert "••••1234" in shared["text"]
+    assert "Private display name" in owner["text"]
+    assert "991234" in owner["text"]

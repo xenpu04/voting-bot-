@@ -1,0 +1,92 @@
+name: ZEVIX CI
+
+on:
+  push:
+    branches: [main, integration/**]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  bot-tests:
+    name: Telegram Bot tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bot
+    # Non-working fake credentials are used only for import/unit tests. Never used for live Telegram requests.
+    env:
+      BOT_TOKEN: "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      OWNER_ID: "123456789"
+      STORAGE_CHAT_ID: "-1001234567890"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: bot/requirements-dev.txt
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m compileall -q .
+      - run: python -m pytest -q
+
+  creator-tests:
+    name: Creator API and Mini App tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: creator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: creator/requirements-dev.txt
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m compileall -q app
+      - run: python -m pytest -q
+
+  vps-manager-tests:
+    name: VPS Manager tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vps-manager
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: vps-manager/requirements-dev.txt
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m compileall -q .
+      - run: python -m pytest -q tests
+
+  docker-builds:
+    name: Service Docker builds
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [bot, creator]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ${{ matrix.service }} image
+        run: docker build -t zevix-${{ matrix.service }}:ci ./${{ matrix.service }}
+
+  frontend-check:
+    name: Creator frontend syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --check creator/app/static/app.js

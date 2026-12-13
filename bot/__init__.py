@@ -1,1 +1,0 @@
-"""Telegram voting bot package."""

@@ -1,0 +1,36 @@
+services:
+  translator:
+    image: libretranslate/libretranslate:latest
+    command: ["--host", "0.0.0.0", "--port", "5000"]
+    restart: unless-stopped
+    volumes:
+      - libretranslate-data:/home/libretranslate/.local
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/languages', timeout=5)"]
+      interval: 15s
+      timeout: 8s
+      retries: 30
+      start_period: 120s
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      translator:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      ZEVIX_DATABASE_PATH: /srv/zevix/data/zevix.db
+      ZEVIX_TRANSLATION_API_URL: http://translator:5000
+      ZEVIX_TRANSLATION_API_KEY: ${ZEVIX_TRANSLATION_API_KEY:-}
+      ZEVIX_SYSTEM_BOT_TOKEN: ${ZEVIX_SYSTEM_BOT_TOKEN:-}
+      ZEVIX_MASTER_OWNER_TG_ID: ${ZEVIX_MASTER_OWNER_TG_ID:-}
+      ZEVIX_BOT_TOKEN_ENCRYPTION_KEY: ${ZEVIX_BOT_TOKEN_ENCRYPTION_KEY:-}
+      ZEVIX_EVENT_INGEST_KEY: ${ZEVIX_EVENT_INGEST_KEY:-}
+      ZEVIX_PUBLIC_BASE_URL: ${ZEVIX_PUBLIC_BASE_URL:-}
+    volumes:
+      - ./data:/srv/zevix/data
+
+volumes:
+  libretranslate-data:

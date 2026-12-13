@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import pytest
+from services.ai_moderation import Classification
+from services.moderation_pipeline import ModerationPipeline
+from services.name_filter import NameFilter
+from services.participant_service import ParticipantService
+
+
+class SafeAi:
+    async def classify_name(self, _name):
+        return Classification.SAFE, "safe"
+
+    async def double_check(self, _name):
+        return Classification.SAFE, "safe"
+
+
+class ShouldNotBan:
+    def is_banned(self, _user_id):
+        raise AssertionError("name moderation must never query account bans")
+
+    async def ban_user(self, *_args, **_kwargs):
+        raise AssertionError("name moderation must never create account bans")
+
+
+@pytest.mark.asyncio
+async def test_severe_name_rejects_only_this_entry_and_does_not_ban_user(records, audit, tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("csam\ndrug dealer\ncredential theft service\n", encoding="utf-8")
+    name_filter = NameFilter(str(ordinary), str(severe))
+    participants = ParticipantService(records, audit, ModerationPipeline(name_filter, SafeAi()), user_ban_service=ShouldNotBan())
+
+    participant, status = await participants.register("giveaway-severe", 98765, "CSAM_2025")
+
+    assert status == "severe_rejected"
+    assert participant.status == "rejected"
+    assert participant.data["severe_moderation"] is True
+    assert participant.data["moderation_category"] == "Child-safety exploitation category"
+    assert "permanent_ban" not in participant.data
+    assert await participants.get_active_entry("giveaway-severe", 98765) is None
+
+    # The same Telegram account remains free to enter another giveaway with a safe name.
+    repeated, repeated_status = await participants.register("giveaway-safe", 98765, "Rahul Kumar")
+    assert repeated_status == "approved"
+    assert repeated.status == "approved"
+
+
+@pytest.mark.asyncio
+async def test_severe_name_does_not_cancel_other_approved_giveaway_entries(records, audit, tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("csam\n", encoding="utf-8")
+    participants = ParticipantService(
+        records, audit, ModerationPipeline(NameFilter(str(ordinary), str(severe)), SafeAi())
+    )
+
+    valid, valid_status = await participants.register("giveaway-old", 31415, "Alice")
+    assert valid_status == "approved"
+
+    flagged, flagged_status = await participants.register("giveaway-new", 31415, "CSAM")
+    assert flagged_status == "severe_rejected"
+    assert flagged.status == "rejected"
+
+    unaffected = await records.get(valid.id)
+    assert unaffected.status == "approved"
+    assert unaffected.data.get("disqualified") is not True
+
+
+@pytest.mark.asyncio
+async def test_ai_severe_verdict_rejects_entry_without_account_ban(records, audit, tmp_path):
+    class SevereAi:
+        async def classify_name(self, _name):
+            return Classification.SEVERE_REJECT, "high confidence prohibited promotion"
+
+        async def double_check(self, _name):
+            return Classification.SEVERE_REJECT, "high confidence prohibited promotion"
+
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("", encoding="utf-8")
+    participants = ParticipantService(
+        records, audit, ModerationPipeline(NameFilter(str(ordinary), str(severe)), SevereAi())
+    )
+
+    participant, status = await participants.register("giveaway-ai-severe", 998877, "unfamiliar coded name")
+
+    assert status == "severe_rejected"
+    assert participant.status == "rejected"
+    assert participant.data["severe_moderation"] is True
+    assert participant.data["moderation_category"].startswith("High-confidence")
+
+
+@pytest.mark.asyncio
+async def test_severe_category_mapping_does_not_echo_prohibited_term(tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("csam\ndrug dealer\ncredential theft service\n", encoding="utf-8")
+    name_filter = NameFilter(str(ordinary), str(severe))
+
+    match = name_filter.severe_name_match("credential.theft.service")
+    category = name_filter.category_for_match(match)
+    assert category == "Malicious cybercrime-promotion category"
+    assert "credential" not in category.lower()
+
+
+def test_drug_match_maps_to_drug_trade_category_without_echoing_term(tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("drug dealer\ncocaine\n", encoding="utf-8")
+    name_filter = NameFilter(str(ordinary), str(severe))
+
+    match = name_filter.severe_name_match("drug.dealer")
+    category = name_filter.category_for_match(match)
+    assert category == "Illegal drug-trade category"
+    assert "drug dealer" not in category.lower()

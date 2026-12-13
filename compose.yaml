@@ -1,0 +1,32 @@
+services:
+  creator:
+    build:
+      context: ./creator
+    env_file:
+      - ./creator/.env
+    environment:
+      ZEVIX_DATABASE_PATH: /srv/zevix/data/zevix.db
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - creator_data:/srv/zevix/data
+    restart: unless-stopped
+
+  bot:
+    build:
+      context: ./bot
+    env_file:
+      - ./bot/.env
+    environment:
+      CREATOR_API_URL: http://creator:8000
+      CREATOR_OUTBOX_PATH: /app/runtime_cache/creator_outbox.sqlite3
+    volumes:
+      - bot_runtime_cache:/app/runtime_cache
+    restart: unless-stopped
+
+volumes:
+  bot_runtime_cache:
+  creator_data:
+
+# Create bot/.env and creator/.env from their .env.example files first.
+# Only use a NEW test BotFather token and private test channels here.

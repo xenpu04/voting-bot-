@@ -1,0 +1,27 @@
+# Example systemd unit. The install_systemd.sh script generates a unit
+# with the actual paths and service account for the chosen install folder.
+[Unit]
+Description=ZEVIX Voting Bot (Telegram Giveaway & Voting)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=zevixbot
+Group=zevixbot
+WorkingDirectory=/opt/zevix-voting-bot
+EnvironmentFile=/opt/zevix-voting-bot/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/zevix-voting-bot/.venv/bin/python /opt/zevix-voting-bot/main.py
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=45
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/opt/zevix-voting-bot/runtime_cache
+
+[Install]
+WantedBy=multi-user.target

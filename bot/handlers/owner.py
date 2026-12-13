@@ -1,0 +1,1088 @@
+"""
+handlers/owner.py
+/admin — owner-only global control panel (spec 8-9, 69-71, 83-86).
+Verified strictly against CONFIG.owner_id (numeric Telegram user id),
+never username/display-name/claims.
+"""
+from __future__ import annotations
+import asyncio
+from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
+from telegram.ext import ContextTypes
+from telegram.error import Forbidden, BadRequest, RetryAfter, TelegramError
+from config import CONFIG
+from services.premium_service import PremiumService
+from services.analytics import AnalyticsService
+from services.audit_service import AuditService
+from services.voter_lookup_service import VoterLookupService
+from security.permissions import Permissions
+from security.validation import validate_telegram_id
+from security.callbacks import decode
+from utils.telegram_helpers import safe_edit
+from utils.formatting import (
+    fmt_time, esc, user_voting_details_text, user_not_found_text,
+    invalid_user_id_text, USER_LOOKUP_PAGE_SIZE,
+)
+from utils.keyboards import user_voting_details_keyboard, user_lookup_start_keyboard, review_buttons
+from utils.helpers import clear_awaiting_states
+from utils import premium_emoji
+
+HELP = (
+    "👑 <b>ADMIN</b>\n\n"
+    "<code>/admin overview</code>\n"
+    "<code>/admin storage</code>\n"
+    "<code>/admin ai</code>\n"
+    "<code>/admin filter view|add &lt;term&gt;|remove &lt;term&gt;</code>\n"
+    "<code>/admin moderation</code> — list channel post-scanning status\n"
+    "<code>/admin moderation &lt;bootstrap|chat_id|@handle&gt; on|off</code>\n"
+    "<code>/admin premiumemoji</code> — turn premium custom emoji on/off\n"
+    "<code>/admin plan create &lt;plan_id&gt; | &lt;name&gt; | &lt;days&gt; | &lt;price_inr&gt;</code>\n"
+    "<code>/admin plan list</code> — view every plan, active or removed\n"
+    "<code>/admin plan remove &lt;plan_id&gt;</code>\n"
+    "<code>/admin premium grant &lt;user_id&gt; &lt;days&gt;</code>\n"
+    "<code>/admin premium revoke &lt;user_id&gt;</code>\n"
+    "<code>/admin payadmin add|remove &lt;user_id&gt;</code>\n"
+    "<code>/admin admins add|remove &lt;user_id&gt;</code> — grant/revoke /admin access "
+    "(main-admin only; the main admin itself can never be removed)\n"
+    "<code>/admin admins list</code>\n"
+    "<code>/admin transactions [user &lt;id&gt;|ref &lt;reference&gt;]</code>\n"
+    "<code>/admin voters &lt;user_id&gt;</code> — that user's complete "
+    "voting history, across every giveaway\n"
+    "<code>/admin banner</code> — set the /start welcome photo\n"
+    "<code>/admin paymentqr</code> — set the QR code shown at checkout\n"
+    "<code>/admin audit</code>\n"
+    "<code>/admin security</code> — recent security/admin events\n"
+    "<code>/admin review</code> — moderation review queue\n"
+    "<code>/admin analytics [days]</code> — cross-giveaway analytics\n"
+    "<code>/admin health</code> — VPS health metrics\n"
+    "<code>/admin backup [now]</code> — encrypted backup status/create\n"
+    "<code>/admin maintenance on|off</code> — pause/resume user interactions\n"
+    "<code>/broadcast</code> — reply to any message with this to DM-copy "
+    "it to everyone who has ever started the bot\n"
+)
+
+
+async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    permissions: Permissions = context.bot_data["permissions"]
+    if not permissions.is_bot_admin(update.effective_user.id):
+        # Do not reveal that /admin exists differently for non-admins — just refuse.
+        await update.message.reply_text("❌ Unknown command.")
+        return
+
+    args = context.args
+    if not args:
+        await update.message.reply_text(HELP, parse_mode="HTML")
+        return
+
+    sub = args[0].lower()
+    rest = args[1:]
+
+    if sub == "overview":
+        await _overview(update, context)
+    elif sub == "storage":
+        await _storage(update, context)
+    elif sub == "ai":
+        await _ai(update, context)
+    elif sub == "filter":
+        await _filter(update, context, rest)
+    elif sub == "moderation":
+        await _moderation(update, context, rest)
+    elif sub == "premiumemoji":
+        await _premiumemoji(update, context, rest)
+    elif sub == "plan":
+        await _plan(update, context, rest)
+    elif sub == "premium":
+        await _premium(update, context, rest)
+    elif sub == "payadmin":
+        await _payadmin(update, context, rest)
+    elif sub == "admins":
+        await _admins(update, context, rest)
+    elif sub == "audit":
+        await _audit(update, context)
+    elif sub == "security":
+        await _security_audit(update, context)
+    elif sub == "review":
+        await _moderation_review_dashboard(update, context)
+    elif sub == "analytics":
+        await _analytics_dashboard(update, context, rest)
+    elif sub == "health":
+        await _health_dashboard(update, context)
+    elif sub == "backup":
+        await _backup_dashboard(update, context, rest)
+    elif sub == "maintenance":
+        await _maintenance_toggle(update, context, rest)
+    elif sub == "transactions":
+        await _transactions(update, context, rest)
+    elif sub == "voters":
+        await _voters(update, context, rest)
+    elif sub == "banner":
+        await _banner_start(update, context)
+    elif sub == "paymentqr":
+        await _paymentqr_start(update, context)
+    else:
+        await update.message.reply_text(HELP, parse_mode="HTML")
+
+
+async def _premiumemoji(update, context, rest):
+    """Owner/admin panel for the persisted premium custom-emoji preference."""
+    settings = context.bot_data.get("bot_settings")
+    if settings is None:
+        await update.message.reply_text("❌ Bot settings are not ready yet.")
+        return
+
+    if rest:
+        choice = rest[0].lower()
+        if choice not in {"on", "off"}:
+            await update.message.reply_text("Usage: /admin premiumemoji [on|off]")
+            return
+        enabled = choice == "on"
+        await settings.set_premium_emoji_enabled(enabled)
+        audit = context.bot_data.get("audit_service")
+        if audit:
+            await audit.log("premium_emoji_enabled" if enabled else "premium_emoji_disabled", update.effective_user.id)
+
+    await update.message.reply_text(
+        _premiumemoji_panel_text(settings.premium_emoji_enabled),
+        parse_mode="HTML",
+        reply_markup=_premiumemoji_panel_keyboard(settings.premium_emoji_enabled),
+    )
+
+
+def _premiumemoji_panel_text(enabled: bool) -> str:
+    state = "✅ ON" if enabled else "🚫 OFF"
+    return (
+        "🌟 <b>PREMIUM EMOJI SETTINGS</b>\n\n"
+        f"Status: <b>{state}</b>\n"
+        "When ON, configured Telegram custom emojis are used in supported messages and buttons.\n"
+        "When OFF, the bot keeps the normal Unicode emojis.\n\n"
+        "This setting is saved and survives bot restarts."
+    )
+
+
+def _premiumemoji_panel_keyboard(enabled: bool) -> InlineKeyboardMarkup:
+    action = "off" if enabled else "on"
+    label = "🚫 Turn OFF" if enabled else "✅ Turn ON"
+    return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"admin_pemoji:{action}")]])
+
+
+async def premium_emoji_toggle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Persist the custom-emoji preference; only bot admins may change it."""
+    query = update.callback_query
+    permissions: Permissions = context.bot_data["permissions"]
+    if not permissions.is_bot_admin(update.effective_user.id):
+        await query.answer("❌ Only bot administrators can change this setting.", show_alert=True)
+        return
+
+    _, _, choice = (query.data or "").partition(":")
+    if choice not in {"on", "off"}:
+        await query.answer("Invalid setting action.", show_alert=True)
+        return
+
+    settings = context.bot_data.get("bot_settings")
+    if settings is None:
+        await query.answer("Settings are not ready yet.", show_alert=True)
+        return
+
+    enabled = choice == "on"
+    await settings.set_premium_emoji_enabled(enabled)
+    audit = context.bot_data.get("audit_service")
+    if audit:
+        await audit.log("premium_emoji_enabled" if enabled else "premium_emoji_disabled", update.effective_user.id)
+    await query.edit_message_text(
+        _premiumemoji_panel_text(enabled),
+        parse_mode="HTML",
+        reply_markup=_premiumemoji_panel_keyboard(enabled),
+    )
+    await query.answer("Premium emoji enabled." if enabled else "Premium emoji disabled.")
+
+
+async def _overview(update, context):
+    analytics: AnalyticsService = context.bot_data["analytics"]
+    stats = await analytics.owner_overview()
+    from utils.formatting import owner_overview_text
+    await update.message.reply_text(owner_overview_text(stats), parse_mode="HTML")
+
+
+async def _storage(update, context):
+    storage = context.bot_data["storage"]
+    h = storage.health()
+    await update.message.reply_text(
+        "🗄 <b>STORAGE</b>\n\n"
+        f"Status: {h['status']}\n"
+        f"Records: {h['records']}\n"
+        f"Last successful write: {fmt_time(h['last_write_ok'])}\n"
+        f"Consecutive failures: {h['consecutive_failures']}\n"
+        f"Last error: {h['last_write_error'] or '—'}\n\n"
+        f"<i>Note: Telegram message history cannot be auto-replayed by a bot "
+        f"(no Bot API method for it). Recovery uses a local snapshot file — "
+        f"see storage/telegram_storage.py for details.</i>",
+        parse_mode="HTML",
+    )
+
+
+async def _ai(update, context):
+    pool = context.bot_data["api_pool"]
+    h = pool.health_report()
+    lines = [
+        "🤖 <b>AI SYSTEM</b>\n",
+        f"Configured Keys: {h['configured_keys']}",
+        f"Healthy: {h['healthy']}",
+        f"Cooldown: {h['cooldown']}",
+        f"Unhealthy: {h['unhealthy']}",
+    ]
+    # Flag keys in the wrong format (anything not shaped like a Groq
+    # 'gsk_...' key) up front. These are guaranteed to 401 on every
+    # chat-completions call regardless of health/cooldown state — this
+    # line is what tells you *why* before you'd otherwise have to wait
+    # for errors to accumulate.
+    if h["wrong_format"]:
+        lines.append(
+            f"\n⚠️ <b>{h['wrong_format']}/{h['configured_keys']} key(s) are in the "
+            f"wrong format</b> (expected Groq API keys starting with 'gsk_'). "
+            f"These will never work — get a valid key at "
+            f"https://console.groq.com/keys and replace it in Railway Variables."
+        )
+    # Show the actual error per key so a systemic problem (e.g. every
+    # key rejected with the same auth error) is diagnosable from Telegram
+    # itself, instead of just a healthy/unhealthy count that looks the same
+    # whether one key is bad or all 40 are.
+    failing = [k for k in h["keys"] if k["last_error"]]
+    if failing:
+        lines.append("\n<b>Recent errors:</b>")
+        for k in failing[:10]:
+            lines.append(f"• {k['label']}: {k['last_error'][:200]}")
+        if len(failing) > 10:
+            lines.append(f"…and {len(failing) - 10} more with errors.")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def _filter(update, context, rest):
+    name_filter = context.bot_data["name_filter"]
+    if not rest or rest[0] == "view":
+        await update.message.reply_text(f"📝 Blocked terms: {name_filter.stats()['blocked_terms']}")
+    elif rest[0] == "add" and len(rest) > 1:
+        term = " ".join(rest[1:])
+        name_filter.add(term)
+        await update.message.reply_text(f"✅ Added '{term}' to blocked names.")
+    elif rest[0] == "remove" and len(rest) > 1:
+        term = " ".join(rest[1:])
+        ok = name_filter.remove(term)
+        await update.message.reply_text("✅ Removed." if ok else "Not found.")
+    elif rest[0] == "reload":
+        n = name_filter.reload()
+        await update.message.reply_text(f"🔄 Reloaded. {n} terms active.")
+    else:
+        await update.message.reply_text(HELP, parse_mode="HTML")
+
+
+async def _moderation(update, context, rest):
+    """/admin moderation — owner on/off toggle for channel post-scanning
+    (text + photo) in a specific managed channel. Separate from, and
+    never affects, the always-on free AI name-moderation applied to
+    every giveaway entry name."""
+    moderation = context.bot_data.get("channel_moderation")
+    records = context.bot_data["records"]
+    if moderation is None:
+        await update.message.reply_text("❌ Channel moderation isn't configured on this bot.")
+        return
+
+    if not rest:
+        lines = ["🛡 <b>CHANNEL MODERATION (post scanning)</b>\n"]
+        if CONFIG.voting_channel:
+            target = CONFIG.voting_channel
+            chat_id_arg = int(target) if target.lstrip("-").isdigit() else target
+            try:
+                chat = await context.bot.get_chat(chat_id_arg)
+                enabled = await moderation.is_moderation_enabled(chat.id)
+                state = "✅ on" if enabled else "🚫 off"
+                lines.append(f"• <code>bootstrap</code> ({esc(CONFIG.voting_channel)}) — {state}")
+            except TelegramError:
+                lines.append(f"• <code>bootstrap</code> ({esc(CONFIG.voting_channel)}) — could not resolve right now")
+        channels = await records.list("CHANNEL", status="active")
+        if not channels:
+            lines.append("No connected channels yet.")
+        for c in channels:
+            enabled = await moderation.is_moderation_enabled(c.data["chat_id"])
+            state = "✅ on" if enabled else "🚫 off"
+            handle = c.data.get("username")
+            ref = f"@{handle}" if handle else str(c.data["chat_id"])
+            lines.append(f"• <code>{esc(ref)}</code> — {state}")
+        lines.append(
+            "\nToggle: <code>/admin moderation bootstrap on|off</code> or "
+            "<code>/admin moderation &lt;chat_id|@handle&gt; on|off</code>"
+        )
+        await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+        return
+
+    if len(rest) < 2 or rest[1].lower() not in ("on", "off"):
+        await update.message.reply_text(HELP, parse_mode="HTML")
+        return
+
+    ref, choice = rest[0], rest[1].lower()
+    enabled = choice == "on"
+
+    if ref.lower() == "bootstrap":
+        if not CONFIG.voting_channel:
+            await update.message.reply_text("❌ No bootstrap channel is configured (CONFIG.voting_channel is empty).")
+            return
+        target = CONFIG.voting_channel
+        chat_id_arg = int(target) if target.lstrip("-").isdigit() else target
+        try:
+            chat = await context.bot.get_chat(chat_id_arg)
+        except TelegramError:
+            await update.message.reply_text("❌ Could not resolve the bootstrap channel right now.")
+            return
+        ok = await moderation.set_moderation_enabled(chat.id, enabled, is_bootstrap=True)
+    else:
+        chat_id_arg: int | str = int(ref) if ref.lstrip("-").isdigit() else ref
+        try:
+            chat = await context.bot.get_chat(chat_id_arg)
+        except TelegramError:
+            await update.message.reply_text(f"❌ Could not resolve '{esc(ref)}'.", parse_mode="HTML")
+            return
+        # is_bootstrap=False here is deliberate — see the BUG FIX note on
+        # set_moderation_enabled. Only the literal "bootstrap" keyword
+        # above may touch the global bootstrap setting; any other ref
+        # must be a real connected CHANNEL or this reports failure below
+        # instead of silently changing bootstrap's setting.
+        ok = await moderation.set_moderation_enabled(chat.id, enabled, is_bootstrap=False)
+
+    if not ok:
+        await update.message.reply_text(
+            f"❌ '{esc(ref)}' isn't a connected/managed channel.", parse_mode="HTML"
+        )
+        return
+
+    state = "enabled ✅" if enabled else "disabled 🚫"
+    await update.message.reply_text(
+        f"Channel post scanning {state} for {esc(ref)}.\n\n"
+        f"ℹ️ This never affects the separate AI name check applied to every "
+        f"giveaway entry — that stays on for everyone and can't be switched off.",
+        parse_mode="HTML",
+    )
+
+
+async def _plan(update, context, rest):
+    premium: PremiumService = context.bot_data["premium_service"]
+    if not rest:
+        await update.message.reply_text(HELP, parse_mode="HTML")
+        return
+
+    action = rest[0]
+
+    if action == "create":
+        raw = " ".join(rest[1:])
+        parts = [p.strip() for p in raw.split("|")]
+        if len(parts) < 4:
+            await update.message.reply_text("Usage: /admin plan create <plan_id> | <name> | <days> | <price_inr>")
+            return
+        plan_id, name, days_raw, price_raw = parts[:4]
+        if await premium.get_plan(plan_id) is not None:
+            await update.message.reply_text(
+                f"❌ A plan with id '{esc(plan_id)}' already exists. Remove it first "
+                f"(<code>/admin plan remove {esc(plan_id)}</code>) or pick a different id.",
+                parse_mode="HTML",
+            )
+            return
+        try:
+            days, price = int(days_raw), int(price_raw)
+        except ValueError:
+            await update.message.reply_text("❌ days and price_inr must be numbers.")
+            return
+        await premium.create_plan(update.effective_user.id, plan_id, name, days, price)
+        await update.message.reply_text(f"✅ Plan '{name}' created: ₹{price} / {days} days.")
+
+    elif action == "list":
+        plans = await premium.list_all_plans()
+        if not plans:
+            await update.message.reply_text("No Premium plans configured yet. Add one with /admin plan create.")
+            return
+        lines = ["💎 <b>PREMIUM PLANS</b>\n"]
+        for p in plans:
+            status = "✅ active" if p.data.get("active") else "🚫 removed"
+            lines.append(
+                f"• <code>{esc(p.data.get('plan_id'))}</code> — {esc(p.data.get('name'))} "
+                f"— ₹{p.data.get('price_inr')} / {p.data.get('duration_days')} days — {status}"
+            )
+        lines.append("\nRemove one: <code>/admin plan remove &lt;plan_id&gt;</code>")
+        await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+    elif action == "remove":
+        if len(rest) < 2:
+            await update.message.reply_text("Usage: /admin plan remove <plan_id>")
+            return
+        plan_id = rest[1]
+        plan = await premium.get_plan(plan_id)
+        if plan is None:
+            await update.message.reply_text(f"❌ No plan found with id '{esc(plan_id)}'.", parse_mode="HTML")
+            return
+        if not plan.data.get("active"):
+            await update.message.reply_text(f"ℹ️ Plan '{esc(plan_id)}' is already removed.", parse_mode="HTML")
+            return
+        await premium.remove_plan(update.effective_user.id, plan_id)
+        await update.message.reply_text(
+            f"✅ Plan '{esc(plan_id)}' removed — it will no longer appear in /plans. "
+            f"Anyone already on it keeps their remaining time.",
+            parse_mode="HTML",
+        )
+
+    else:
+        await update.message.reply_text(HELP, parse_mode="HTML")
+
+
+async def _premium(update, context, rest):
+    premium: PremiumService = context.bot_data["premium_service"]
+    if len(rest) < 2:
+        await update.message.reply_text(HELP, parse_mode="HTML")
+        return
+    action = rest[0]
+    try:
+        user_id = int(rest[1])
+    except ValueError:
+        await update.message.reply_text("❌ user_id must be numeric.")
+        return
+
+    if action == "grant":
+        if len(rest) < 3:
+            await update.message.reply_text("Usage: /admin premium grant <user_id> <days>")
+            return
+        try:
+            days = int(rest[2])
+        except ValueError:
+            await update.message.reply_text("❌ days must be numeric.")
+            return
+        _, prev, new = await premium.activate_or_extend(user_id, update.effective_user.id, days, source="owner_grant")
+        await update.message.reply_text(f"✅ Granted {days} days. New expiry: {fmt_time(new)}")
+    elif action == "revoke":
+        await premium.revoke(user_id, update.effective_user.id, reason="owner_revoke")
+        await update.message.reply_text("✅ Premium revoked.")
+    else:
+        await update.message.reply_text(HELP, parse_mode="HTML")
+
+
+async def _payadmin(update, context, rest):
+    if not CONFIG.payments_enabled:
+        await update.message.reply_text("💳 Payment Admin controls are disabled while payments are OFF.")
+        return
+    permissions: Permissions = context.bot_data["permissions"]
+    if len(rest) < 2:
+        await update.message.reply_text(HELP, parse_mode="HTML")
+        return
+    action, user_id_raw = rest[0], rest[1]
+    try:
+        user_id = int(user_id_raw)
+    except ValueError:
+        await update.message.reply_text("❌ user_id must be numeric.")
+        return
+    if action == "add":
+        permissions.grant_payment_admin(user_id)
+        await permissions.persist_payment_admin_grant(user_id)
+        await context.bot_data["audit_service"].log("payment_admin_granted", update.effective_user.id, details={"user_id": user_id})
+        await update.message.reply_text(f"✅ {user_id} is now a Payment Admin.")
+    elif action == "remove":
+        permissions.revoke_payment_admin(user_id)
+        await permissions.persist_payment_admin_revoke(user_id)
+        await context.bot_data["audit_service"].log("payment_admin_revoked", update.effective_user.id, details={"user_id": user_id})
+        await update.message.reply_text(f"✅ {user_id} removed as Payment Admin.")
+    else:
+        await update.message.reply_text(HELP, parse_mode="HTML")
+
+
+async def _admins(update, context, rest):
+    """/admin admins add|remove|list <user_id> — grants/revokes access to
+    the /admin panel itself. This is a distinct, more powerful role than
+    Payment Admin (_payadmin above): a granted Bot Admin can use every
+    /admin sub-command (overview, storage, ai, filter, moderation, plan,
+    premium, payadmin, banner, paymentqr, transactions, audit) exactly
+    like the main admin — EXCEPT this one. Managing the admin list itself
+    (add/remove) is restricted to the main admin ONLY, so a granted admin
+    can never create more admins, remove other admins, or remove the main
+    admin. `list` is viewable by any admin for transparency.
+
+    The main admin (CONFIG.owner_id, from the code/env) can never be
+    removed — and not merely by a check here that could be missed
+    elsewhere: they are never actually stored in permissions.bot_admin_ids
+    at all (Permissions.is_owner/is_bot_admin checks CONFIG.owner_id
+    directly), so "removing" them isn't structurally possible. The
+    refusal below exists purely to give a clear answer instead of a
+    silent no-op if someone tries.
+    """
+    permissions: Permissions = context.bot_data["permissions"]
+    actor_id = update.effective_user.id
+
+    if not rest:
+        await update.message.reply_text(HELP, parse_mode="HTML")
+        return
+    action = rest[0].lower()
+
+    if action == "list":
+        lines = [
+            "👑 <b>ADMIN LIST</b>\n",
+            f"👑 <code>{CONFIG.owner_id}</code> — Main Admin (permanent, from code/env)",
+        ]
+        for uid in sorted(permissions.bot_admin_ids):
+            lines.append(f"🛡 <code>{uid}</code> — Admin")
+        if not permissions.bot_admin_ids:
+            lines.append("\n(No additional admins granted yet — use /admin admins add <user_id>.)")
+        await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+        return
+
+    # add/remove are main-admin-only — a granted admin can use the rest of
+    # /admin but can never expand or shrink who else can.
+    if not permissions.is_owner(actor_id):
+        await update.message.reply_text("❌ Only the main admin can manage the admin list.")
+        return
+
+    if len(rest) < 2:
+        await update.message.reply_text(HELP, parse_mode="HTML")
+        return
+    try:
+        user_id = int(rest[1])
+    except ValueError:
+        await update.message.reply_text("❌ user_id must be numeric.")
+        return
+
+    audit: AuditService = context.bot_data["audit_service"]
+
+    if action == "add":
+        if permissions.is_owner(user_id):
+            await update.message.reply_text("ℹ️ That's already the main admin.")
+            return
+        permissions.grant_bot_admin(user_id)
+        await permissions.persist_bot_admin_grant(user_id)
+        await audit.log("bot_admin_granted", actor_id, details={"user_id": user_id})
+        await update.message.reply_text(f"✅ {user_id} can now use /admin.")
+    elif action == "remove":
+        if permissions.is_owner(user_id):
+            await update.message.reply_text("❌ The main admin cannot be removed.")
+            return
+        permissions.revoke_bot_admin(user_id)
+        await permissions.persist_bot_admin_revoke(user_id)
+        await audit.log("bot_admin_revoked", actor_id, details={"user_id": user_id})
+        await update.message.reply_text(f"✅ {user_id} can no longer use /admin.")
+    else:
+        await update.message.reply_text(HELP, parse_mode="HTML")
+
+
+async def _audit(update, context):
+    audit: AuditService = context.bot_data["audit_service"]
+    logs = await audit.global_log(limit=15)
+    if not logs:
+        await update.message.reply_text("No audit events yet.")
+        return
+    lines = ["📜 <b>RECENT AUDIT EVENTS</b>\n"]
+    for a in reversed(logs):
+        lines.append(f"• {fmt_time(a.created_at)} — {a.data.get('action')} (actor {a.data.get('actor_id')})")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def _security_audit(update, context):
+    audit: AuditService = context.bot_data["audit_service"]
+    logs = await audit.security_log(limit=25)
+    if not logs:
+        await update.message.reply_text("No security/admin events recorded yet.")
+        return
+    lines = ["🔐 <b>SECURITY & ADMIN AUDIT</b>\n"]
+    for rec in reversed(logs):
+        action = esc(rec.data.get("action", "unknown"))
+        actor = rec.data.get("actor_id", "—")
+        giveaway_id = rec.data.get("giveaway_id")
+        suffix = f" · giveaway <code>{esc(giveaway_id)}</code>" if giveaway_id else ""
+        lines.append(f"• {fmt_time(rec.created_at)} — <b>{action}</b> · actor <code>{esc(actor)}</code>{suffix}")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def _moderation_review_dashboard(update, context):
+    records = context.bot_data["records"]
+    pending = await records.list("PARTICIPANT", status="pending_review")
+    pending = sorted(pending, key=lambda rec: rec.created_at, reverse=True)
+    if not pending:
+        await update.message.reply_text("🛡 <b>MODERATION REVIEW</b>\n\nNo pending participant entries.", parse_mode="HTML")
+        return
+    await update.message.reply_text(
+        f"🛡 <b>MODERATION REVIEW</b>\n\nPending entries: <b>{len(pending)}</b>\n"
+        "Submitted names are hidden in this global dashboard. Use the assigned giveaway review chat for full review context.",
+        parse_mode="HTML",
+    )
+    for rec in pending[:10]:
+        giveaway = await records.get(rec.data.get("giveaway_id", ""))
+        title = giveaway.data.get("title", "Unknown giveaway") if giveaway else "Unknown giveaway"
+        card = (
+            "🛡 <b>ENTRY NEEDS REVIEW</b>\n\n"
+            f"🎁 Giveaway: <b>{esc(title)}</b>\n"
+            f"🧾 Giveaway ID: <code>{esc(rec.data.get('giveaway_id', ''))}</code>\n"
+            f"👤 User ID: <code>{esc(rec.data.get('telegram_id', ''))}</code>\n"
+            f"📄 Entry: <code>{esc(rec.id)}</code>\n"
+            "📝 Submitted display name: [hidden in global admin dashboard]"
+        )
+        await update.message.reply_text(card, parse_mode="HTML", reply_markup=review_buttons(rec.id))
+
+
+async def _analytics_dashboard(update, context, rest):
+    days = 30
+    if rest:
+        try:
+            days = max(1, min(365, int(rest[0])))
+        except ValueError:
+            await update.message.reply_text("Usage: /admin analytics [1-365 days]")
+            return
+    analytics: AnalyticsService = context.bot_data["analytics"]
+    stats = await analytics.global_analytics(days)
+    lines = [
+        f"📊 <b>GIVEAWAY ANALYTICS — LAST {stats['days']} DAYS</b>\n",
+        f"Giveaways: <b>{stats['giveaways']}</b> (active {stats['active_giveaways']} · ended {stats['ended_giveaways']})",
+        f"Participants: <b>{stats['participants']}</b> (approved {stats['approved_participants']} · pending {stats['pending_participants']} · rejected {stats['rejected_participants']})",
+        f"Votes: <b>{stats['valid_votes']}</b> valid · {stats['deducted_votes']} deducted · {stats['manual_votes']} manual",
+        "\n<b>Top giveaways</b>",
+    ]
+    if not stats["top_giveaways"]:
+        lines.append("No giveaway activity in this period.")
+    for row in stats["top_giveaways"]:
+        lines.append(
+            f"• {esc(row['title'])} — {row['valid_votes']} votes · {row['participants']} participants · {esc(row['state'])}"
+        )
+    lines.append("\nUse <code>/admin analytics 7</code> for the last 7 days or a value up to 365.")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def _health_dashboard(update, context):
+    monitor = context.bot_data.get("health_monitor")
+    if monitor is None:
+        await update.message.reply_text("VPS health monitoring is disabled or not configured.")
+        return
+    metrics = monitor.snapshot()
+    memory = "n/a" if metrics["memory_percent"] is None else f"{metrics['memory_percent']}%"
+    load = "n/a" if metrics["load_per_core"] is None else str(metrics["load_per_core"])
+    lines = [
+        "🖥 <b>VPS HEALTH</b>\n",
+        f"Memory used: <b>{memory}</b>",
+        f"Disk used: <b>{metrics['disk_percent']}%</b>",
+        f"Disk free: <b>{metrics['disk_free_bytes'] // (1024 ** 3)} GiB</b>",
+        f"Load per CPU core: <b>{load}</b>",
+        f"CPU cores: <b>{metrics['cpu_count']}</b>",
+        f"Alerts: <b>{', '.join(metrics['alerts']) if metrics['alerts'] else 'none'}</b>",
+    ]
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def _backup_dashboard(update, context, rest):
+    backup = context.bot_data.get("backup_service")
+    if backup is None:
+        await update.message.reply_text("Encrypted backup service is not initialized.")
+        return
+    status = backup.status()
+    if rest and rest[0].lower() == "now":
+        if not backup.enabled:
+            await update.message.reply_text(
+                "🔐 Encrypted backups are not enabled. Set BACKUP_ENCRYPTION_KEY in .env first. "
+                "Generate one with: <code>python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\"</code>",
+                parse_mode="HTML",
+            )
+            return
+        try:
+            result = await backup.create_backup(upload_to_telegram=True)
+            await context.bot_data["audit_service"].log(
+                "backup_created", update.effective_user.id,
+                details={"filename": result["filename"], "remote_uploaded": result["remote_uploaded"]},
+            )
+            await update.message.reply_text(
+                f"✅ Encrypted backup created: <code>{esc(result['filename'])}</code>\n"
+                f"Telegram storage copy: {'uploaded' if result['remote_uploaded'] else 'not uploaded'}\n"
+                "Keep the encryption key somewhere safe outside this VPS.",
+                parse_mode="HTML",
+            )
+        except Exception as exc:
+            await update.message.reply_text(f"❌ Backup failed: {esc(type(exc).__name__)}")
+        return
+    state = "✅ enabled" if status["enabled"] else f"🚫 disabled ({esc(status['reason'] or 'not configured')})"
+    await update.message.reply_text(
+        "🔐 <b>ENCRYPTED BACKUP</b>\n\n"
+        f"Status: {state}\nBackups on disk: {status['backup_count']}\n"
+        f"Latest: {esc(status['latest_backup'] or 'none')}\n"
+        f"Directory: <code>{esc(status['backup_dir'])}</code>\n\n"
+        "Create one now: <code>/admin backup now</code>\n"
+        "The encrypted copy is also uploaded to the private storage chat when Telegram accepts it.",
+        parse_mode="HTML",
+    )
+
+
+async def _maintenance_toggle(update, context, rest):
+    permissions: Permissions = context.bot_data["permissions"]
+    if not permissions.is_owner(update.effective_user.id):
+        await update.message.reply_text("❌ Only the main owner can change maintenance mode.")
+        return
+    settings = context.bot_data.get("bot_settings")
+    if settings is None:
+        await update.message.reply_text("Bot settings are not ready yet.")
+        return
+    if not rest:
+        state = "ON" if settings.maintenance_enabled else "OFF"
+        await update.message.reply_text(f"Maintenance mode is currently {state}. Use /admin maintenance on|off.")
+        return
+    choice = rest[0].lower()
+    if choice not in {"on", "off"}:
+        await update.message.reply_text("Usage: /admin maintenance on|off")
+        return
+    enabled = choice == "on"
+    await settings.set_maintenance_enabled(enabled)
+    await context.bot_data["audit_service"].log(
+        "maintenance_mode_enabled" if enabled else "maintenance_mode_disabled",
+        update.effective_user.id,
+    )
+    await update.message.reply_text(
+        "🛠 Maintenance mode is now ON. Non-admin private interactions are paused."
+        if enabled else "✅ Maintenance mode is OFF. User interactions have resumed."
+    )
+
+
+async def _transactions(update, context, rest):
+    if not CONFIG.payments_enabled:
+        await update.message.reply_text("💳 Payments are disabled. No new transactions can be submitted or reviewed.")
+        return
+    """Spec section 55: owner transaction dashboard — pending/approved/
+    rejected counts, total verified INR, search by user/reference."""
+    payment_service = context.bot_data["payment_service"]
+    records = context.bot_data["records"]
+
+    if rest and rest[0] == "user" and len(rest) > 1:
+        try:
+            user_id = int(rest[1])
+        except ValueError:
+            await update.message.reply_text("❌ user_id must be numeric.")
+            return
+        history = await payment_service.user_history(user_id)
+        if not history:
+            await update.message.reply_text(f"No transactions for user {user_id}.")
+            return
+        lines = [f"💰 <b>TRANSACTIONS — user {user_id}</b>\n"]
+        for p in sorted(history, key=lambda r: r.created_at):
+            lines.append(
+                f"• {fmt_time(p.created_at)} — {p.data.get('plan_id')} — ₹{p.data.get('amount_inr')} — {p.status.upper()}"
+            )
+        await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+        return
+
+    if rest and rest[0] == "ref" and len(rest) > 1:
+        reference = " ".join(rest[1:])
+        matches = await records.find("PREMIUM_PAYMENT", reference=reference)
+        if not matches:
+            await update.message.reply_text(f"No payment found with reference '{reference}'.")
+            return
+        lines = [f"🔎 <b>PAYMENTS matching '{reference}'</b>\n"]
+        for p in matches:
+            lines.append(
+                f"• user {p.data.get('user_id')} — ₹{p.data.get('amount_inr')} — {p.status.upper()} — {fmt_time(p.created_at)}"
+            )
+        await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+        return
+
+    all_payments = await records.list("PREMIUM_PAYMENT")
+    pending = [p for p in all_payments if p.status == "pending"]
+    approved = [p for p in all_payments if p.status == "approved"]
+    rejected = [p for p in all_payments if p.status == "rejected"]
+    total_verified_inr = sum(p.data.get("amount_inr", 0) for p in approved)
+
+    plan_counts: dict[str, int] = {}
+    for p in approved:
+        plan_id = p.data.get("plan_id", "unknown")
+        plan_counts[plan_id] = plan_counts.get(plan_id, 0) + 1
+    popular = sorted(plan_counts.items(), key=lambda kv: kv[1], reverse=True)[:5]
+
+    renewals = await records.list("PREMIUM_TRANSACTION")
+    renewal_count = sum(1 for t in renewals if t.data.get("previous_expiry"))
+
+    lines = [
+        "💰 <b>TRANSACTIONS</b>\n",
+        f"Pending: {len(pending)}",
+        f"Approved: {len(approved)}",
+        f"Rejected: {len(rejected)}",
+        f"Total verified: ₹{total_verified_inr}",
+        f"Renewals: {renewal_count}",
+        "",
+        "Popular plans:",
+    ]
+    for plan_id, count in popular:
+        lines.append(f"  • {plan_id}: {count}")
+    lines.append("")
+    lines.append("Search: <code>/admin transactions user &lt;id&gt;</code> or <code>/admin transactions ref &lt;reference&gt;</code>")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def _get_or_build_lookup_service(context) -> VoterLookupService:
+    """The lookup service isn't wired into bot_data at startup by every
+    caller of this module's tests, so build it on demand from the
+    already-shared RecordManager rather than requiring every test/caller
+    to know about it — no duplicate storage, just a thin stateless
+    wrapper over the same records."""
+    service = context.bot_data.get("voter_lookup_service")
+    if service is not None:
+        return service
+    return VoterLookupService(context.bot_data["records"])
+
+
+async def _render_voter_lookup(user_id: int, page: int, context) -> tuple[str, InlineKeyboardMarkup | None]:
+    """Shared by the command, the awaiting-text flow, and the Prev/Next
+    callback — one place decides not-found vs. paginated profile text."""
+    lookup = await _get_or_build_lookup_service(context)
+    profile = await lookup.lookup(user_id)
+    if profile is None:
+        return user_not_found_text(user_id), None
+
+    total_pages = max(1, (len(profile["history"]) + USER_LOOKUP_PAGE_SIZE - 1) // USER_LOOKUP_PAGE_SIZE)
+    page = max(1, min(page, total_pages))
+    return user_voting_details_text(profile, page, total_pages), user_voting_details_keyboard(user_id, page, total_pages)
+
+
+async def _voters(update, context, rest):
+    """/admin voters <user_id> — owner-only, global (every giveaway)
+    "search by Telegram User ID" lookup: groups every vote this person
+    has ever cast into one profile + paginated history, instead of the
+    old flat per-giveaway voter list.
+
+    With no user_id given, arms the same awaiting-input flow the 🔎 New
+    Search button uses, so an admin can just type the ID next."""
+    if not rest:
+        clear_awaiting_states(context.user_data)
+        context.user_data["awaiting_user_vote_lookup"] = True
+        await update.message.reply_text(
+            "✏️ Send the <b>Telegram User ID</b> to look up their voting history "
+            "across every giveaway, or use <code>/admin voters &lt;user_id&gt;</code>.",
+            parse_mode="HTML",
+        )
+        return
+
+    ok, user_id, _err = validate_telegram_id(rest[0])
+    if not ok:
+        await update.message.reply_text(invalid_user_id_text(), parse_mode="HTML")
+        return
+
+    text, keyboard = await _render_voter_lookup(user_id, page=1, context=context)
+    await update.message.reply_text(text, parse_mode="HTML", reply_markup=keyboard)
+
+
+async def handle_user_vote_lookup_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Returns True if this text message was consumed as a Telegram user
+    ID for the owner-only 🔎 Search Voting Details by User ID flow."""
+    if not context.user_data.get("awaiting_user_vote_lookup"):
+        return False
+
+    permissions: Permissions = context.bot_data["permissions"]
+    if not permissions.is_bot_admin(update.effective_user.id):
+        context.user_data.pop("awaiting_user_vote_lookup", None)
+        return False
+
+    ok, user_id, _err = validate_telegram_id(update.message.text)
+    if not ok:
+        await update.message.reply_text(f"{invalid_user_id_text()} Try again.", parse_mode="HTML")
+        return True
+
+    context.user_data.pop("awaiting_user_vote_lookup", None)
+    text, keyboard = await _render_voter_lookup(user_id, page=1, context=context)
+    await update.message.reply_text(text, parse_mode="HTML", reply_markup=keyboard)
+    return True
+
+
+async def voter_lookup_start_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """🔎 New Search button on the paginated lookup screen — re-arms the
+    awaiting-input flow in place rather than making the admin retype the
+    command."""
+    query = update.callback_query
+    permissions: Permissions = context.bot_data["permissions"]
+    if not permissions.is_bot_admin(update.effective_user.id):
+        await query.answer("❌ Not authorized.", show_alert=True)
+        return
+    clear_awaiting_states(context.user_data)
+    context.user_data["awaiting_user_vote_lookup"] = True
+    await safe_edit(
+        query,
+        "✏️ Send the <b>Telegram User ID</b> to look up their voting history across every giveaway.",
+        parse_mode="HTML",
+        reply_markup=user_lookup_start_keyboard(),
+    )
+    await query.answer()
+
+
+async def voter_lookup_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """◀️ Prev / Next ▶️ on the paginated lookup screen — edits the
+    existing message in place, same pattern as the host dashboard's
+    voting-details pager."""
+    query = update.callback_query
+    permissions: Permissions = context.bot_data["permissions"]
+    if not permissions.is_bot_admin(update.effective_user.id):
+        await query.answer("❌ Not authorized.", show_alert=True)
+        return
+
+    _, args = decode(query.data)
+    try:
+        user_id = int(args[0])
+        page = int(args[1]) if len(args) > 1 else 1
+    except (IndexError, ValueError):
+        await query.answer("Unknown request.", show_alert=True)
+        return
+
+    text, keyboard = await _render_voter_lookup(user_id, page=page, context=context)
+    await safe_edit(query, text, parse_mode="HTML", reply_markup=keyboard)
+    await query.answer()
+
+
+async def _banner_start(update, context):
+    clear_awaiting_states(context.user_data)
+    context.user_data["awaiting_banner_photo"] = True
+    await update.message.reply_text(
+        "📸 Send the banner photo now — it becomes the image shown on /start for everyone."
+    )
+
+
+async def handle_banner_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Returns True if this photo was consumed as a new welcome banner."""
+    if not context.user_data.get("awaiting_banner_photo"):
+        return False
+    permissions: Permissions = context.bot_data["permissions"]
+    if not permissions.is_bot_admin(update.effective_user.id):
+        # Defense in depth: only an admin could have set this flag via
+        # /admin banner in the first place, but never trust state alone.
+        context.user_data.pop("awaiting_banner_photo", None)
+        return False
+
+    file_id = update.message.photo[-1].file_id
+    records = context.bot_data["records"]
+    existing = await records.find_one("CONFIG", key="welcome_banner")
+    if existing:
+        await records.update(existing.id, data={"file_id": file_id})
+    else:
+        await records.save("CONFIG", {"key": "welcome_banner", "file_id": file_id})
+
+    context.user_data.pop("awaiting_banner_photo", None)
+    await update.message.reply_text("✅ Welcome banner updated. Try /start to see it.")
+    return True
+
+
+async def _paymentqr_start(update, context):
+    if not CONFIG.payments_enabled:
+        await update.message.reply_text("💳 Payment QR setup is disabled while payments are OFF.")
+        return
+    clear_awaiting_states(context.user_data)
+    context.user_data["awaiting_payment_qr_photo"] = True
+    await update.message.reply_text(
+        "📸 Send the payment QR code photo now — it will be shown to everyone "
+        "buying Premium, alongside your payment instructions."
+    )
+
+
+async def handle_payment_qr_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Returns True if this photo was consumed as a new payment QR code."""
+    if not CONFIG.payments_enabled:
+        context.user_data.pop("awaiting_payment_qr_photo", None)
+        return False
+    if not context.user_data.get("awaiting_payment_qr_photo"):
+        return False
+    permissions: Permissions = context.bot_data["permissions"]
+    if not permissions.is_bot_admin(update.effective_user.id):
+        # Defense in depth: only an admin could have set this flag via
+        # /admin paymentqr in the first place, but never trust state alone.
+        context.user_data.pop("awaiting_payment_qr_photo", None)
+        return False
+
+    file_id = update.message.photo[-1].file_id
+    records = context.bot_data["records"]
+    existing = await records.find_one("CONFIG", key="payment_qr")
+    if existing:
+        await records.update(existing.id, data={"file_id": file_id})
+    else:
+        await records.save("CONFIG", {"key": "payment_qr", "file_id": file_id})
+
+    context.user_data.pop("awaiting_payment_qr_photo", None)
+    await update.message.reply_text("✅ Payment QR updated. It will now show at checkout.")
+    return True
+
+
+# ----------------------------------------------------------------------
+# Broadcast — reply to any message with /broadcast (or /boadcast) to
+# DM-copy it to every user who has ever /start'd the bot (see
+# handlers/start.py:_track_bot_user for how that list is built).
+# ----------------------------------------------------------------------
+_BROADCAST_SEND_DELAY = 0.05  # ~20 msg/s — comfortably under Telegram's
+                               # bot-wide ~30 msg/s cap, leaving headroom
+                               # for whatever else the bot is doing.
+
+
+async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != CONFIG.owner_id:
+        # Do not reveal that /broadcast exists differently for non-owners.
+        await update.message.reply_text("❌ Unknown command.")
+        return
+
+    target = update.message.reply_to_message
+    if target is None:
+        await update.message.reply_text(
+            "📢 Send (or forward) whatever you want to broadcast as a normal "
+            "message first, then reply to THAT message with /broadcast.\n\n"
+            "It gets copied — text, photo, video, whatever it is — into a "
+            "private DM to everyone who has ever started this bot. Never "
+            "posted to any group or channel."
+        )
+        return
+
+    records = context.bot_data["records"]
+    audit: AuditService = context.bot_data["audit_service"]
+
+    users = await records.list("BOT_USER")
+    user_ids = sorted({u.data["user_id"] for u in users if u.data.get("user_id")})
+    if not user_ids:
+        await update.message.reply_text("No recorded users to broadcast to yet — nobody has started the bot.")
+        return
+
+    status = await update.message.reply_text(f"📢 Broadcasting to {len(user_ids)} user(s)... 0 sent so far.")
+
+    sent = 0
+    blocked = 0
+    other_failed = 0
+    for i, uid in enumerate(user_ids, start=1):
+        for attempt in range(2):  # one retry, only for a rate-limit backoff
+            try:
+                await context.bot.copy_message(
+                    chat_id=uid,
+                    from_chat_id=target.chat_id,
+                    message_id=target.message_id,
+                )
+                sent += 1
+                break
+            except RetryAfter as e:
+                await asyncio.sleep(e.retry_after + 0.5)
+                continue
+            except Forbidden:
+                # User blocked the bot, deleted their account, or never
+                # actually opened a private chat with it (e.g. only ever
+                # hit /start inside a group) — Telegram refuses to let a
+                # bot DM-initiate to that user. Expected and common at
+                # scale; just skip them, never raise.
+                blocked += 1
+                break
+            except BadRequest:
+                other_failed += 1
+                break
+            except TelegramError:
+                other_failed += 1
+                break
+
+        if i % 25 == 0 or i == len(user_ids):
+            try:
+                await status.edit_text(
+                    f"📢 Broadcasting to {len(user_ids)} user(s)... {sent} sent so far ({i}/{len(user_ids)})."
+                )
+            except TelegramError:
+                pass  # "message not modified" or similar — never fatal to the broadcast itself
+
+        await asyncio.sleep(_BROADCAST_SEND_DELAY)
+
+    await status.edit_text(
+        "📢 <b>BROADCAST COMPLETE</b>\n\n"
+        f"✅ Delivered: {sent}\n"
+        f"🚫 Blocked/unreachable: {blocked}\n"
+        f"❌ Other failures: {other_failed}\n"
+        f"👥 Total recorded users: {len(user_ids)}",
+        parse_mode="HTML",
+    )
+    await audit.log(
+        "broadcast_sent", update.effective_user.id,
+        details={"sent": sent, "blocked": blocked, "other_failed": other_failed, "total": len(user_ids)},
+    )
