@@ -17,7 +17,7 @@ class ContestantService:
         if not created:return claim.status=="done"
         try:
             msg=await bot.send_message(chat_id=giveaway.data["channel_id"],
-                text=participant_card(participant.data.get("name",""),participant.data.get("telegram_id"),participant.data.get("votes",0)),
+                text=participant_card(participant.data.get("name",""),participant.id,participant.data.get("votes",0)),
                 parse_mode="HTML",
                 reply_markup=vote_button(giveaway_id,participant_id,participant.data.get("votes",0),getattr(bot,"username",None)))
         except TelegramError as exc:
@@ -53,7 +53,7 @@ class ContestantService:
         p=await self.records.get(participant_id)
         if not p or not p.data.get("channel_id") or not p.data.get("message_id"):return False
         markup=disqualified_vote_button(p.data.get("giveaway_id"),p.id) if disqualified else vote_button(p.data.get("giveaway_id"),p.id,p.data.get("votes",0),getattr(bot,"username",None))
-        text=participant_card(p.data.get("name",""),p.data.get("telegram_id"),p.data.get("votes",0),disqualified)
+        text=participant_card(p.data.get("name",""),p.id,p.data.get("votes",0),disqualified)
         try:
             await bot.edit_message_text(chat_id=p.data["channel_id"],message_id=p.data["message_id"],text=text,parse_mode="HTML",reply_markup=markup)
             return True
