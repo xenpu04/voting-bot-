@@ -17,7 +17,7 @@ import time
 import logging
 from utils.telegram_helpers import safe_edit
 from telegram import Update
-from telegram.error import TelegramError
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 from config import CONFIG
 from services.membership_service import MembershipService
@@ -183,21 +183,20 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def check_membership_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     user = update.effective_user
+    try:
+        await query.answer("Checking membership…")
+    except BadRequest:
+        pass
 
     membership_status = await _membership_status(context, user.id)
     if membership_status != "member":
         unknown = membership_status == "unknown"
-        await query.answer(
-            "Telegram could not verify membership. Please retry." if unknown else "❌ Still not a member.",
-            show_alert=True,
-        )
         await safe_edit(
             query, _gate_text(failed=not unknown, unavailable=unknown), parse_mode="HTML",
             reply_markup=membership_gate_keyboard(_join_url()),
         )
         return
 
-    await query.answer("✅ Membership verified.")
     pending = context.user_data.pop("pending_deep_link", None)
     if pending:
         from handlers.participant import join_cmd
