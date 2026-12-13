@@ -19,12 +19,14 @@ class Models:
     async def generate_content(self,model,contents,**kwargs):
         system=kwargs.pop("system_instruction",None)
         kwargs.pop("reasoning_effort",None); kwargs.pop("reasoning_format",None); kwargs.pop("include_reasoning",None)
-        kwargs.pop("response_format",None)
+        response_format=kwargs.pop("response_format",None)
         messages=[]
         if system: messages.append({"role":"system","content":str(system)})
         messages.append({"role":"user","content":_content(contents)})
         async with httpx.AsyncClient(timeout=30) as client:
-            response=await client.post(URL,headers={"Authorization":f"Bearer {self.key}"},json={"model":model,"messages":messages,**kwargs})
+            payload={"model":model,"messages":messages,**kwargs}
+            if response_format is not None: payload["response_format"]=response_format
+            response=await client.post(URL,headers={"Authorization":f"Bearer {self.key}"},json=payload)
             if response.status_code>=400:
                 try: detail=response.json().get("error",{}).get("message",response.text)
                 except Exception: detail=response.text
