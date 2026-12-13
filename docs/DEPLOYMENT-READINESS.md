@@ -1,22 +1,28 @@
 # Deployment readiness and release gates
 
-## Verified from source
+## Verified in GitHub on the merged main branch
 
-- Canonical Bot + Creator source archive manifest: 152/152 files matched their recorded SHA-256 and size before deployment-hardening edits.
-- Creator automated tests: 38 passed locally.
-- VPS Manager automated tests: 36 passed locally.
-- Python compilation across Bot, Creator and VPS Manager: passed.
+- Canonical Bot + Creator archive manifest: 152/152 files matched their recorded SHA-256 and size before deployment-hardening edits.
+- Complete repository tree on `main`: 190 files — Bot 131, Creator 20, VPS Manager 25, plus root docs/workflows/config.
+- GitHub Actions on merged commit `b735b4540418a4180e7cb03edc617c769f8d4173`: all 6 jobs passed.
+- Telegram Bot pytest suite: **224 passed** using the declared Python Telegram Bot 22.8 dependency.
+- Creator API / Mini App suite: **38 passed**.
+- VPS Manager suite: **36 passed**.
+- Python compile checks across Bot, Creator and VPS Manager: passed.
 - Creator frontend JavaScript syntax: passed.
-- ZIP CRC checks for all re-uploaded archives: passed.
+- Bot and Creator Docker image builds: passed.
+- Uploaded archive ZIP CRC checks: passed.
+- Real `.env` files, Telegram/Groq tokens, backup encryption key, private keys, runtime databases and backups were excluded from Git.
 
-## Not verified in this sandbox
+## Not yet verified on live infrastructure
 
-- Full Bot pytest suite: the local runtime does not have `python-telegram-bot`; package installation could not reach the package index because DNS was unavailable. CI installs the pinned Bot dependencies and must pass before merge.
-- Docker image builds: Docker daemon is not available in this sandbox; GitHub CI builds the Bot and Creator images.
-- Live Telegram Bot API, Groq model entitlement/limits, Telegram channel permissions and actual BotFather Web App domain.
-- Railway project variables, volumes and public HTTPS domain.
-- VPS Manager Google OAuth configuration, stable tunnel/domain and live target VPS runtime.
-- Production database restore, active campaigns, scheduler continuity and any production cutover.
+- Telegram Bot API startup, a real BotFather test token, membership/channel permissions and the configured Mini App domain.
+- Groq account entitlement, rate limits and currently enabled moderation model IDs. With no configured Groq key, uncertain content must continue through the Bot's manual-review fallback.
+- Railway service setup, environment variables, persistent volumes and public HTTPS domains. No Railway project is currently configured in the connected account.
+- VPS Manager installation on the target VPS, stable tunnel/domain and Google OAuth login. Its owner-managed control-plane remains a separate application.
+- Production database restore, active campaign continuity, scheduler behavior and any production cutover.
+
+The successful CI run verifies code, tests and container builds; it does not simulate a live Telegram session or prove that provider credentials and external services are configured.
 
 ## Required test deployment sequence
 
@@ -31,4 +37,6 @@
 
 ## Production gate
 
-Do not merge/deploy as a production bot until all GitHub CI jobs are green, test-token flows are verified against Telegram, persistent volumes survive restarts, encrypted backup/restore is demonstrated, Groq model access is confirmed or fallback-to-review is accepted, and an owner-approved migration/rollback plan exists. The VPS Manager is a separate owner control-plane foundation, not a public customer hosting platform; its own `vps-manager/PRODUCTION_RELEASE_CHECKLIST.md` remains authoritative for that app.
+The source is merged to `main` and all CI jobs are green. Do not switch a real audience or production database to this release until live test-token flows pass, persistent volumes survive restarts, encrypted backup/restore is demonstrated, Groq model access is confirmed (or fallback-to-review is accepted), and an owner-approved migration/rollback plan exists.
+
+The VPS Manager is a separate owner control-plane foundation, not a public customer-hosting platform. Its own `vps-manager/PRODUCTION_RELEASE_CHECKLIST.md` remains authoritative for that app and lists compute isolation, MFA, cloud/provider integration, external key management, off-site backups and other release gates that are still incomplete.
