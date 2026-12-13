@@ -604,13 +604,13 @@ async def _dash_reviews(update, context, giveaway_id):
         is_main_owner = int(update.effective_user.id) == int(CONFIG.owner_id)
         if is_main_owner:
             identity_line = (
-                f"👤 Participant: <a href=\\"tg://user?id={telegram_id}\\">{esc(p.data.get('name'))}</a>\\n"
-                f"🆔 Telegram ID: <code>{telegram_id}</code>\\n"
-                f"🔗 <a href=\\"tg://user?id={telegram_id}\\">View Profile</a>"
+                f"""👤 Participant: <a href="tg://user?id={telegram_id}">{esc(p.data.get('name'))}</a>\n"""
+                f"🆔 Telegram ID: <code>{telegram_id}</code>\n"
+                f"""🔗 <a href="tg://user?id={telegram_id}">View Profile</a>"""
             )
         else:
             identity_line = (
-                "👤 Participant: Hidden · Main Owner only\\n"
+                "👤 Participant: Hidden · Main Owner only\n"
                 f"🔐 Account reference: <code>••••{str(abs(telegram_id))[-4:].zfill(4)}</code>"
             )
         await context.bot.send_message(

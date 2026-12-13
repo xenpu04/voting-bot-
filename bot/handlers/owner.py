@@ -575,7 +575,7 @@ async def _backup_dashboard(update, context, rest):
         if not backup.enabled:
             await update.message.reply_text(
                 "🔐 Encrypted backups are not enabled. Set BACKUP_ENCRYPTION_KEY in .env first. "
-                "Generate one with: <code>python -c \\"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\\"</code>",
+                "Generate a Fernet key securely and store it only in the server's secret environment.",
                 parse_mode="HTML",
             )
             return

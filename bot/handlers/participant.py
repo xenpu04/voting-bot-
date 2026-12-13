@@ -287,7 +287,10 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         owner_private_destination = int(review_chat_id) == int(CONFIG.owner_id)
         if owner_private_destination:
             display_name = esc(name)
-            identity_line = f"🆔 User ID : <code>{telegram_id}</code>\\n🔗 <a href=\\"tg://user?id={telegram_id}\\">View Profile</a>"
+            identity_line = (
+                f'🆔 User ID : <code>{telegram_id}</code>\n'
+                f'🔗 <a href="tg://user?id={telegram_id}">View Profile</a>'
+            )
         else:
             display_name = "Hidden · Main Owner only"
             identity_line = f"🔐 Account reference : <code>••••{str(abs(telegram_id))[-4:].zfill(4)}</code>"
