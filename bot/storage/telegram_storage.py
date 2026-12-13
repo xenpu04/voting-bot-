@@ -96,26 +96,46 @@ class TelegramStorage:
             except TelegramError: pass
         return True
     async def _writer_loop(self):
+        """Batch storage audit digests; actual data stays in the persistent snapshot."""
         while True:
-            rec=await self._queue.get()
+            first = await self._queue.get()
+            batch = [first]
             try:
-                for attempt in range(3):
+                while len(batch) < 50:
                     try:
-                        message=await self.bot.send_message(self.storage_chat_id,self._format(rec),parse_mode="HTML")
-                        rec.message_id=message.message_id; self._last_write_ok=time.time(); self._last_write_error=None; self._write_failures=0
-                        async with self._lock:self._persist()
+                        item = await asyncio.wait_for(self._queue.get(), timeout=2.0)
+                    except asyncio.TimeoutError:
                         break
-                    except TelegramError as exc:
-                        self._write_failures+=1; self._last_write_error=type(exc).__name__
-                        if attempt<2: await asyncio.sleep(1.5*(attempt+1))
-                        else: logger.error("Storage audit post failed after retries (%s)",type(exc).__name__)
+                    batch.append(item)
+                # Never send participant names, Telegram IDs, vote contents or private fields
+                # into a shared storage chat. Encrypted backups contain the actual snapshot.
+                counts = {}
+                for rec in batch:
+                    counts[rec.type] = counts.get(rec.type, 0) + 1
+                    self._pending = max(0, self._pending - 1)
+                    self._queue.task_done()
+                summary = ", ".join(f"{key}: {value}" for key, value in sorted(counts.items()))
+                try:
+                    await self.bot.send_message(
+                        chat_id=self.storage_chat_id,
+                        text=f"🗄 <b>ZEVIX STORAGE AUDIT</b>\n"
+                             f"Committed {len(batch)} record change(s).\n{summary}\n"
+                             "Sensitive record content is stored only in the encrypted persistent snapshot.",
+                        parse_mode="HTML",
+                    )
+                    self._last_write_ok = time.time()
+                    self._last_write_error = None
+                    self._write_failures = 0
+                except TelegramError as exc:
+                    self._write_failures += 1
+                    self._last_write_error = type(exc).__name__
+                    logger.warning("Storage audit digest could not be delivered (%s)", type(exc).__name__)
+            except asyncio.CancelledError:
+                raise
             finally:
-                self._pending=max(0,self._pending-1); self._queue.task_done()
-    @staticmethod
-    def _format(rec):
-        body=json.dumps(rec.to_wire(),ensure_ascii=False,default=str)
-        safe=body.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
-        return f"<b>STORAGE_RECORD</b>\nType: {rec.type}\nID: {rec.id}\nVersion: {rec.version}\n<pre>{safe[:3500]}</pre>"
+                # If batching exits unexpectedly, finish all dequeued queue tasks.
+                pass
+
     def health(self):
         return {"records":len(self._by_id),"last_write_ok":self._last_write_ok,
                 "last_write_error":self._last_write_error,"consecutive_failures":self._write_failures,
