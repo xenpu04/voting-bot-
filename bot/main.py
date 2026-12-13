@@ -21,6 +21,7 @@ from telegram.ext import (
     TypeHandler,
     ApplicationHandlerStop,
     AIORateLimiter,
+    ChatMemberHandler,
 )
 from telegram.request import HTTPXRequest
 
@@ -71,6 +72,7 @@ from security.permissions import Permissions
 from services.bot_settings import BotSettingsService
 
 from handlers.start import start_cmd, home_callback, giveaways_menu_callback, profile_menu_callback, check_membership_callback
+from handlers.chat_tracking import track_my_chat_member
 from handlers.giveaway import my_giveaways_cmd
 from handlers.giveaway_wizard import (
     start_wizard, host_channel_selected_callback,
@@ -634,6 +636,10 @@ def build_application() -> Application:
     app.add_handler(CallbackQueryHandler(premium_emoji_toggle_callback, pattern=r"^admin_pemoji:(on|off)$"))
     app.add_handler(CommandHandler("channels", channels_cmd))
     app.add_handler(CommandHandler(["broadcast", "boadcast"], broadcast_cmd))
+
+    # Record Bot additions, removals and administrator-right changes in chats.
+    # Only MY_CHAT_MEMBER is subscribed here; this is not a member directory.
+    app.add_handler(ChatMemberHandler(track_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
 
     # Callback queries (button presses) — routed by action prefix
     app.add_handler(CallbackQueryHandler(home_callback, pattern=r"^home(:|$)"))

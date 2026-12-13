@@ -179,6 +179,34 @@ class CreatorSyncService:
             event_id=f"channel:{rec.id}:{status}:{int(time.time())}",
         )
 
+
+    async def enqueue_tracked_chat(self, rec) -> None:
+        """Project a Bot-observed group/channel and its current Bot permissions."""
+        data = rec.data
+        chat_id = str(data.get("chat_id") or "")
+        if not chat_id:
+            return
+        await self.enqueue(
+            "/api/internal/tracked-chats",
+            {
+                "chat_id": chat_id,
+                "chat_type": str(data.get("chat_type") or "group"),
+                "title": str(data.get("title") or chat_id)[:160],
+                "username": data.get("username"),
+                "bot_status": str(data.get("bot_status") or "unknown")[:24],
+                "bot_is_present": bool(data.get("bot_is_present")),
+                "bot_is_admin": bool(data.get("bot_is_admin")),
+                "member_count": data.get("member_count"),
+                "permissions": data.get("permissions") or {},
+                "last_observed_at": str(data.get("last_observed_at") or ""),
+                "last_actor_telegram_user_id": (
+                    str(data["last_actor_telegram_user_id"])
+                    if data.get("last_actor_telegram_user_id") else None
+                ),
+            },
+            event_id=f"tracked-chat:{chat_id}:{rec.version}",
+        )
+
     async def enqueue_results(self, giveaway_id: str, participants, winner_ids: set[str]) -> None:
         """Project final outcomes for approved entries after a winner decision."""
         for participant in participants:
