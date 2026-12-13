@@ -241,6 +241,10 @@ async def post_init(application: Application) -> None:
         ensure_active_giveaway_restore(
             active_giveaways,
             required=CONFIG.require_active_giveaway_restore,
+            expected_count=(
+                CONFIG.expected_active_giveaway_count
+                if CONFIG.expected_active_giveaway_count >= 0 else None
+            ),
         )
     except ActiveGiveawayRestoreRequired as exc:
         await notify_owner(

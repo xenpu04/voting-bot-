@@ -34,3 +34,8 @@ A short maintenance window may be needed to avoid lost interactions. Do not prom
 ## Current test-release boundary
 
 This package has no production DB, token or active campaign records. Do not connect it to the production bot token or mount the production storage volume in the test project. Production cutover remains a separate backup/restore and one-poller procedure after the new test bot passes real Telegram testing.
+
+
+## Startup restore count guard
+
+On the new Bot service, set `REQUIRE_ACTIVE_GIVEAWAY_RESTORE=true` and `EXPECTED_ACTIVE_GIVEAWAY_COUNT` to the exact active-campaign count recorded from the old Bot immediately before cutover. The new Bot refuses to poll if zero active campaigns restore or if the count differs. Do not guess this value. A matching count does not replace the required per-campaign, message-ID, vote and end-time checks above.

@@ -82,6 +82,7 @@ class Config:
     update_concurrency: int
     update_queue_size: int
     require_active_giveaway_restore: bool
+    expected_active_giveaway_count: int
 
 
 def _normalize_chat_ref(raw: str) -> str:
@@ -198,6 +199,8 @@ def load_config() -> Config:
     update_concurrency = min(64, _env_int("BOT_UPDATE_CONCURRENCY", 16, minimum=1))
     update_queue_size = min(4096, _env_int("BOT_UPDATE_QUEUE_SIZE", 256, minimum=64))
     require_active_giveaway_restore = _optional("REQUIRE_ACTIVE_GIVEAWAY_RESTORE", "false").lower() in {"1", "true", "yes", "on"}
+    # -1 means no exact count was supplied; otherwise startup must match it.
+    expected_active_giveaway_count = _env_int("EXPECTED_ACTIVE_GIVEAWAY_COUNT", -1, minimum=-1)
 
     return Config(
         bot_token=bot_token,
@@ -241,6 +244,7 @@ def load_config() -> Config:
         update_concurrency=update_concurrency,
         update_queue_size=update_queue_size,
         require_active_giveaway_restore=require_active_giveaway_restore,
+        expected_active_giveaway_count=expected_active_giveaway_count,
     )
 
 
