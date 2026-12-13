@@ -160,7 +160,7 @@ def channel_removed_text(title: str) -> str:
     return f"✅ Disconnected <b>{esc(title)}</b>."
 
 
-def participant_card(name: str, telegram_id: int | None, votes: int = 0, disqualified: bool = False) -> str:
+def participant_card(name: str, entry_ref: str | None, votes: int = 0, disqualified: bool = False) -> str:
     label = "🚫 DISQUALIFIED" if disqualified else "🎟 CONTESTANT"
     safe_name = esc(name)
     if disqualified:
@@ -168,10 +168,9 @@ def participant_card(name: str, telegram_id: int | None, votes: int = 0, disqual
     return (
         f"<b>{label}</b>\n"
         f"👤 <b>Name:</b> {safe_name}\n"
-        f"🆔 <b>Entry:</b> <code>{esc(str(telegram_id) if telegram_id is not None else '—')}</code>\n"
+        f"🔖 <b>Entry:</b> <code>{esc(entry_ref or '—')}</code>\n"
         f"❤️ <b>Votes:</b> {int(votes)}"
     )
-
 
 def giveaway_membership_gate_text() -> str:
     return "🔒 <b>JOIN REQUIRED CHANNELS</b>\n\nJoin every required channel below, then return and tap Check Membership."
