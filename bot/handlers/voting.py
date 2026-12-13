@@ -193,3 +193,39 @@ async def vote_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     except BadRequest:
         pass
+
+
+async def check_vote_membership_callback(update:Update,context:ContextTypes.DEFAULT_TYPE):
+    query=update.callback_query
+    _,args=decode(query.data)
+    giveaway_id=args[0] if args else ""
+    participant_id=context.user_data.get("pending_vote_participant_id")
+    participant=await context.bot_data["records"].get(participant_id) if participant_id else None
+    if not participant or participant.data.get("giveaway_id")!=giveaway_id:
+        await query.answer("Vote session expired. Reopen the channel Vote button.",show_alert=True);return
+    giveaway=await context.bot_data["giveaway_service"].get(giveaway_id)
+    if not giveaway or giveaway.data.get("state")!="ACTIVE":
+        await query.answer("This giveaway has ended.",show_alert=True);return
+    status,details=await context.bot_data["membership_service"].check_membership_of_all(
+        update.effective_user.id,giveaway.data.get("required_channels") or [])
+    if status=="unknown":
+        await query.answer("Telegram still cannot verify membership. Nothing was counted; retry shortly.",show_alert=True);return
+    if status=="not_member":
+        targets=[]
+        for channel_id in details:
+            try:
+                chat=await context.bot.get_chat(channel_id)
+                url=f"https://t.me/{chat.username}" if chat.username else getattr(chat,"invite_link",None)
+                if not url and chat.type=="channel":
+                    try:url=(await context.bot.create_chat_invite_link(chat.id)).invite_link
+                    except Exception:url=None
+                targets.append((str(channel_id),url))
+            except Exception:targets.append((str(channel_id),None))
+        await query.answer("Join every required channel first.",show_alert=True)
+        await query.edit_message_reply_markup(reply_markup=vote_membership_gate_keyboard(giveaway_id,targets))
+        return
+    await query.answer("Membership verified.")
+    await query.edit_message_text(
+        "✅ <b>MEMBERSHIP VERIFIED</b>\n\n"
+        f"Selected entry: <b>{esc(participant.data.get('name'))}</b>\n\nConfirm your vote below.",
+        parse_mode="HTML",reply_markup=vote_confirmation_keyboard(participant_id))
