@@ -537,3 +537,48 @@ def test_master_owner_can_list_synced_channels(monkeypatch):
     assert response.status_code == 200
     assert response.json()[0]["chat_id"] == "-10090001"
     assert response.json()[0]["title"] == "ZEVIX Test Channel"
+
+
+
+def test_internal_tracked_chat_events_are_projected_and_owner_can_view_permissions(monkeypatch):
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", "test-tracked-chat-ingest-key")
+    monkeypatch.setattr(main, "MASTER_OWNER_TG_ID", "773301")
+    owner_token, _ = login_as(monkeypatch, 773301)
+
+    event = {
+        "chat_id": "-100773301",
+        "chat_type": "supergroup",
+        "title": "ZEVIX Observed Group",
+        "username": "zevix_observed",
+        "bot_status": "administrator",
+        "bot_is_present": True,
+        "bot_is_admin": True,
+        "member_count": 345,
+        "permissions": {"can_manage_chat": True, "can_restrict_members": True},
+        "last_observed_at": main.utc_now().isoformat(),
+        "last_actor_telegram_user_id": "773302",
+    }
+    ingest = client.post(
+        "/api/internal/tracked-chats",
+        headers={"X-ZEVIX-INGEST-KEY": "test-tracked-chat-ingest-key"},
+        json=event,
+    )
+    assert ingest.status_code == 200, ingest.text
+
+    response = client.get(
+        "/api/master/chats",
+        headers={"X-Telegram-InitData": owner_token},
+    )
+    assert response.status_code == 200, response.text
+    chat = next(row for row in response.json() if row["chat_id"] == "-100773301")
+    assert chat["title"] == "ZEVIX Observed Group"
+    assert chat["member_count"] == 345
+    assert chat["bot_is_admin"] is True
+    assert chat["permissions"]["can_restrict_members"] is True
+
+
+def test_non_owner_cannot_read_observed_chat_inventory(monkeypatch):
+    monkeypatch.setattr(main, "MASTER_OWNER_TG_ID", "773311")
+    token, _ = login_as(monkeypatch, 773312)
+    response = client.get("/api/master/chats", headers={"X-Telegram-InitData": token})
+    assert response.status_code == 403

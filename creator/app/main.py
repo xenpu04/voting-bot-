@@ -1696,6 +1696,9 @@ def master_overview(owner: dict[str, Any] = Depends(require_owner)) -> dict[str,
         admin_tracked_chats = db.execute("SELECT COUNT(*) FROM tracked_chats WHERE bot_is_admin=1").fetchone()[0]
         open_support = db.execute("SELECT COUNT(*) FROM support_tickets WHERE status IN ('open','in_progress')").fetchone()[0]
         pending_reviews = db.execute("SELECT COUNT(*) FROM giveaway_participants WHERE name_moderation_status='manual_review'").fetchone()[0]
+        tracked_chats = db.execute("SELECT COUNT(*) FROM tracked_chats").fetchone()[0]
+        active_tracked_chats = db.execute("SELECT COUNT(*) FROM tracked_chats WHERE bot_is_present=1").fetchone()[0]
+        admin_tracked_chats = db.execute("SELECT COUNT(*) FROM tracked_chats WHERE bot_is_admin=1").fetchone()[0]
     return {
         "creators": creators,
         "active_bots": active_bots,
@@ -1707,6 +1710,9 @@ def master_overview(owner: dict[str, Any] = Depends(require_owner)) -> dict[str,
         "admin_tracked_chats": admin_tracked_chats,
         "open_support_tickets": open_support,
         "pending_name_reviews": pending_reviews,
+        "tracked_chats": tracked_chats,
+        "active_tracked_chats": active_tracked_chats,
+        "admin_tracked_chats": admin_tracked_chats,
     }
 
 
