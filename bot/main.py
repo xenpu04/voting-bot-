@@ -233,3 +233,193 @@ async def post_init(application: Application) -> None:
         "creator_sync": creator_sync,
         "owner_id": CONFIG.owner_id,
     })
+
+    register_jobs(application)
+    # Telegram account capability and owner preference are separate switches:
+    # this probe checks account support; BotSettingsService controls ON/OFF.
+    await _probe_premium_icon_support(bot)
+    active_giveaways = await giveaway_service.list_active()
+    logger.info(
+        "Startup complete. Storage: %s; records restored: %d; active giveaways resumed: %d; payments: %s; premium emoji: %s",
+        storage.health(), recovery_result.get("loaded", 0), len(active_giveaways),
+        "ON" if CONFIG.payments_enabled else "OFF",
+        "ON" if bot_settings.premium_emoji_enabled else "OFF",
+    )
+
+    try:
+        recovery_note = "Encrypted backup restored. " if recovery_result.get("backup_restored") else ""
+        await bot.send_message(
+            chat_id=CONFIG.owner_id,
+            text=(
+                f"✅ Bot started. {recovery_note}Restored {recovery_result.get('loaded', 0)} records; "
+                f"{len(active_giveaways)} active giveaway(s) resumed. Auto-end and background monitoring restarted. "
+                f"Payments are {'ON' if CONFIG.payments_enabled else 'OFF'}."
+            ),
+        )
+    except Exception:
+        pass
+
+
+async def post_shutdown(application: Application) -> None:
+    """Stop background workers cleanly after PTB stops producing updates."""
+    creator_sync = application.bot_data.get("creator_sync")
+    if creator_sync is not None:
+        try:
+            await creator_sync.close()
+        except Exception:
+            logger.exception("Error stopping Creator sync outbox")
+    storage = application.bot_data.get("storage")
+    if storage is not None:
+        try:
+            await storage.stop()
+        except Exception:
+            logger.exception("Error stopping storage writer during shutdown")
+
+
+async def _probe_premium_icon_support(bot) -> None:
+    """Probe Telegram custom-emoji button support once during startup."""
+    if not premium_emoji.PREMIUM_EMOJI_IDS:
+        return
+    sample_id = next(iter(premium_emoji.PREMIUM_EMOJI_IDS.values()))
+    probe_markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton("Checking icon support", callback_data="noop:probe", icon_custom_emoji_id=sample_id)
+    ]])
+    try:
+        sent = await bot.send_message(
+            chat_id=CONFIG.owner_id,
+            text="🔧 Checking premium emoji icon support…",
+            reply_markup=probe_markup,
+        )
+    except BadRequest as e:
+        premium_emoji.set_icons_supported(False)
+        logger.warning("Premium emoji button icons disabled: %s", e)
+        try:
+            await bot.send_message(
+                chat_id=CONFIG.owner_id,
+                text=(
+                    "ℹ️ Premium emoji icons on buttons are OFF for now — Telegram rejected them. "
+                    "This needs either a Fragment-purchased username on this bot, or your own "
+                    "Telegram account to have an active Premium subscription. The bot itself "
+                    "works normally either way; buttons just show plain emoji until then."
+                ),
+            )
+        except Exception:
+            pass
+        return
+    except Exception as e:
+        logger.warning("Premium emoji probe inconclusive, leaving icons enabled: %s", e)
+        return
+
+    logger.info("Premium emoji button icons confirmed working.")
+    try:
+        await bot.delete_message(chat_id=CONFIG.owner_id, message_id=sent.message_id)
+    except Exception:
+        pass
+
+
+_maintenance_reply_limiter = RateLimiter(max_calls=1, per_seconds=30)
+
+
+async def maintenance_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Block non-admin user interactions while persistent maintenance is ON."""
+    if update.effective_user is None or update.channel_post is not None:
+        return
+    settings = context.bot_data.get("bot_settings")
+    permissions = context.bot_data.get("permissions")
+    if settings is None or not settings.maintenance_enabled:
+        return
+    if permissions is not None and permissions.is_bot_admin(update.effective_user.id):
+        return
+    notice = "🛠 ZEVIX Voting Bot is temporarily under maintenance. Please try again later."
+    if update.callback_query:
+        await update.callback_query.answer(notice, show_alert=True)
+    elif update.effective_message and _maintenance_reply_limiter.allow(str(update.effective_user.id)):
+        await update.effective_message.reply_text(notice)
+    raise ApplicationHandlerStop
+
+
+_error_reply_limiter = RateLimiter(max_calls=1, per_seconds=120)
+_ICON_ERROR_HINTS = ("icon_custom_emoji", "icon custom emoji", "button icon")
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if isinstance(context.error, Forbidden):
+        logger.info("Skipped update for a chat that has blocked/removed the bot: %s", context.error)
+        return
+
+    logger.error("Unhandled exception while processing update: %s", context.error, exc_info=context.error)
+
+    if (
+        premium_emoji.icons_supported()
+        and isinstance(context.error, BadRequest)
+        and any(hint in str(context.error).lower() for hint in _ICON_ERROR_HINTS)
+    ):
+        premium_emoji.set_icons_supported(False)
+        logger.warning("Premium emoji button icons disabled mid-run: %s", context.error)
+        if _error_reply_limiter.allow(f"icons_disabled:{CONFIG.owner_id}"):
+            try:
+                await context.bot.send_message(
+                    chat_id=CONFIG.owner_id,
+                    text=(
+                        "ℹ️ Premium emoji icons on buttons just got turned OFF automatically — "
+                        "Telegram started rejecting them (likely your account's Premium lapsed, "
+                        "or the Fragment username changed). The bot keeps working normally with "
+                        "plain emoji; re-run it after fixing that to try icons again."
+                    ),
+                )
+            except Exception:
+                pass
+
+    is_channel_post = isinstance(update, Update) and update.channel_post is not None
+    channel_chat_id = update.channel_post.chat.id if is_channel_post else None
+
+    if isinstance(update, Update) and not is_channel_post:
+        try:
+            if update.callback_query:
+                await update.callback_query.answer(USER_FACING_ERROR, show_alert=True)
+            elif update.effective_message:
+                await update.effective_message.reply_text(USER_FACING_ERROR)
+        except Exception:
+            pass
+
+    if is_channel_post and channel_chat_id is not None:
+        try:
+            records = context.bot_data.get("records")
+            owner_id = None
+            if records is not None:
+                rec = await records.find_one("CHANNEL", chat_id=channel_chat_id)
+                if rec is not None:
+                    owner_id = rec.data.get("owner_id")
+            if owner_id and _error_reply_limiter.allow(f"chowner:{owner_id}:{channel_chat_id}"):
+                await context.bot.send_message(
+                    chat_id=owner_id,
+                    text=(
+                        "⚠️ <b>ACTION NEEDED IN YOUR CHANNEL</b>\n\n"
+                        "The bot ran into a problem handling recent activity "
+                        "in a channel you manage. Nothing was posted publicly "
+                        "there. If this keeps happening, contact the bot owner."
+                    ),
+                    parse_mode="HTML",
+                )
+        except Exception:
+            pass
+
+    try:
+        error_type = type(context.error).__name__ if context.error else "UnknownError"
+        error_msg = esc(str(context.error)[:300]) if context.error else "—"
+        where = ""
+        if isinstance(update, Update) and update.effective_message:
+            raw_text = update.effective_message.text or update.effective_message.caption or "—"
+            where = f"\nCommand/text: {esc(raw_text)}"
+        await context.bot.send_message(
+            chat_id=CONFIG.owner_id,
+            text=(
+                f"🚨 <b>BOT ERROR</b>\n\n"
+                f"Type: <code>{esc(error_type)}</code>\n"
+                f"Message: {error_msg}{where}\n\n"
+                f"Check your hosting logs for the full traceback."
+            ),
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
