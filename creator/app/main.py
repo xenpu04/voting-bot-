@@ -204,6 +204,10 @@ async def campaigns(user: dict = __import__("fastapi").Depends(get_user), scope:
             ).fetchall()
         else:
             raise HTTPException(status_code=400, detail="Unknown campaign scope")
+    if scope == "discover":
+        fields = ("giveaway_id","title","description","prize","channel_title","channel_username",
+                  "start_time","end_time","state","max_winners","discoverable","multi_vote_enabled")
+        return {"items": [{key: row[key] for key in fields} for row in rows]}
     return {"items": [dict(row) for row in rows]}
 
 
