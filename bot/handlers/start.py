@@ -1,33 +1,213 @@
-"""Basic bot commands and start entry point."""
+"""
+handlers/start.py — /start, mandatory membership gate, and home menu.
+
+REWRITTEN:
+  - /start enforces the mandatory required-channel subscription before
+    showing anything else.
+  - The unfinished Settings screen has been removed.
+  - Leaderboard is event-level only, reached from inside a giveaway.
+"""
+from __future__ import annotations
+import time
+import logging
+from utils.telegram_helpers import safe_edit
 from telegram import Update
+from telegram.error import TelegramError
 from telegram.ext import ContextTypes
-from bot.keyboards.main_menu import build_main_menu
+from config import CONFIG
+from services.membership_service import MembershipService
+from utils.formatting import home_menu_text, premium_status_text, heading, esc
+from utils.small_caps import sc
+from utils.keyboards import home_menu, back_home, welcome_banner_menu, membership_gate_keyboard
+
+log = logging.getLogger(__name__)
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Welcome the user and show the main menu."""
-    message = update.effective_message
+async def _send_home(update, user, *, banner_file_id: str | None = None):
+    """Home menu, with the welcome banner when one is usable."""
+    text = home_menu_text(user.first_name or user.username or "there")
+    if banner_file_id:
+        await update.message.reply_photo(
+            photo=banner_file_id, caption=text,
+            parse_mode="HTML", reply_markup=welcome_banner_menu(CONFIG.creator_webapp_url),
+        )
+    else:
+        await update.message.reply_text(
+            text, parse_mode="HTML", reply_markup=home_menu(CONFIG.creator_webapp_url),
+        )
+
+
+def _join_url() -> str:
+    channel = CONFIG.required_channel
+    return f"https://t.me/{channel.lstrip('@')}"
+
+
+async def _track_bot_user(context: ContextTypes.DEFAULT_TYPE, user) -> None:
+    """Record that this Telegram user started the bot at least once."""
+    records = context.bot_data.get("records")
+    if records is None:
+        return
+    now = time.time()
+    rec, created = await records.save_if_unique(
+        "BOT_USER",
+        unique_fields={"user_id": user.id},
+        data={
+            "user_id": user.id,
+            "username": user.username,
+            "first_seen_at": now,
+            "last_seen_at": now,
+        },
+    )
+    if not created:
+        await records.update(rec.id, data={"last_seen_at": now, "username": user.username})
+
+
+def _gate_text(failed: bool = False, unavailable: bool = False) -> str:
+    if unavailable:
+        return (
+            f"{heading('🔒', 'MEMBERSHIP CHECK UNAVAILABLE')}\\n\\n"
+            "Telegram could not verify your membership right now. "
+            "Your access has not been approved or denied. Please retry shortly."
+        )
+    if failed:
+        return (
+            f"{heading('🔒', 'ACCESS REQUIRED')}\\n\\n"
+            f"❌ You haven't joined the channel yet.\\n\\n"
+            f"Please join the channel first, then tap Check Membership again."
+        )
+    return (
+        f"{heading('🔒', 'ACCESS REQUIRED')}\\n\\n"
+        f"Please join our official channel to use the bot."
+    )
+
+
+async def _membership_status(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> str:
+    membership_service: MembershipService = context.bot_data["membership_service"]
+    status, _details = await membership_service.check_membership_of_all(
+        user_id, [CONFIG.required_channel]
+    )
+    return status
+
+
+async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    if message is None or user is None:
+    await _track_bot_user(context, user)
+
+    membership_status = await _membership_status(context, user.id)
+    if membership_status != "member":
+        if context.args:
+            context.user_data["pending_deep_link"] = context.args[0]
+        await update.message.reply_text(
+            _gate_text(unavailable=membership_status == "unknown"),
+            parse_mode="HTML", reply_markup=membership_gate_keyboard(_join_url())
+        )
         return
-    name = (user.first_name or "there").strip()
-    await message.reply_text(
-        f"Welcome, {name}!\n\n"
-        "Choose a section below. Some sections are intentionally awaiting their full flow specification.",
-        reply_markup=build_main_menu(),
+
+    if context.args:
+        from handlers.participant import join_cmd
+        await join_cmd(update, context)
+        return
+
+    records = context.bot_data.get("records")
+    banner = await records.find_one("CONFIG", key="welcome_banner") if records else None
+    banner_file_id = banner.data.get("file_id") if banner else None
+
+    try:
+        await _send_home(update, user, banner_file_id=banner_file_id)
+    except TelegramError as exc:
+        if not banner_file_id:
+            raise
+        log.warning("Welcome banner file_id rejected by Telegram: %s", exc)
+        if records and banner:
+            await records.update(banner.id, data={"file_id": ""}, status="broken")
+        await _send_home(update, user)
+        try:
+            await context.bot.send_message(
+                chat_id=CONFIG.owner_id,
+                text=(
+                    "⚠️ <b>Welcome banner could not be sent</b>\\n\\n"
+                    "Telegram rejected the stored banner image, so /start is "
+                    "showing the text menu instead.\\n\\n"
+                    "This usually means the bot token changed — image IDs "
+                    "don't carry over between bots.\\n\\n"
+                    "Fix: send <code>/admin banner</code> and upload the image again."
+                ),
+                parse_mode="HTML",
+            )
+        except TelegramError:
+            pass
+
+
+async def check_membership_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    user = update.effective_user
+    membership_status = await _membership_status(context, user.id)
+    if membership_status != "member":
+        unknown = membership_status == "unknown"
+        await query.answer(
+            "Telegram could not verify membership. Please retry." if unknown else "❌ Still not a member.",
+            show_alert=True,
+        )
+        await safe_edit(
+            query, _gate_text(failed=not unknown, unavailable=unknown), parse_mode="HTML",
+            reply_markup=membership_gate_keyboard(_join_url()),
+        )
+        return
+
+    await query.answer("✅ Membership verified.")
+    pending = context.user_data.pop("pending_deep_link", None)
+    if pending:
+        from handlers.participant import join_cmd
+        context.args = [pending]
+        await join_cmd(update, context, message=query.message)
+        return
+
+    await safe_edit(
+        query,
+        "✅ Membership verified.\\n\\n" + home_menu_text(user.first_name or user.username or "there"),
+        parse_mode="HTML",
+        reply_markup=home_menu(CONFIG.creator_webapp_url),
     )
 
 
-async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_message is not None:
-        await update.effective_message.reply_text("Use /start to open the menu. Use /cancel to exit a setup flow.")
-
-
-async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_message is None:
-        return
-    context.user_data.clear()
-    await update.effective_message.reply_text(
-        "Current setup flow cancelled.",
-        reply_markup=build_main_menu(),
+async def home_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user = update.effective_user
+    await safe_edit(query,
+        home_menu_text(user.first_name or user.username or "there"),
+        parse_mode="HTML",
+        reply_markup=home_menu(CONFIG.creator_webapp_url),
     )
+
+
+async def giveaways_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    from utils.keyboards import giveaways_submenu
+    await safe_edit(query,
+        heading("🎁", "GIVEAWAYS") + "\\n\\nWhat would you like to do?",
+        parse_mode="HTML",
+        reply_markup=giveaways_submenu(),
+    )
+
+
+async def profile_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    premium = context.bot_data["premium_service"]
+    acc = await premium.get_account(update.effective_user.id)
+    active = await premium.is_active(update.effective_user.id)
+    user = update.effective_user
+    full_name = f"{user.first_name or ''} {user.last_name or ''}".strip()
+    lines = [heading("👤", "Profile"), "", f"{sc('Name')}: {esc(full_name) or '—'}"]
+    if user.username:
+        lines.append(f"{sc('Username')}: @{esc(user.username)}")
+    lines.append(f"🆔 {sc('User ID')}: <code>{user.id}</code>")
+    lines.append("")
+    lines.append(premium_status_text(
+        active, acc.data.get("plan_id") if acc else None,
+        acc.data.get("started_at") if acc else None,
+        acc.data.get("expires_at") if acc else None,
+    ))
+    await safe_edit(query, "\\n".join(lines), parse_mode="HTML", reply_markup=back_home())

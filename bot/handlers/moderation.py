@@ -1,0 +1,196 @@
+"""handlers/moderation.py — manual review APPROVE/REJECT buttons (spec 20-21).
+
+Fix: every registration decision can be represented in the review queue, while
+high-confidence severe-name decisions remain non-overridable. Review decisions
+are atomic, role-checked, idempotent and synchronized to the Creator projection.
+"""
+from __future__ import annotations
+from utils.telegram_helpers import safe_edit, current_html
+from telegram import Update
+from telegram.ext import ContextTypes
+from security.callbacks import decode
+from security.permissions import Permissions
+from services.participant_service import ParticipantService
+from services.notification_service import NotificationService
+from services.giveaway_service import GiveawayService
+
+
+async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    action, args = decode(query.data)
+    participant_id = args[0]
+
+    participant_service: ParticipantService = context.bot_data["participant_service"]
+    giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
+    permissions: Permissions = context.bot_data["permissions"]
+    notifications: NotificationService = context.bot_data["notifications"]
+
+    participant = await participant_service.records.get(participant_id)
+    if participant is None:
+        await query.answer("Not found.", show_alert=True)
+        return
+
+    giveaway_id = participant.data["giveaway_id"]
+    is_reviewer = permissions.is_bot_admin(update.effective_user.id) or await permissions.is_review_admin(
+        giveaway_id, update.effective_user.id
+    )
+    if not is_reviewer:
+        await query.answer("❌ Only review-chat administrators can act on this.", show_alert=True)
+        return
+
+    giveaway = await giveaway_service.get(giveaway_id)
+    title = giveaway.data.get("title") if giveaway else "the giveaway"
+    previous_status = participant.status
+
+    if action == "review_ok" and participant.data.get("severe_moderation"):
+        await query.answer(
+            "High-risk name rejections cannot be overridden from the review queue.",
+            show_alert=True,
+        )
+        return
+
+    decision = "approved" if action == "review_ok" else "rejected"
+    decided = await participant_service.decide_review(
+        participant_id, update.effective_user.id, decision, reason="Manual review"
+    )
+    if decided is None:
+        await query.answer("This entry has already received a final review decision.", show_alert=True)
+        try:
+            await safe_edit(query, current_html(query.message), parse_mode="HTML", reply_markup=None)
+        except Exception:
+            pass
+        return
+
+    participant = decided
+    channel_entry_removed = True
+    if decision == "approved":
+        new_label = "✅ APPROVED"
+        if previous_status != "approved":
+            await notifications.participant_approved(participant.data["telegram_id"], title)
+        contestant_service = context.bot_data.get("contestant_service")
+        if contestant_service is not None:
+            await contestant_service.publish_if_needed(context.bot, giveaway_id, participant_id)
+    else:
+        new_label = "❌ REJECTED"
+        contestant_service = context.bot_data.get("contestant_service")
+        if contestant_service is not None:
+            channel_entry_removed = await contestant_service.remove_published_entry(context.bot, participant_id)
+        if previous_status != "rejected":
+            await notifications.participant_rejected(participant.data["telegram_id"], title, "Manual review")
+            notifier = context.bot_data.get("moderation_event_notifier")
+            if notifier is not None:
+                await notifier.notify_manual_name_rejection(
+                    telegram_id=participant.data["telegram_id"],
+                    giveaway_id=giveaway_id,
+                    giveaway_title=title,
+                    submitted_name=participant.data.get("name", ""),
+                )
+
+    creator_sync = context.bot_data.get("creator_sync")
+    if creator_sync is not None:
+        try:
+            creator_sync_user = type(
+                "TelegramUser",
+                (),
+                {
+                    "id": participant.data.get("telegram_id"),
+                    "username": participant.data.get("username"),
+                    "full_name": participant.data.get("name", ""),
+                },
+            )()
+            await creator_sync.enqueue_participant(giveaway_id, participant, creator_sync_user, decision)
+        except Exception:
+            pass
+
+    base_text = current_html(query.message).split("\\n\\n🔘")[0]
+    cleanup_text = ""
+    if decision == "rejected":
+        cleanup_text = (
+            "\\n🧹 <b>Voting-channel entry:</b> removed"
+            if channel_entry_removed
+            else "\\n⚠️ <b>Voting-channel entry:</b> rejected, but Telegram did not confirm message deletion"
+        )
+    final_text = (
+        f"{base_text}\\n\\n🔘 <b>Final decision: {new_label}</b>"
+        f" (reviewer: <code>{update.effective_user.id}</code>){cleanup_text}"
+    )
+    await safe_edit(query, final_text, parse_mode="HTML", reply_markup=None)
+    await query.answer("Review decision saved. This card is now closed.", show_alert=False)
+
+
+async def photo_review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Approve/reject a submitted image without changing entry status."""
+    query = update.callback_query
+    action, args = decode(query.data)
+    if len(args) != 1:
+        await query.answer("Invalid photo review reference.", show_alert=True)
+        return
+    if action not in {"photo_ok", "photo_no"}:
+        await query.answer("Invalid photo review action.", show_alert=True)
+        return
+    review_id = args[0]
+    participant_service: ParticipantService = context.bot_data["participant_service"]
+    permissions: Permissions = context.bot_data["permissions"]
+    review = await participant_service.records.get(review_id)
+    if review is None or review.type != "PHOTO_REVIEW":
+        await query.answer("Photo review not found.", show_alert=True)
+        return
+    giveaway_id = review.data.get("giveaway_id")
+    is_reviewer = permissions.is_bot_admin(update.effective_user.id) or await permissions.is_review_admin(
+        giveaway_id, update.effective_user.id
+    )
+    if not is_reviewer:
+        await query.answer("❌ Only authorized review administrators can act on this.", show_alert=True)
+        return
+
+    decision = "approved" if action == "photo_ok" else "rejected"
+    decided = await participant_service.records.try_transition(
+        review_id, "pending", decision,
+        data={"reviewed_by": int(update.effective_user.id), "decision_reason": "Manual photo review"},
+    )
+    if decided is None:
+        await query.answer("This photo has already received a decision.", show_alert=True)
+        try:
+            await safe_edit(query, current_html(query.message), parse_mode="HTML", reply_markup=None)
+        except Exception:
+            pass
+        return
+
+    participant_id = review.data.get("participant_id")
+    participant = await participant_service.records.get(participant_id) if participant_id else None
+    if participant is not None:
+        await participant_service.records.update(
+            participant_id,
+            data={
+                "photo_status": decision,
+                "photo_reviewed_by": int(update.effective_user.id),
+                "photo_review_decision": decision,
+            },
+        )
+    await participant_service.audit.log(
+        f"image_content_manual_{decision}", int(update.effective_user.id),
+        giveaway_id=giveaway_id, details={"participant_id": participant_id, "photo_review_id": review_id},
+    )
+
+    telegram_id = int(review.data.get("telegram_id") or 0)
+    try:
+        await context.bot.send_message(
+            chat_id=telegram_id,
+            text=(
+                "✅ Your submitted photo has been approved."
+                if decision == "approved"
+                else "❌ Your submitted photo was not approved. Your giveaway entry itself is unchanged."
+            ),
+        )
+    except Exception:
+        pass
+
+    label = "✅ PHOTO APPROVED" if decision == "approved" else "❌ PHOTO REJECTED"
+    try:
+        await safe_edit(
+            query, current_html(query.message) + f"\\n\\n<b>Final decision:</b> {label}",
+            parse_mode="HTML", reply_markup=None,
+        )
+    except Exception:
+        pass
+    await query.answer("Photo decision saved. Entry status was not changed.")

@@ -1,0 +1,25 @@
+ZEVIX Verified Test-Bot Source Manifest
+Build date: 2026-12-01
+File count before manifest: 152
+
+a51016420dc397ace797ed05f7b124269065d9f88b279333cec2eb0fc796794a      8556  FEATURE-MATRIX-HINGLISH.md
+f13eea311d3b36acb94b24042b8fb28a40560772a133255e8b2e3b8e96787f13      4843  MERGE-REPORT.md
+3f9793979b059164a51e28b749d7ba77e1c03356e01e29b525096191a6e75319      7694  RAILWAY-DEPLOY-HINGLISH.md
+41c2427891549541eab20fcedc5f2d0d8b2bc5d6892c4dbf1748301cd4a26ed0      6585  README-HINGLISH.md
+0034f419fdb6412921d79e2cb21410aa3e1bea982d1e3f4ac53927400a501adb       421  RELEASE-STATUS.txt
+7fc352216b617edb52be8ed9c44ba9a8646d6f4edbd5b19d1bdbf038819c6f73      2587  SAFE-CUTOVER-HINGLISH.md
+71f7bda86d7c1350be438fff732230a0bd79260f2bfc45fe9f6366ada8554e3d      2548  TEST-REPORT.md
+2571d6f287fcd69d7a187188ca1903c3a42f845b77df067388be1590b887bc8a        97  bot/.dockerignore
+9e29a5c0f81d984955623d9784b1ddc245d97e0729dc5dc3a525d6a620c01e6e      8550  bot/.env.example
+1a1dbe176bc233b499d35a57db7513f2941c99ab9759f177830c9149be99005b        66  bot/.gitattributes
+0c1f9ffa02343556ebd523d1a71c7cc9130c6212823584c2cc3b224e6cd74ed7      3853  bot/.gitignore
+124f3dff41c1b63579ad481a29fbe1c7c3c2d3cc38de948b0d9165b7d30caa1c       239  bot/Dockerfile
+c1b4da8322691afdedf99d56ef461c9f5b7539d3519c2d6111ccdc30c4b63e50     32051  bot/README.md
+157521f73ed7976695897396c9017eedffa8e92791a45b770493018e988860f7     10316  bot/config.py
+d94cb65d52ec57f96bf11a9f9bce26648d81918e96592825fac7387a10f961e6      2938  bot/deploy/install_systemd.sh
+ff1e8512e8d9f6214e35e97cdc4bf593a8a4e59e568b9b91b34ceb4bb7330203      1668  bot/deploy/run_with_restart.sh
+1b04b3d94f22aabe004235999de3b505ac6cabff84cd00bb2bc41c60a7ea3960       464  bot/deploy/start_tmux.sh
+e0403c6942736bb75a5f089f6cc6fe4a4c51728467da80be792b5226d2efcd8a       857  bot/deploy/stop_tmux.sh
+fcb1d469a71a91c8d9f09ed35729df17c75661cd1ba0f851b2452dcd2153014c       753  bot/deploy/zevix-voting-bot.service.example
+8364d3a434cc92770cdb23ffb00607e4c43b17b8e8609e417f2553e174428239        43  bot/filters/blocked_names.txt
+f15efa0b66b570e5a282f7297b4f78657563c9dd348db4edf26b2122e1e5c328      6065  bot/filters/permanent_ban_names.txt
