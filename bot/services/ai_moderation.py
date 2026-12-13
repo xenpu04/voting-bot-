@@ -1,6 +1,6 @@
 """Name and channel-text moderation. Uncertain/API failures route to review."""
 from __future__ import annotations
-import asyncio,json,logging,os,time
+import asyncio,json,logging,os,time,re
 from collections import deque
 from enum import Enum
 from config import CONFIG
@@ -27,9 +27,11 @@ class AiModerationService:
         if key is None: return Classification.UNCERTAIN,"No healthy API key available"
         try:
             client=self.factory(api_key=key.key)
-            response=await asyncio.wait_for(client.aio.models.generate_content(model=model,contents=payload,system_instruction=prompt,max_completion_tokens=350),timeout=timeout)
-            raw=(response.text or "").strip().replace(chr(96),"").strip()
-            data=json.loads(raw); verdict=str(data.get("classification","SUSPICIOUS")).upper()
+            response=await asyncio.wait_for(client.aio.models.generate_content(model=model,contents=payload,system_instruction=prompt,response_format={"type":"json_object"},max_completion_tokens=350),timeout=timeout)
+            raw=(response.text or "").strip()
+            match=re.search(r"\\{.*\\}",raw,re.DOTALL)
+            if not match: raise ValueError("Model returned no JSON object")
+            data=json.loads(match.group(0)); verdict=str(data.get("classification","SUSPICIOUS")).upper()
             try: result=Classification(verdict)
             except ValueError: result=Classification.UNCERTAIN
             reason=str(data.get("reason") or data.get("category") or "Review required")[:180]
