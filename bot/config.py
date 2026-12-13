@@ -80,6 +80,7 @@ class Config:
     creator_event_ingest_key: str
     creator_outbox_path: str
     update_concurrency: int
+    update_queue_size: int
 
 
 def _normalize_chat_ref(raw: str) -> str:
@@ -194,6 +195,7 @@ def load_config() -> Config:
 
     # Bounded concurrent update processing; raise only after load testing.
     update_concurrency = min(64, _env_int("BOT_UPDATE_CONCURRENCY", 16, minimum=1))
+    update_queue_size = min(4096, _env_int("BOT_UPDATE_QUEUE_SIZE", 256, minimum=64))
 
     return Config(
         bot_token=bot_token,
@@ -235,6 +237,7 @@ def load_config() -> Config:
         creator_event_ingest_key=_optional("CREATOR_EVENT_INGEST_KEY"),
         creator_outbox_path=_optional("CREATOR_OUTBOX_PATH", "runtime_cache/creator_outbox.sqlite3"),
         update_concurrency=update_concurrency,
+        update_queue_size=update_queue_size,
     )
 
 
