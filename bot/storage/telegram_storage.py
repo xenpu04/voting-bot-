@@ -219,7 +219,10 @@ class TelegramStorage:
     def _candidate_record_ids(self, type_: str, field_equals: dict[str, Any]) -> set[str] | None:
         buckets: list[set[str]] = []
         for field, value in field_equals.items():
-            if field not in INDEXED_FIELDS:
+            # Missing optional fields also compare equal to None in the legacy
+            # scan API. They are intentionally not indexed, so preserve that
+            # behaviour by falling back to the compatible type scan.
+            if field not in INDEXED_FIELDS or value is None:
                 continue
             bucket = self._field_index.get((type_, field, self._index_token(value)))
             if bucket is None:

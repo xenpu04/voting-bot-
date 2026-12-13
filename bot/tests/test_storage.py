@@ -120,3 +120,11 @@ async def test_audit_queue_keeps_each_record_version_immutable(records, storage)
     assert first.data["name"] == "Original"
     assert second.version == 2
     assert second.data["name"] == "Updated"
+
+
+@pytest.mark.asyncio
+async def test_indexed_find_preserves_none_and_missing_optional_field_semantics(records):
+    await records.save("CHANNEL", {"owner_id": 123, "username": None})
+    await records.save("CHANNEL", {"owner_id": 123})
+    found = await records.find("CHANNEL", owner_id=123, username=None)
+    assert len(found) == 2

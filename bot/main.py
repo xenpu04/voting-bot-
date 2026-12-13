@@ -592,7 +592,7 @@ def build_application() -> Application:
         ApplicationBuilder()
         .token(CONFIG.bot_token)
         .update_queue(asyncio.Queue(maxsize=CONFIG.update_queue_size))
-        .concurrent_updates(UserKeyedUpdateProcessor(CONFIG.update_concurrency))
+        .concurrent_updates(UserKeyedUpdateProcessor(CONFIG.update_concurrency, queue_size=CONFIG.update_queue_size))
         .request(HTTPXRequest(**request_kwargs))
         .get_updates_request(HTTPXRequest(**get_updates_kwargs))
         .rate_limiter(AIORateLimiter(overall_max_rate=25, group_max_rate=0, max_retries=3))
