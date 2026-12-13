@@ -423,3 +423,169 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
         )
     except Exception:
         pass
+
+
+async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Route free text only when a private/user flow is explicitly awaiting it."""
+    if update.effective_user is None or update.channel_post is not None:
+        return
+    if context.user_data.get("gw_pending_create"):
+        if await handle_giveaway_details_text(update, context):
+            return
+    if context.user_data.get("awaiting_channel_input"):
+        if await handle_channel_input_text(update, context):
+            return
+    if context.user_data.get("awaiting_payment_reference_for"):
+        if await handle_payment_reference_text(update, context):
+            return
+    if context.user_data.get("awaiting_vote_amount"):
+        if await handle_custom_vote_amount_text(update, context):
+            return
+    if context.user_data.get("awaiting_disqualify_id"):
+        if await handle_disqualify_id_text(update, context):
+            return
+    if context.user_data.get("awaiting_user_vote_lookup"):
+        if await handle_user_vote_lookup_text(update, context):
+            return
+    if context.user_data.get("awaiting_name_for"):
+        await handle_free_text(update, context)
+
+
+async def photo_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Route photo uploads only to an explicitly active private-chat flow."""
+    if update.effective_user is None or update.channel_post is not None:
+        return
+    if await handle_banner_photo(update, context):
+        return
+    if await handle_payment_qr_photo(update, context):
+        return
+    if await handle_photo_message(update, context):
+        return
+    await handle_payment_screenshot_photo(update, context)
+
+
+def build_application() -> Application:
+    """Build PTB Application with separate request pools and global rate limiting."""
+    request_kwargs = dict(
+        connect_timeout=CONFIG.connect_timeout,
+        read_timeout=CONFIG.read_timeout,
+        write_timeout=CONFIG.connect_timeout,
+        pool_timeout=CONFIG.connect_timeout,
+    )
+    if CONFIG.proxy_url:
+        request_kwargs["proxy"] = CONFIG.proxy_url
+
+    get_updates_kwargs = dict(request_kwargs)
+    get_updates_kwargs["read_timeout"] = max(CONFIG.read_timeout, 30.0)
+
+    app = (
+        ApplicationBuilder()
+        .token(CONFIG.bot_token)
+        .request(HTTPXRequest(**request_kwargs))
+        .get_updates_request(HTTPXRequest(**get_updates_kwargs))
+        .rate_limiter(AIORateLimiter(overall_max_rate=25, group_max_rate=0, max_retries=3))
+        .post_init(post_init)
+        .post_shutdown(post_shutdown)
+        .build()
+    )
+
+    app.bot.__class__ = PremiumEmojiBot
+    app.add_handler(TypeHandler(Update, maintenance_guard), group=-1)
+
+    # Commands
+    app.add_handler(CommandHandler("start", start_cmd))
+    app.add_handler(CommandHandler("creategiveaway", start_wizard))
+    app.add_handler(CommandHandler("mygiveaways", my_giveaways_cmd))
+    app.add_handler(CommandHandler("join", join_cmd))
+    app.add_handler(CommandHandler("publish", publish_cmd))
+    app.add_handler(CommandHandler("dashboard", dashboard_cmd))
+    app.add_handler(CommandHandler("addvote", addvote_cmd))
+    app.add_handler(CommandHandler("removevote", removevote_cmd))
+    app.add_handler(CommandHandler("undo", undo_cmd))
+    app.add_handler(CommandHandler("end", end_cmd))
+    app.add_handler(CommandHandler("export", export_cmd))
+    app.add_handler(CommandHandler("votingdetails", votingdetails_cmd))
+    app.add_handler(CommandHandler("premium", premium_menu_cmd))
+    app.add_handler(CommandHandler("submitphoto", submitphoto_cmd))
+    app.add_handler(CommandHandler("imageprotection", imageprotection_cmd))
+    app.add_handler(CommandHandler("plans", plans_cmd))
+    app.add_handler(CommandHandler("leaderboard", leaderboard_cmd))
+    app.add_handler(CommandHandler("payments", payments_cmd))
+    app.add_handler(CommandHandler("admin", admin_cmd))
+    app.add_handler(CallbackQueryHandler(premium_emoji_toggle_callback, pattern=r"^admin_pemoji:(on|off)$"))
+    app.add_handler(CommandHandler("channels", channels_cmd))
+    app.add_handler(CommandHandler(["broadcast", "boadcast"], broadcast_cmd))
+
+    # Callback queries
+    app.add_handler(CallbackQueryHandler(home_callback, pattern=r"^home(:|$)"))
+    app.add_handler(CallbackQueryHandler(giveaways_menu_callback, pattern=r"^giveaways(:|$)"))
+    app.add_handler(CallbackQueryHandler(profile_menu_callback, pattern=r"^profile(:|$)"))
+    app.add_handler(CallbackQueryHandler(channels_menu_callback, pattern=r"^channels(:|$)"))
+    app.add_handler(CallbackQueryHandler(add_channel_start_callback, pattern=r"^ch_add(:|$)"))
+    app.add_handler(CallbackQueryHandler(select_channel_callback, pattern=r"^ch_select(:|$)"))
+    app.add_handler(CallbackQueryHandler(remove_channel_start_callback, pattern=r"^ch_remove(:|$)"))
+    app.add_handler(CallbackQueryHandler(remove_channel_confirm_callback, pattern=r"^ch_remove_confirm(:|$)"))
+    app.add_handler(CallbackQueryHandler(host_channel_selected_callback, pattern=r"^gw_host_pick(:|$)"))
+    app.add_handler(CallbackQueryHandler(join_channel_same_callback, pattern=r"^gw_join_same(:|$)"))
+    app.add_handler(CallbackQueryHandler(join_channel_selected_callback, pattern=r"^gw_join_pick(:|$)"))
+    app.add_handler(CallbackQueryHandler(multi_vote_setting_callback, pattern=r"^gw_multi(:|$)"))
+    app.add_handler(CallbackQueryHandler(cancel_giveaway_setup, pattern=r"^gw_cancel(:|$)"))
+    app.add_handler(CommandHandler("cancel", cancel_giveaway_setup))
+    app.add_handler(CallbackQueryHandler(premium_menu_callback, pattern=r"^premium(:|$)"))
+    app.add_handler(CallbackQueryHandler(check_membership_callback, pattern=r"^check_membership(:|$)"))
+    app.add_handler(CallbackQueryHandler(check_giveaway_membership_callback, pattern=r"^check_giveaway_membership(:|$)"))
+    app.add_handler(CallbackQueryHandler(resubmit_callback, pattern=r"^resubmit(:|$)"))
+    app.add_handler(CallbackQueryHandler(review_callback, pattern=r"^review_(ok|no)(:|$)"))
+    app.add_handler(CallbackQueryHandler(photo_review_callback, pattern=r"^photo_(ok|no)(:|$)"))
+    app.add_handler(CallbackQueryHandler(vote_confirm_callback, pattern=r"^vote_confirm(:|$)"))
+    app.add_handler(CallbackQueryHandler(vote_callback, pattern=r"^vote(:|$)"))
+    app.add_handler(CallbackQueryHandler(plan_selected_callback, pattern=r"^plan(:|$)"))
+    app.add_handler(CallbackQueryHandler(payment_done_callback, pattern=r"^premium_done(:|$)"))
+    app.add_handler(CallbackQueryHandler(payment_review_callback, pattern=r"^pay_(ok|no|view)(:|$)"))
+    app.add_handler(CallbackQueryHandler(tie_pick_callback, pattern=r"^tiepick(:|$)"))
+    app.add_handler(CallbackQueryHandler(tie_confirm_callback, pattern=r"^tieconfirm(:|$)"))
+    app.add_handler(CallbackQueryHandler(dashboard_action_callback, pattern=r"^h_(participants|votes|disq|disq_start|undisq_start|disq_noop|leaderboard|reviews|undo|analytics|end|endconfirm|endcancel)(:|$)"))
+    app.add_handler(CallbackQueryHandler(voter_lookup_start_callback, pattern=r"^av_uvsearch(:|$)"))
+    app.add_handler(CallbackQueryHandler(voter_lookup_page_callback, pattern=r"^av_uvpage(:|$)"))
+    app.add_handler(CallbackQueryHandler(giveaways_menu_action_callback, pattern=r"^gw_(create|manage)(:|$)"))
+    app.add_handler(CallbackQueryHandler(giveaway_selected_callback, pattern=r"^pg_(dash|publish|addv|remv|undo|end|exp|lb)(:|$)"))
+    app.add_handler(CallbackQueryHandler(participant_selected_callback, pattern=r"^pp_(addv|remv)(:|$)"))
+
+    # Do not let channel posts be consumed by user free-text/photo routers.
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.UpdateType.MESSAGE, text_router))
+    app.add_handler(MessageHandler(filters.PHOTO & filters.UpdateType.MESSAGE, photo_router))
+    app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST, channel_post_handler))
+
+    app.add_error_handler(error_handler)
+    return app
+
+
+def main() -> None:
+    setup_logging()
+    max_attempts = 5
+    delay = 5
+    for attempt in range(1, max_attempts + 1):
+        try:
+            app = build_application()
+            logger.info("Starting bot (polling mode)...")
+            app.run_polling(allowed_updates=Update.ALL_TYPES)
+            return
+        except (TimedOut, NetworkError) as exc:
+            if attempt == max_attempts:
+                logger.error(
+                    "Could not reach Telegram after %d attempts: %s\n"
+                    "Check internet/DNS/firewall access to api.telegram.org, "
+                    "and use PROXY_URL only when a known working proxy is configured.",
+                    attempt, exc,
+                )
+                raise
+            logger.warning(
+                "Network error reaching Telegram (attempt %d/%d): %s — retrying in %ds",
+                attempt, max_attempts, exc, delay,
+            )
+            asyncio.run(asyncio.sleep(delay))
+            delay = min(delay * 2, 60)
+
+
+if __name__ == "__main__":
+    main()
