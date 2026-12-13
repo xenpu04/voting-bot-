@@ -565,6 +565,7 @@ def build_application() -> Application:
     app = (
         ApplicationBuilder()
         .token(CONFIG.bot_token)
+        .concurrent_updates(CONFIG.update_concurrency)
         .request(HTTPXRequest(**request_kwargs))
         .get_updates_request(HTTPXRequest(**get_updates_kwargs))
         .rate_limiter(AIORateLimiter(overall_max_rate=25, group_max_rate=0, max_retries=3))

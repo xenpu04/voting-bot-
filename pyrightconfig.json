@@ -1,0 +1,7 @@
+{
+  "include": ["bot", "creator", "vps-manager"],
+  "exclude": ["**/__pycache__", "**/.pytest_cache", "**/.venv"],
+  "extraPaths": ["bot", "creator", "vps-manager"],
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "basic"
+}

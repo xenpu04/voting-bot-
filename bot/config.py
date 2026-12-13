@@ -79,6 +79,7 @@ class Config:
     creator_api_url: str
     creator_event_ingest_key: str
     creator_outbox_path: str
+    update_concurrency: int
 
 
 def _normalize_chat_ref(raw: str) -> str:
@@ -191,6 +192,9 @@ def load_config() -> Config:
     # changes how it is rendered, so changing it never rewrites history.
     display_timezone = _optional("DISPLAY_TIMEZONE", "UTC") or "UTC"
 
+    # Bounded concurrent update processing; raise only after load testing.
+    update_concurrency = min(64, _env_int("BOT_UPDATE_CONCURRENCY", 16, minimum=1))
+
     return Config(
         bot_token=bot_token,
         owner_id=owner_id,
@@ -230,6 +234,7 @@ def load_config() -> Config:
         creator_api_url=_optional("CREATOR_API_URL").rstrip("/"),
         creator_event_ingest_key=_optional("CREATOR_EVENT_INGEST_KEY"),
         creator_outbox_path=_optional("CREATOR_OUTBOX_PATH", "runtime_cache/creator_outbox.sqlite3"),
+        update_concurrency=update_concurrency,
     )
 
 
