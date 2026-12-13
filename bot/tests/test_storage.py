@@ -105,3 +105,18 @@ def test_telegram_audit_queue_is_bounded_and_reports_overflow(storage):
     assert storage._dropped_writes == 1
     assert storage.health()["status"] == "DEGRADED"
     assert TELEGRAM_AUDIT_QUEUE_MAXSIZE > 0
+
+
+@pytest.mark.asyncio
+async def test_audit_queue_keeps_each_record_version_immutable(records, storage):
+    created = await records.save("PARTICIPANT", {"name": "Original"})
+    await records.update(created.id, data={"name": "Updated"})
+
+    first = storage._write_queue.get_nowait()
+    second = storage._write_queue.get_nowait()
+
+    assert first.id == second.id == created.id
+    assert first.version == 1
+    assert first.data["name"] == "Original"
+    assert second.version == 2
+    assert second.data["name"] == "Updated"

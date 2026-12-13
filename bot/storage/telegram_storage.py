@@ -49,6 +49,7 @@ documented trade-off, not a hidden shortcut.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -471,8 +472,13 @@ class TelegramStorage:
         bounded mirror queue, count the skipped mirror and report DEGRADED
         health rather than blocking or crashing a vote handler.
         """
+        # Queue an immutable version snapshot. Records are replaced on update,
+        # but the payload can still contain nested mutable values; a deep copy
+        # keeps audit versions ordered and prevents later mutations rewriting
+        # an already-enqueued historical event.
+        queued_record = Record.from_wire(copy.deepcopy(rec.to_wire()), message_id=rec.message_id)
         try:
-            self._write_queue.put_nowait(rec)
+            self._write_queue.put_nowait(queued_record)
         except asyncio.QueueFull:
             self._dropped_writes += 1
             self._last_write_error = "Telegram audit queue is full; local record remains saved"
