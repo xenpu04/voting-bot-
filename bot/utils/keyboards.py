@@ -267,3 +267,12 @@ def discoverability_mode_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("Private · OFF", callback_data="gw_discover:off")],
         [InlineKeyboardButton("Cancel", callback_data="gw_cancel")],
     ])
+
+
+def vote_membership_gate_keyboard(giveaway_id: str, targets: list[tuple[str, str | None]]) -> InlineKeyboardMarkup:
+    rows = []
+    for ref, url in targets[:5]:
+        if url:
+            rows.append([InlineKeyboardButton("Join required channel", url=url)])
+    rows.append([InlineKeyboardButton("✅ I Joined · Recheck", callback_data=encode("check_vote_membership", giveaway_id))])
+    return InlineKeyboardMarkup(rows)
