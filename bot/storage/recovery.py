@@ -51,3 +51,18 @@ async def safe_boot(storage, owner_notifier=None, backup_service=None) -> dict:
                 "an EMPTY index. Check logs and /admin -> Storage."
             )
         return {"loaded": 0, "corrupt": 0, "fatal": str(e)}
+
+
+
+class ActiveGiveawayRestoreRequired(RuntimeError):
+    """Raised when a guarded migration has no recovered active giveaway."""
+
+
+def ensure_active_giveaway_restore(active_giveaways, *, required: bool) -> None:
+    """Prevent polling on an empty restore during an explicitly guarded cutover."""
+    if required and not active_giveaways:
+        raise ActiveGiveawayRestoreRequired(
+            "REQUIRE_ACTIVE_GIVEAWAY_RESTORE is enabled, but no active giveaway "
+            "was recovered. Restore the verified persistent snapshot or encrypted "
+            "backup, then verify the expected active giveaway count before retrying."
+        )

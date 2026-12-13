@@ -35,7 +35,7 @@ from utils.emoji_bot import PremiumEmojiBot, set_outbound_name_filter
 
 from storage.telegram_storage import TelegramStorage
 from storage.record_manager import RecordManager
-from storage.recovery import safe_boot
+from storage.recovery import safe_boot, ensure_active_giveaway_restore, ActiveGiveawayRestoreRequired
 from storage.cache import RateLimiter
 
 from services.api_pool import ApiKeyPool, is_valid_groq_key_format
@@ -236,11 +236,29 @@ async def post_init(application: Application) -> None:
         "owner_id": CONFIG.owner_id,
     })
 
+    active_giveaways = await giveaway_service.list_active()
+    try:
+        ensure_active_giveaway_restore(
+            active_giveaways,
+            required=CONFIG.require_active_giveaway_restore,
+        )
+    except ActiveGiveawayRestoreRequired as exc:
+        await notify_owner(
+            "🚨 <b>STARTUP BLOCKED — RESTORE REQUIRED</b>\\n\\n"
+            f"{esc(str(exc))}\\n\\n"
+            "The Bot has not started polling. Restore the verified snapshot/backup "
+            "and confirm the expected active giveaway count before retrying."
+        )
+        try:
+            await creator_sync.close()
+        finally:
+            await storage.stop()
+        raise
+
     register_jobs(application)
     # Telegram account capability and owner preference are separate switches:
     # this probe checks account support; BotSettingsService controls ON/OFF.
     await _probe_premium_icon_support(bot)
-    active_giveaways = await giveaway_service.list_active()
     logger.info(
         "Startup complete. Storage: %s; records restored: %d; active giveaways resumed: %d; payments: %s; premium emoji: %s",
         storage.health(), recovery_result.get("loaded", 0), len(active_giveaways),

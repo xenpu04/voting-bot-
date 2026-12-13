@@ -307,6 +307,7 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     giveaway_id=giveaway_id,
                     giveaway_title=giveaway.data.get("title", "Giveaway"),
                     submitted_name=name,
+                    participant_id=rec.id,
                     category="Ambiguous or low-confidence display-name category",
                 )
 
