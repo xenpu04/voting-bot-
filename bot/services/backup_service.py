@@ -45,7 +45,7 @@ class BackupService:
     async def create_backup(self, upload_to_telegram: bool = True) -> dict:
         if not self.enabled or self._fernet is None:
             raise RuntimeError("Encrypted backup is not enabled")
-        snapshot = Path("runtime_cache/snapshot.json")
+        snapshot = Path(os.getenv("DATABASE_DIR", "runtime_cache")) / "snapshot.json"
         if not snapshot.exists():
             raise FileNotFoundError("Persistent snapshot does not exist")
         payload = snapshot.read_bytes()
@@ -81,7 +81,7 @@ class BackupService:
                 parsed = json.loads(raw)
                 if not isinstance(parsed, dict) or not isinstance(parsed.get("records"), dict):
                     raise ValueError("Snapshot structure is invalid")
-                target = Path("runtime_cache/snapshot.json")
+                target = Path(os.getenv("DATABASE_DIR", "runtime_cache")) / "snapshot.json"
                 temp = target.with_suffix(".restore.tmp")
                 temp.write_bytes(raw)
                 os.chmod(temp, 0o600)
