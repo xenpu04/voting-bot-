@@ -113,6 +113,9 @@ def share_giveaway_keyboard(url: str) -> InlineKeyboardMarkup:
 
 def vote_button(giveaway_id: str, participant_id: str, votes: int = 0, bot_username: str | None = None) -> InlineKeyboardMarkup:
     username = (bot_username or "").lstrip("@")
+    if not username:
+        from utils.formatting import BOT_USERNAME
+        username = (BOT_USERNAME or "").lstrip("@")
     if username:
         url = f"https://t.me/{username}?start=vote_{participant_id}"
         return InlineKeyboardMarkup([[InlineKeyboardButton(f"Vote · {int(votes)}", url=url)]])
