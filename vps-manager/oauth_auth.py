@@ -84,8 +84,8 @@ def _secure_file(path: Path, mode: int = 0o600) -> None:
         raise RuntimeError(f"Refusing symlink for OAuth state file: {path}")
     if path.exists():
         st = path.stat()
-        if st.st_uid != 0 or not path.is_file() or (st.st_mode & 0o077):
-            raise RuntimeError(f"OAuth state file must be a root-owned regular file with mode 0600: {path}")
+        if st.st_uid != os.geteuid() or not path.is_file() or (st.st_mode & 0o077):
+            raise RuntimeError(f"OAuth state file must be owned by the service user, be a regular file, and use mode 0600: {path}")
 
 
 def _load_or_create_signing_key():
@@ -180,7 +180,7 @@ def _write_refresh_records(data: dict) -> None:
     _secure_file(REFRESH_STORE_FILE)
     tmp = REFRESH_STORE_FILE.with_name("oauth-refresh-tokens.json.tmp")
     if tmp.exists() or tmp.is_symlink():
-        if tmp.is_symlink() or not tmp.is_file() or tmp.stat().st_uid != 0:
+        if tmp.is_symlink() or not tmp.is_file() or tmp.stat().st_uid != os.geteuid():
             raise RuntimeError("Unsafe temporary OAuth state file exists.")
         tmp.unlink()
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

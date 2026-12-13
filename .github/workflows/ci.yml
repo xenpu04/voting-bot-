@@ -16,6 +16,11 @@ jobs:
     defaults:
       run:
         working-directory: bot
+    # Non-working fake credentials are used only for import/unit tests. Never used for live Telegram requests.
+    env:
+      BOT_TOKEN: "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      OWNER_ID: "123456789"
+      STORAGE_CHAT_ID: "-1001234567890"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
