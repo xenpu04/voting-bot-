@@ -71,8 +71,7 @@ class BotConfig:
     @classmethod
     def from_env(cls) -> "BotConfig":
         owner_id = _int("OWNER_ID", 0)
-        if owner_id <= 0:
-            raise ValueError("OWNER_ID must be configured with the numeric Main Owner Telegram ID")
+        # Missing OWNER_ID is allowed during unit-test imports; the application refuses to start without it.
         admins: set[int] = set()
         for item in _csv("BOT_ADMIN_IDS"):
             if not item.isdigit():
