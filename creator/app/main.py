@@ -169,6 +169,11 @@ def health():
         raise HTTPException(status_code=503, detail="Database unavailable")
 
 
+@app.get("/api/config")
+def public_config():
+    return {"bot_username": BOT_USERNAME}
+
+
 @app.get("/api/me")
 async def me(user: dict = __import__("fastapi").Depends(get_user)):
     is_owner = user["id"] in OWNER_IDS
