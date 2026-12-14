@@ -15,21 +15,42 @@ from config import CONFIG
 from security.callbacks import decode, encode
 from utils.formatting import esc
 from utils.small_caps import sc
+from utils.premium_emoji import icon_id_for
 from utils.telegram_helpers import safe_edit
 
 
 def _button(label: str, callback_data: str) -> InlineKeyboardButton:
-    return InlineKeyboardButton(sc(label), callback_data=callback_data)
+    icon_id = icon_id_for(label)
+    visible_label = label.split(" ", 1)[1] if icon_id and " " in label else label
+    kwargs = {"callback_data": callback_data}
+    if icon_id:
+        kwargs["icon_custom_emoji_id"] = icon_id
+    try:
+        return InlineKeyboardButton(sc(visible_label), **kwargs)
+    except TypeError:
+        return InlineKeyboardButton(sc(label), callback_data=callback_data)
+
+
+def _url_button(label: str, url: str) -> InlineKeyboardButton:
+    icon_id = icon_id_for(label)
+    visible_label = label.split(" ", 1)[1] if icon_id and " " in label else label
+    kwargs = {"url": url}
+    if icon_id:
+        kwargs["icon_custom_emoji_id"] = icon_id
+    try:
+        return InlineKeyboardButton(sc(visible_label), **kwargs)
+    except TypeError:
+        return InlineKeyboardButton(sc(label), url=url)
 
 
 def _back_keyboard(*rows: list[InlineKeyboardButton]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([*rows, [_button("BACK TO MENU", encode("home"))]])
+    return InlineKeyboardMarkup([*rows, [_button("↩️ BACK TO MENU", encode("home"))]])
 
 
 def _request_review_keyboard(request_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[
-        _button("APPROVE", encode("community_req", "approve", request_id)),
-        _button("REJECT", encode("community_req", "reject", request_id)),
+        _button("✅ APPROVE", encode("community_req", "approve", request_id)),
+        _button("❌ REJECT", encode("community_req", "reject", request_id)),
     ]])
 
 
@@ -69,7 +90,7 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
             f"Wallet balance: <b>{balance} credits</b>\n\n"
             "Credits cannot be transferred, purchased or cashed out."
         )
-        keyboard = _back_keyboard([_button("MISSIONS", encode("community", "missions")), _button("WALLET", encode("community", "wallet"))])
+        keyboard = _back_keyboard([_button("🏆 MISSIONS", encode("community", "missions")), _button("💰 WALLET", encode("community", "wallet"))])
         await _edit(query, text, keyboard)
         return
 
@@ -88,10 +109,10 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
                 f"<i>{marker}</i>"
             )
             if item["enabled"] and item["eligible"] and not item["claimed"]:
-                rows.append([_button(f"CLAIM {item['reward']} · {item['label'][:24]}", encode("community", "mission", item["key"]))])
+                rows.append([_button(f"🎁 CLAIM {item['reward']} · {item['label'][:24]}", encode("community", "mission", item["key"]))])
         lines.extend(["", "Rewards are credited once per mission and cannot be traded or cashed out."])
-        rows.append([_button("WALLET", encode("community", "wallet"))])
-        rows.append([_button("BACK TO MENU", encode("home"))])
+        rows.append([_button("💰 WALLET", encode("community", "wallet"))])
+        rows.append([_button("↩️ BACK TO MENU", encode("home"))])
         await _edit(query, "\n".join(lines), InlineKeyboardMarkup(rows))
         return
 
@@ -103,7 +124,7 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
         )
         await _edit(
             query, text,
-            _back_keyboard([_button("MISSIONS", encode("community", "missions")), _button("WALLET", encode("community", "wallet"))]),
+            _back_keyboard([_button("🏆 MISSIONS", encode("community", "missions")), _button("💰 WALLET", encode("community", "wallet"))]),
         )
         return
 
@@ -132,7 +153,7 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
             "No reward is given for self-referrals or duplicate referrals."
         )
         keyboard = (
-            _back_keyboard([InlineKeyboardButton(sc("🔗 SHARE REFERRAL LINK"), url=share_url)])
+            _back_keyboard([_url_button("🔗 SHARE REFERRAL LINK", share_url)])
             if settings["referral_enabled"] else _back_keyboard()
         )
         await _edit(query, text, keyboard)
@@ -145,7 +166,7 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
             lines.append("No qualified referrals yet.")
         for index, item in enumerate(ranked, 1):
             lines.append(f"<b>{index}.</b> {esc(item['name'])} — <b>{item['count']}</b>")
-        await _edit(query, "\n".join(lines), _back_keyboard([_button("REFER AND EARN", encode("community", "referral"))]))
+        await _edit(query, "\n".join(lines), _back_keyboard([_button("🔗 REFER AND EARN", encode("community", "referral"))]))
         return
 
     if action == "wallet":
@@ -167,9 +188,9 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
             sign = "+" if amount > 0 else ""
             lines.append(f"{sign}{amount} · {esc(row.data.get('description', 'Credit activity'))}")
         keyboard = _back_keyboard([
-            _button("EARN CREDITS", encode("community", "missions")),
-            _button("REQUEST PREMIUM", encode("community", "request")),
-            _button("FULL HISTORY", encode("community", "history")),
+            _button("🎁 EARN CREDITS", encode("community", "missions")),
+            _button("💎 REQUEST PREMIUM", encode("community", "request")),
+            _button("📜 FULL HISTORY", encode("community", "history")),
         ])
         await _edit(query, "\n".join(lines), keyboard)
         return
@@ -186,7 +207,7 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
             when = datetime.fromtimestamp(stamp, service.timezone).strftime("%d %b %Y") if stamp else "—"
             sign = "+" if amount > 0 else ""
             lines.append(f"<b>{sign}{amount}</b> · {esc(row.data.get('description', 'Credit activity'))} · {when}")
-        await _edit(query, "\n".join(lines), _back_keyboard([_button("WALLET", encode("community", "wallet"))]))
+        await _edit(query, "\n".join(lines), _back_keyboard([_button("💰 WALLET", encode("community", "wallet"))]))
         return
 
     if action == "request":
@@ -206,9 +227,9 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
         rows = []
         for count in days:
             cost = count * conversion
-            rows.append([_button(f"REQUEST {count} DAY(S) · {cost} CREDITS", encode("community", "request_day", str(count)))])
-        rows.append([_button("WALLET", encode("community", "wallet"))])
-        rows.append([_button("BACK TO MENU", encode("home"))])
+            rows.append([_button(f"💎 REQUEST {count} DAY(S) · {cost} CREDITS", encode("community", "request_day", str(count)))])
+        rows.append([_button("💰 WALLET", encode("community", "wallet"))])
+        rows.append([_button("↩️ BACK TO MENU", encode("home"))])
         await _edit(query, "\n".join(lines), InlineKeyboardMarkup(rows))
         return
 
@@ -220,7 +241,7 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
             return
         ok, message, request = await service.create_premium_request(user_id, days)
         if not ok:
-            await _edit(query, esc(message), _back_keyboard([_button("WALLET", encode("community", "wallet"))]))
+            await _edit(query, esc(message), _back_keyboard([_button("💰 WALLET", encode("community", "wallet"))]))
             return
         owner_text = (
             f"<b>{sc('PREMIUM CREDIT REQUEST')}</b>\n\n"
@@ -245,7 +266,7 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
             query,
             f"<b>{sc('REQUEST SUBMITTED')}</b>\n\n{esc(message)}\n\n"
             "Your balance remains unchanged until the Owner's decision.",
-            _back_keyboard([_button("WALLET", encode("community", "wallet"))]),
+            _back_keyboard([_button("💰 WALLET", encode("community", "wallet"))]),
         )
         return
 
@@ -287,7 +308,7 @@ async def community_credit_request_callback(update: Update, context: ContextType
         query,
         f"<b>{sc('PREMIUM CREDIT REQUEST')}</b>\n\n{esc(message)}",
         parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup([[_button("OWNER PANEL", "owner_panel")]]),
+        reply_markup=InlineKeyboardMarkup([[_button("👑 OWNER PANEL", "owner_panel")]]),
     )
     request = await service.records.get(args[1])
     if request is not None:
@@ -329,7 +350,7 @@ async def owner_credit_requests_panel(message, context: ContextTypes.DEFAULT_TYP
         credits = int(request.data.get("credits", 0))
         lines.append(f"User <code>{uid}</code> · {days} day(s) · {credits} credits · <code>{esc(request.id)}</code>")
         rows.append([
-            _button(f"APPROVE {uid}", encode("community_req", "approve", request.id)),
-            _button("REJECT", encode("community_req", "reject", request.id)),
+            _button(f"✅ APPROVE {uid}", encode("community_req", "approve", request.id)),
+            _button("❌ REJECT", encode("community_req", "reject", request.id)),
         ])
     await message.reply_text("\n".join(lines), parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
