@@ -51,6 +51,9 @@ class GiveawayService:
             # Preserve the historical rule for existing campaigns. New hosts
             # explicitly choose ON/OFF in the creation flow.
             "multi_vote_enabled": bool(config.get("multi_vote_enabled", True)),
+            # Explicit opt-in for new campaigns only; legacy records without
+            # this field keep the original self-vote prohibition.
+            "allow_self_vote": bool(config.get("allow_self_vote", False)),
             "winner_rule": config.get("winner_rule", "highest"),
             "tie_rule": config.get("tie_rule", "all"),
             "state": "ACTIVE",  # ACTIVE -> ENDED
