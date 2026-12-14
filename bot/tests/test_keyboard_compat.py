@@ -188,3 +188,17 @@ def test_storage_record_bypasses_custom_emoji_conversion(monkeypatch):
 
     upgraded = _emojify_outgoing("<b>Welcome ✨</b>")
     assert f'<tg-emoji emoji-id="{premium_emoji.PREMIUM_EMOJI_IDS["✨"]}">✨</tg-emoji>' in upgraded
+
+
+
+def test_premium_emoji_conversion_preserves_code_markup_and_urls(monkeypatch):
+    from utils import premium_emoji
+
+    monkeypatch.setattr(premium_emoji, "_premium_emojis_enabled", True)
+    original = '<code>✨ keep plain</code> https://example.com/✨ and ✨ visible'
+    upgraded = premium_emoji.emojify_html(original)
+    assert "<code>✨ keep plain</code>" in upgraded
+    assert "https://example.com/✨" in upgraded
+    assert upgraded.endswith(
+        f'<tg-emoji emoji-id="{premium_emoji.PREMIUM_EMOJI_IDS["✨"]}">✨</tg-emoji> visible'
+    )
