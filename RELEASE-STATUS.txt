@@ -1,6 +1,14 @@
 ZEVIX Complete Test-Bot Release
-Build date: 2026-12-01
+Status date: 2026-12-14
+Main commit: fbfff494b991676f43f19d372ae2f71599198ace
+Reliability PR #2: merged into main.
+Post-merge GitHub Actions: 6/6 jobs passed (run 49255888752).
+Automated tests: Bot 243 passed; Creator 43 passed; VPS Manager 36 passed (322 total).
+Additional CI checks: both service Docker builds, Creator frontend syntax, Python compileall.
+
 Purpose: isolated test bot + Creator Mini App; NOT a production cutover.
-Production bot token, production database, active giveaways and private backup keys are excluded.
-Tests: Bot 224 passed with temporary Telegram import shim; Creator 38 passed.
-Real python-telegram-bot runtime, Telegram Bot API, Groq credentials and Railway deployment still require live test.
+Railway configuration is present for separate Bot (/bot) and Creator (/creator) services.
+No production bot token, production database, active giveaways or private backup keys are included.
+No live Telegram Bot API or Groq moderation request was performed; no Railway project/deployment was created.
+Production cutover and million-scale capacity are NOT certified. Current Bot record storage remains in-memory with full JSON snapshots; PostgreSQL-backed transactional storage and measured load testing are required before claiming very high throughput.
+Payments remain disabled by default (PAYMENTS_ENABLED=false).
