@@ -30,6 +30,7 @@ from utils.keyboards import (
 )
 from utils.helpers import clear_awaiting_states
 from utils import premium_emoji
+from utils.small_caps import sc
 from handlers.community import owner_credit_requests_panel
 
 HELP = (
@@ -41,6 +42,12 @@ HELP = (
     "<code>/admin moderation</code> — list channel post-scanning status\n"
     "<code>/admin moderation &lt;bootstrap|chat_id|@handle&gt; on|off</code>\n"
     "<code>/admin premiumemoji</code> — turn premium custom emoji on/off\n"
+    "<code>/admin rewards</code> — view reward settings (main Owner only)\n"
+    "<code>/admin rewards daily &lt;amount|on|off&gt;</code>\n"
+    "<code>/admin rewards referral &lt;amount|on|off&gt;</code>\n"
+    "<code>/admin rewards mission &lt;key&gt; &lt;amount|on|off&gt;</code>\n"
+    "<code>/admin rewards mission_label &lt;key&gt; &lt;label&gt;</code>\n"
+    "<code>/admin rewards premium_day &lt;credits&gt;</code> · <code>max_days &lt;1-30&gt;</code>\n"
     "<code>/admin plan create &lt;plan_id&gt; | &lt;name&gt; | &lt;days&gt; | &lt;price_inr&gt;</code>\n"
     "<code>/admin plan list</code> — view every plan, active or removed\n"
     "<code>/admin plan remove &lt;plan_id&gt;</code>\n"
@@ -217,7 +224,7 @@ class _OwnerPanelReply:
             )
         self.edited = True
         keyboard = kwargs.get("reply_markup")
-        back = InlineKeyboardButton("↩️ Owner Panel", callback_data="owner_panel")
+        back = InlineKeyboardButton(sc("↩️ OWNER PANEL"), callback_data="owner_panel")
         if keyboard is None:
             kwargs["reply_markup"] = InlineKeyboardMarkup([[back]])
         else:
@@ -294,6 +301,8 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
             )
     elif action == "credit_requests":
         await owner_credit_requests_panel(panel_update.message, context)
+    elif action == "rewards":
+        await _community_rewards(panel_update, context, [])
     elif action == "transactions":
         await _transactions(panel_update, context, [])
     elif action == "voters":
