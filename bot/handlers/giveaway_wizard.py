@@ -522,6 +522,8 @@ async def cancel_giveaway_setup(update: Update, context: ContextTypes.DEFAULT_TY
             return
         context.user_data.pop("gw_pending_create", None)
         context.user_data.pop("gw_pending_host_channel_id", None)
+        context.user_data.pop("gw_channel_session", None)
+        context.user_data.pop("gw_channel_session_created_at", None)
         await query.answer("Giveaway setup cancelled.")
         await query.message.reply_text(
             "Giveaway setup cancelled. No giveaway was created.",
@@ -530,6 +532,8 @@ async def cancel_giveaway_setup(update: Update, context: ContextTypes.DEFAULT_TY
     elif update.effective_message:
         context.user_data.pop("gw_pending_create", None)
         context.user_data.pop("gw_pending_host_channel_id", None)
+        context.user_data.pop("gw_channel_session", None)
+        context.user_data.pop("gw_channel_session_created_at", None)
         await update.effective_message.reply_text(
             "Giveaway setup cancelled. No giveaway was created.",
             reply_markup=back_home(),
@@ -709,6 +713,7 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
     active_id = active.id if active else None
     channel_session = uuid.uuid4().hex
     context.user_data["gw_channel_session"] = channel_session
+    context.user_data["gw_channel_session_created_at"] = time.time()
     await _reply(
         update,
         host_pick_channel_text(),
@@ -729,7 +734,7 @@ async def host_channel_selected_callback(update: Update, context: ContextTypes.D
         query.message is None
         or query.message.chat.type != "private"
         or user is None
-        or session_key != context.user_data.get("gw_channel_session")
+        or not _channel_session_is_current(context, session_key)
     ):
         await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
         return
