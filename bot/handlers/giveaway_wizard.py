@@ -170,6 +170,7 @@ async def _finish_creation(
     clear_awaiting_states(context.user_data)
     context.user_data.pop("gw_pending_create", None)
     context.user_data.pop("gw_pending_host_channel_id", None)
+    context.user_data.pop("gw_channel_session", None)
     creation_key = uuid.uuid4().hex
     context.user_data["gw_pending_create"] = {
         "host_id": int(user.id),
@@ -418,11 +419,13 @@ async def giveaway_back_callback(update: Update, context: ContextTypes.DEFAULT_T
         channels = await channel_service.list_for_owner(update.effective_user.id)
         active = await channel_service.get_active_channel(update.effective_user.id)
         context.user_data.pop("gw_pending_create", None)
+        channel_session = uuid.uuid4().hex
+        context.user_data["gw_channel_session"] = channel_session
         await query.answer()
         await query.message.reply_text(
             host_pick_channel_text(),
             parse_mode="HTML",
-            reply_markup=host_channel_picker_keyboard(channels, active.id if active else None),
+            reply_markup=host_channel_picker_keyboard(channels, active.id if active else None, channel_session),
         )
         return
 
@@ -452,7 +455,14 @@ async def giveaway_back_join_channel_callback(update: Update, context: ContextTy
     if query.message is None or query.message.chat.type != "private" or user is None:
         await query.answer("Open this setup in your private chat.", show_alert=True)
         return
-    if channel_service is None or not channel_record_id:
+    _, args = decode(query.data)
+    session_key = args[0] if args else None
+    if (
+        channel_service is None
+        or not channel_record_id
+        or not session_key
+        or session_key != context.user_data.get("gw_channel_session")
+    ):
         await query.answer("This channel selection has expired. Start again.", show_alert=True)
         context.user_data.pop("gw_pending_host_channel_id", None)
         return
@@ -467,7 +477,7 @@ async def giveaway_back_join_channel_callback(update: Update, context: ContextTy
     await query.message.reply_text(
         host_pick_channel_text(),
         parse_mode="HTML",
-        reply_markup=host_channel_picker_keyboard(channels, active.id if active else None),
+        reply_markup=host_channel_picker_keyboard(channels, active.id if active else None, session_key),
     )
 
 
@@ -661,6 +671,7 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     context.user_data.pop("gw_pending_create", None)
     context.user_data.pop("gw_pending_host_channel_id", None)
+    context.user_data.pop("gw_channel_session", None)
     channel_service = context.bot_data.get("channel_service")
 
     if channel_service is None:
@@ -677,18 +688,32 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     active = await channel_service.get_active_channel(user.id)
     active_id = active.id if active else None
-    await _reply(update, host_pick_channel_text(), host_channel_picker_keyboard(owned, active_id))
+    channel_session = uuid.uuid4().hex
+    context.user_data["gw_channel_session"] = channel_session
+    await _reply(
+        update,
+        host_pick_channel_text(),
+        host_channel_picker_keyboard(owned, active_id, channel_session),
+    )
 
 
 async def host_channel_selected_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Select and re-verify the host channel for this specific giveaway."""
     query = update.callback_query
     _, args = decode(query.data)
-    if not args:
-        await query.answer("Invalid selection.", show_alert=True)
+    if len(args) < 2:
+        await query.answer("This channel selection is outdated. Tap Create again.", show_alert=True)
         return
-    channel_record_id = args[0]
+    channel_record_id, session_key = args[0], args[1]
     user = update.effective_user
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or user is None
+        or session_key != context.user_data.get("gw_channel_session")
+    ):
+        await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
+        return
     channel_service = context.bot_data["channel_service"]
     owned = await channel_service.get_owned(channel_record_id, user.id)
     if owned is None:
@@ -711,7 +736,7 @@ async def host_channel_selected_callback(update: Update, context: ContextTypes.D
         await _reply(
             update,
             host_pick_join_channel_text(activated.data.get("title", "Untitled")),
-            join_channel_picker_keyboard(others),
+            join_channel_picker_keyboard(others, session_key),
         )
         return
 
@@ -725,7 +750,18 @@ async def join_channel_same_callback(update: Update, context: ContextTypes.DEFAU
     """Use the just-selected hosting channel as this giveaway's join gate."""
     query = update.callback_query
     user = update.effective_user
+    _, args = decode(query.data)
+    session_key = args[0] if args else None
     channel_record_id = context.user_data.get("gw_pending_host_channel_id")
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or user is None
+        or not session_key
+        or session_key != context.user_data.get("gw_channel_session")
+    ):
+        await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
+        return
     channel_service = context.bot_data["channel_service"]
     owned = None if channel_record_id is None else await channel_service.get_owned(channel_record_id, user.id)
     if owned is None:
@@ -743,11 +779,19 @@ async def join_channel_selected_callback(update: Update, context: ContextTypes.D
     """Choose and re-verify a separate Premium join-gate channel."""
     query = update.callback_query
     _, args = decode(query.data)
-    if not args:
-        await query.answer("Invalid selection.", show_alert=True)
+    if len(args) < 2:
+        await query.answer("This channel selection is outdated. Tap Create again.", show_alert=True)
         return
-    join_channel_record_id = args[0]
+    join_channel_record_id, session_key = args[0], args[1]
     user = update.effective_user
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or user is None
+        or session_key != context.user_data.get("gw_channel_session")
+    ):
+        await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
+        return
     channel_service = context.bot_data["channel_service"]
     host_channel_record_id = context.user_data.get("gw_pending_host_channel_id")
     host_owned = None if host_channel_record_id is None else await channel_service.get_owned(host_channel_record_id, user.id)
