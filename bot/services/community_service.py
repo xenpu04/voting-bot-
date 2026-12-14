@@ -35,6 +35,7 @@ class CommunityService:
         except Exception:
             self.timezone = ZoneInfo("Asia/Kolkata")
         self._lock = asyncio.Lock()
+        self._settings_lock = asyncio.Lock()
 
     def _today(self) -> str:
         return datetime.now(self.timezone).date().isoformat()
