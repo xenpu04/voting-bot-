@@ -141,3 +141,24 @@ def test_font_argument_leaves_storage_records_unchanged():
     raw = "<b>STORAGE_RECORD</b>\nTYPE: CONFIG"
     args, kwargs = _font_argument(("123", raw), {}, "text", 1)
     assert args[1] == raw
+
+
+
+def test_positional_html_text_is_keywordized_for_premium_emoji_upgrade():
+    from utils.emoji_bot import _keywordize_text_argument
+
+    args, kwargs = _keywordize_text_argument(("A welcome message",), {}, "text", 0)
+    assert args == ()
+    assert kwargs == {"text": "A welcome message"}
+
+    args, kwargs = _keywordize_text_argument(("123", "A welcome message"), {}, "text", 1)
+    assert args == ("123",)
+    assert kwargs == {"text": "A welcome message"}
+
+    # Keep following optional positional arguments in place; only typography
+    # can be applied in-place for this less-common compatibility form.
+    args, kwargs = _keywordize_text_argument(
+        ("123", "A welcome message", "thread-id"), {}, "text", 1
+    )
+    assert args == ("123", "A welcome message", "thread-id")
+    assert kwargs == {}
