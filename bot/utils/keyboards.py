@@ -22,6 +22,7 @@ from __future__ import annotations
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from security.callbacks import encode
 from utils.small_caps import sc
+from utils.premium_style import premium_font
 from utils.premium_emoji import icon_id_for
 
 PRIMARY = None        # ordinary navigation follows the Telegram client theme
@@ -122,15 +123,8 @@ def _plain_menu_url_btn(label: str, url: str, style: str | None = None) -> Inlin
 
 
 def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> InlineKeyboardMarkup:
-    """Public Bot actions and Creator Studio Mini Apps in separate groups."""
+    """Public Bot actions with one unified Creator Studio entry point."""
     has_app = bool(webapp_url and webapp_url.startswith("https://"))
-
-    def mini(label: str, page: str, fallback: str) -> InlineKeyboardButton:
-        return (
-            _mini_app_button(label, webapp_url, page)
-            if has_app
-            else _btn(label, encode("community", "miniapp_unavailable") if fallback == "unavailable" else fallback, PRIMARY)
-        )
 
     # Native Bot features stay together and remain usable without the Mini App.
     # Text-only small-caps labels keep the home screen calm and consistent.
@@ -149,17 +143,19 @@ def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> Inlin
          _plain_menu_btn("OWNER INFO", encode("community", "owner_info"), PRIMARY)],
     ]
 
-    # Every Mini App shortcut is grouped into one clearly separated column.
-    rows.extend([
-        [mini("CREATOR STUDIO", "overview", "unavailable")],
-        [mini("EVENTS", "discover", "unavailable")],
-        [mini("PLANS", "premium", encode("premium"))],
-        [mini("PROFILE", "profile", encode("profile"))],
-        [mini("PROMO CODE", "promo", "unavailable")],
-        [mini("MY HISTORY", "activity", encode("community", "history"))],
-        [mini("REQUEST", "support", "unavailable")],
-        [mini("FEATURES", "features", "unavailable")],
-    ])
+    # One clean entry point opens Creator Studio. Events, Plans, Profile,
+    # Promo Codes, History, Requests and Features remain available inside it.
+    if has_app:
+        rows.append([
+            InlineKeyboardButton(
+                premium_font("OPEN MINI APP"),
+                web_app=WebAppInfo(url=webapp_url),
+            )
+        ])
+    else:
+        rows.append([
+            _plain_menu_btn("OPEN MINI APP", encode("community", "miniapp_unavailable"), PRIMARY)
+        ])
     if is_owner:
         rows.append([_plain_menu_btn("OWNER PANEL", "owner_panel", PRIMARY)])
     return InlineKeyboardMarkup(rows)
