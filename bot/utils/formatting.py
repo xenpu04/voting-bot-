@@ -193,22 +193,22 @@ def participant_card(
     """
     channel_label = esc(channel_title or "Open channel")
     if channel_url and str(channel_url).startswith("https://t.me/"):
-        channel_line = f'🔗 <b>Channel:</b> <a href="{esc(channel_url)}">{channel_label}</a>\\n'
+        channel_line = f'🔗 <b>Channel:</b> <a href="{esc(channel_url)}">{channel_label}</a>\n'
     elif channel_title:
-        channel_line = f"🔗 <b>Channel:</b> {channel_label}\\n"
+        channel_line = f"🔗 <b>Channel:</b> {channel_label}\n"
     else:
         channel_line = ""
 
     if disqualified:
         return (
-            f"🚫 <b>DISQUALIFIED</b>\\n"
+            f"🚫 <b>DISQUALIFIED</b>\n"
             f"{channel_line}"
-            f"😎 <b>Name:</b> <s>{esc(name)}</s>\\n"
+            f"😎 <b>Name:</b> <s>{esc(name)}</s>\n"
             f"💌 <b>ID:</b> <code>{telegram_id}</code>"
         )
     return (
         f"{channel_line}"
-        f"😎 <b>Nᴀᴍᴇ: {esc(name)}</b>\\n"
+        f"😎 <b>Nᴀᴍᴇ: {esc(name)}</b>\n"
         f"❤️ <b>ID:</b> <code>{telegram_id}</code>"
     )
 
