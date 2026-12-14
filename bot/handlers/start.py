@@ -206,18 +206,18 @@ async def ownercheck_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     matched = user.id == CONFIG.owner_id
     if matched:
         text = (
-            "✅ <b>OWNER ID MATCHED</b>\\n\\n"
-            f"Your Telegram ID: <code>{user.id}</code>\\n"
-            "This account matches the configured OWNER_ID.\\n"
+            "✅ <b>OWNER ID MATCHED</b>\n\n"
+            f"Your Telegram ID: <code>{user.id}</code>\n"
+            "This account matches the configured OWNER_ID.\n"
             "Send /start again to refresh the private Owner Panel button."
         )
     else:
         text = (
-            "❌ <b>OWNER ID DOES NOT MATCH</b>\\n\\n"
-            f"Your Telegram ID: <code>{user.id}</code>\\n"
-            "Railway's current OWNER_ID is different from this account.\\n\\n"
+            "❌ <b>OWNER ID DOES NOT MATCH</b>\n\n"
+            f"Your Telegram ID: <code>{user.id}</code>\n"
+            "Railway's current OWNER_ID is different from this account.\n\n"
             "In Railway → zevix-bot → Variables, set OWNER_ID to the exact "
-            "number shown above, save, and redeploy the Bot.\\n"
+            "number shown above, save, and redeploy the Bot.\n"
             "Do not post this ID in public chats."
         )
     await update.effective_message.reply_text(text, parse_mode="HTML")
