@@ -126,7 +126,7 @@ def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> Inlin
     """Public Bot actions with one unified Creator Studio entry point."""
     has_app = bool(webapp_url and webapp_url.startswith("https://"))
 
-mini helper    # Native Bot features stay together and remain usable without the Mini App.
+    # Native Bot features stay together and remain usable without the Mini App.
     # Text-only small-caps labels keep the home screen calm and consistent.
     rows = [
         [_plain_menu_btn("GIVEAWAYS", encode("giveaways"), PRIMARY)],
