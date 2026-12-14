@@ -30,6 +30,7 @@ from utils.keyboards import (
 )
 from utils.helpers import clear_awaiting_states
 from utils import premium_emoji
+from handlers.community import owner_credit_requests_panel
 
 HELP = (
     "👑 <b>ADMIN</b>\n\n"
@@ -291,6 +292,8 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
                 "Remove: <code>/admin payadmin remove USER_ID</code>",
                 parse_mode="HTML",
             )
+    elif action == "credit_requests":
+        await owner_credit_requests_panel(panel_update.message, context)
     elif action == "transactions":
         await _transactions(panel_update, context, [])
     elif action == "voters":

@@ -94,39 +94,18 @@ def _url_btn(label: str, url: str, style: str | None = None) -> InlineKeyboardBu
             return InlineKeyboardButton(text, url=url)
 
 
-def _mini_app_button(label: str, webapp_url: str, page: str) -> InlineKeyboardButton:
-    from urllib.parse import quote
-    separator = "&" if "?" in webapp_url else "?"
-    url = f"{webapp_url}{separator}page={quote(page, safe='')}"
-    return InlineKeyboardButton(sc(label), web_app=WebAppInfo(url=url))
-
-
 def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> InlineKeyboardMarkup:
-    """Full public menu. Creator pages open directly at the selected section."""
-    has_app = bool(webapp_url and webapp_url.startswith("https://"))
-    events = _mini_app_button("EVENTS", webapp_url, "discover") if has_app else _btn("EVENTS", encode("community", "miniapp_unavailable"))
-    plans = _mini_app_button("PLANS", webapp_url, "premium") if has_app else _btn("PLANS", encode("premium"))
-    profile = _mini_app_button("PROFILE", webapp_url, "profile") if has_app else _btn("PROFILE", encode("profile"))
-    promo = _mini_app_button("PROMO CODE", webapp_url, "promo") if has_app else _btn("PROMO CODE", encode("community", "miniapp_unavailable"))
-    history = _mini_app_button("MY HISTORY", webapp_url, "activity") if has_app else _btn("MY HISTORY", encode("community", "history"))
-    features = _mini_app_button("FEATURES", webapp_url, "features") if has_app else _btn("FEATURES", encode("community", "miniapp_unavailable"))
+    """Home menu. The Owner Panel entry is only supplied for the configured main owner."""
     rows = [
-        [_btn("GIVEAWAYS", encode("giveaways"), SUCCESS), events],
-        [plans, profile],
-        [_btn("CHANNELS", encode("channels"), PRIMARY), _btn("CONNECT", encode("ch_add"), PRIMARY)],
+        [_btn("🎁 Giveaways", encode("giveaways"), SUCCESS),
+         _btn("💎 Go Premium", encode("premium"), SUCCESS)],
+        [_btn("👤 My Profile", encode("profile"), PRIMARY),
+         _btn("🔗 Channels", encode("channels"), PRIMARY)],
     ]
-    if has_app:
-        rows.append([_mini_app_button("OPEN CREATOR STUDIO", webapp_url, "overview")])
-    rows.extend([
-        [_btn("DAILY REWARDS", encode("community", "daily")), _btn("MISSIONS", encode("community", "missions"))],
-        [_btn("REFER & EARN", encode("community", "referral")), _btn("REFERRAL TOP", encode("community", "referral_top"))],
-        [promo, history],
-        [_btn("WALLET", encode("community", "wallet")), _btn("PREMIUM CREDIT REQUEST", encode("community", "request"))],
-        [features, _url_btn("OFFICIAL CHANNEL", "https://t.me/growxchannel", PRIMARY)],
-        [_btn("OWNER INFO", encode("community", "owner_info"))],
-    ])
     if is_owner:
-        rows.append([_btn("OWNER PANEL", "owner_panel", PRIMARY)])
+        rows.append([_btn("👑 Owner Panel", "owner_panel", PRIMARY)])
+    if webapp_url and webapp_url.startswith("https://"):
+        rows.append([InlineKeyboardButton("◈ Creator Studio", web_app=WebAppInfo(url=webapp_url))])
     return InlineKeyboardMarkup(rows)
 
 
@@ -145,8 +124,17 @@ def giveaway_announcement_keyboard(join_url: str) -> InlineKeyboardMarkup:
 
 
 def welcome_banner_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> InlineKeyboardMarkup:
-    """A configured welcome banner uses the same complete menu as text /start."""
-    return home_menu(webapp_url, is_owner=is_owner)
+    """Banner layout: hero action on top, two quick actions below."""
+    rows = [
+        [_btn("🚀 Open Menu", encode("home"), SUCCESS)],
+        [_btn("🎁 New Giveaway", encode("gw_create"), PRIMARY),
+         _btn("🗂 My Giveaways", encode("gw_manage"), PRIMARY)],
+    ]
+    if is_owner:
+        rows.append([_btn("👑 Owner Panel", "owner_panel", PRIMARY)])
+    if webapp_url and webapp_url.startswith("https://"):
+        rows.append([InlineKeyboardButton("◈ Creator Studio", web_app=WebAppInfo(url=webapp_url))])
+    return InlineKeyboardMarkup(rows)
 
 
 
@@ -161,6 +149,7 @@ def owner_panel_keyboard() -> InlineKeyboardMarkup:
          _btn("🌟 Premium Emoji", "owner_panel:premiumemoji", PRIMARY)],
         [_btn("💎 Premium Plans", "owner_panel:plans", PRIMARY),
          _btn("🎟 Premium Access", "owner_panel:premium_access", PRIMARY)],
+        [_btn("💠 Credit Requests", "owner_panel:credit_requests", PRIMARY)],
         [_btn("👑 Bot Admins", "owner_panel:bot_admins", PRIMARY),
          _btn("💳 Payment Admins", "owner_panel:payment_admins", PRIMARY)],
         [_btn("💰 Transactions", "owner_panel:transactions", PRIMARY),
@@ -182,14 +171,6 @@ def owner_panel_keyboard() -> InlineKeyboardMarkup:
         [_btn("🏠 Back to Menu", encode("home"), PRIMARY)],
     ]
     return InlineKeyboardMarkup(rows)
-
-
-
-def community_credit_review_keyboard(request_id: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([[
-        _btn("Approve", encode("community_req", "approve", request_id), SUCCESS),
-        _btn("Reject", encode("community_req", "reject", request_id), DANGER),
-    ]])
 
 
 def giveaways_submenu() -> InlineKeyboardMarkup:
