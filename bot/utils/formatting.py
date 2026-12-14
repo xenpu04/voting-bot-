@@ -134,7 +134,7 @@ def voting_details_text(
 def heading(icon: str, text: str, sub: str | None = None) -> str:
     """Standard section heading at the top of every screen (redesign:
     plain bold title, italic subtitle, progress-bar style divider).
-    esc() is applied to untrusted text; sc() is a plain passthrough now."""
+    esc() is applied to untrusted text, then display() styles the heading."""
     lines = [f"{tg_emoji(icon)}  <b>{esc(display(text.title()))}</b>"]
     if sub:
         lines.append(f"<i>{esc(sub)}</i>")
