@@ -73,13 +73,13 @@ def test_full_keyboard_builds_without_crashing_on_old_library(monkeypatch):
 
 
 def test_home_menu_has_one_open_mini_app_entrypoint():
-    from utils.premium_style import premium_font
+    from utils.small_caps import sc
     kb = keyboards.home_menu("https://example.com/creator")
     all_buttons = [button for row in kb.inline_keyboard for button in row]
     app_buttons = [button for button in all_buttons if getattr(button, "web_app", None)]
 
     assert len(app_buttons) == 1
-    assert app_buttons[0].text == premium_font("OPEN MINI APP")
+    assert app_buttons[0].text == sc("OPEN MINI APP")
     assert app_buttons[0].web_app.url == "https://example.com/creator"
     labels = [button.text.casefold() for button in all_buttons]
     assert not any(
@@ -98,10 +98,25 @@ def test_home_menu_without_webapp_has_one_safe_fallback_button():
     assert open_buttons[0].callback_data == encode("community", "miniapp_unavailable")
 
 
-def test_start_welcome_copy_uses_premium_typography_and_creator_credit():
+def test_start_welcome_copy_uses_signature_typeface_and_correct_developer_link():
     from utils.formatting import home_menu_text
+    from utils.small_caps import sc
     text = home_menu_text("Aarav")
-    assert "𝐖єʟᴄσϻє 𝐓σ 𝐏ʀєϻɪυϻ 𝐕σᴛє" in text
-    assert "𝐘συʀ 𝐒ϻαʀᴛ 𝐕σᴛɪηɢ 𝐏ʟαᴛғσʀϻ" in text
-    assert '<a href="https://t.me/FLEXSAMAY">𝐒αм𝐀у</a>' in text
+    assert f"<b>{sc('ZEVIX VOTING')}</b>" in text
+    assert f"{sc('YOUR GIVEAWAY SPACE')}" in text
+    assert '<a href="https://t.me/ur_GOJodaddy">− 𝐀𝐑𝐓𝐇𝐔𝐑 ♛</a>' in text
     assert "Aarav" in text
+    # The old sample copy must not be copied verbatim.
+    assert "𝐖єʟᴄσϻє 𝐓σ 𝐏ʀєϻɪυϻ 𝐕σᴛє" not in text
+
+
+def test_signature_typeface_preserves_markup_links_handles_and_commands():
+    from utils.small_caps import sc
+    raw = '<b>Welcome</b> @ur_GOJodaddy https://t.me/ur_GOJodaddy /start ID3F4'
+    styled = sc(raw)
+    assert "<b>" in styled and "</b>" in styled
+    assert "@ur_GOJodaddy" in styled
+    assert "https://t.me/ur_GOJodaddy" in styled
+    assert "/start" in styled
+    assert "ID3F4" in styled
+    assert sc(styled) == styled
