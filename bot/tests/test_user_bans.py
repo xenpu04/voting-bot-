@@ -151,7 +151,7 @@ async def test_profile_identity_context_catches_commercialised_child_safety_acro
         "giveaway-profile-context",
         445566,
         "Aarav",
-        identity_text="Aarav\\n@sample\\nCP SELL",
+        identity_text="\\n".join(["Aarav", "@sample", "CP SELL"]),
     )
     assert status == "severe_rejected"
     assert flagged.status == "rejected"
