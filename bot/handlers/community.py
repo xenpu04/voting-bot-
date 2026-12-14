@@ -116,6 +116,11 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
             return
         referral_url = f"https://t.me/{username}?start=ref_{user_id}"
         share_url = f"https://t.me/share/url?url={quote(referral_url, safe='')}"
+        referral_info = (
+            f"<code>{esc(referral_url)}</code>\n\n"
+            if settings["referral_enabled"]
+            else "New referral links are paused by the Owner.\n\n"
+        )
         text = (
             f"<b>{sc('REFER AND EARN')}</b>\n\n"
             "Share your personal referral link. A reward is credited after the invited user completes their first approved giveaway entry.\n\n"
@@ -123,7 +128,7 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
             f"Pending referrals: <b>{summary['pending']}</b>\n"
             f"Reward per qualified referral: <b>{settings['referral_reward']} credits</b>\n"
             f"New referral registration: <b>{'ON' if settings['referral_enabled'] else 'PAUSED'}</b>\n\n"
-            f"{f'<code>{esc(referral_url)}</code>\\n\\n' if settings['referral_enabled'] else 'New referral links are paused by the Owner.\\n\\n'}"
+            f"{referral_info}"
             "No reward is given for self-referrals or duplicate referrals."
         )
         keyboard = _back_keyboard([InlineKeyboardButton(sc("SHARE REFERRAL LINK"), url=share_url)])
