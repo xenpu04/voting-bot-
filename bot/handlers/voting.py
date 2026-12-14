@@ -161,6 +161,9 @@ async def begin_vote_flow(update: Update, context: ContextTypes.DEFAULT_TYPE, pa
 async def vote_membership_check_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Re-check all required memberships, then restore the vote confirmation screen."""
     query = update.callback_query
+    if query.message is None or query.message.chat.type != "private":
+        await query.answer("Open the Vote button in the bot's private chat.", show_alert=True)
+        return
     _, args = decode(query.data)
     participant_id = args[0] if args else ""
     if not participant_id:
@@ -173,6 +176,9 @@ async def vote_membership_check_callback(update: Update, context: ContextTypes.D
 async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Count a vote only from the bot DM after an explicit confirmation."""
     query = update.callback_query
+    if query.message is None or query.message.chat.type != "private":
+        await query.answer("Open the Vote button in the bot's private chat.", show_alert=True)
+        return
     _, args = decode(query.data)
     participant_id = args[0] if args else ""
     anti_abuse: AntiAbuseService = context.bot_data["anti_abuse"]
