@@ -149,7 +149,7 @@ def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> Inlin
         [_btn("📅 DAILY REWARDS", encode("community", "daily"), PRIMARY),
          _btn("🏆 MISSIONS", encode("community", "missions"), PRIMARY)],
         [_btn("💎 EARN PREM CREDIT", encode("community", "missions"), PRIMARY),
-         [_btn("🔁 REFER & EARN", encode("community", "referral"), PRIMARY)][0]],
+         _btn("🔁 REFER & EARN", encode("community", "referral"), PRIMARY)],
         [_btn("📈 REFERRAL TOP", encode("community", "referral_top"), PRIMARY),
          _btn("💰 WALLET", encode("community", "wallet"), PRIMARY)],
         [_btn("💎 PREMIUM CREDIT REQUEST", encode("community", "request"), PRIMARY)],
