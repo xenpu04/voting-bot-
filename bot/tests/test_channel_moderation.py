@@ -97,15 +97,21 @@ async def test_same_message_is_never_evaluated_or_alerted_twice(records, audit):
 
 
 @pytest.mark.asyncio
-async def test_uncertain_ai_result_does_not_alert(records, audit):
-    """When the AI is unavailable/uncertain, the service must not guess —
-    silence, not a false alarm."""
+async def test_uncertain_ai_result_creates_human_review_alert(records, audit):
+    """AI uncertainty must be visible to an admin, but never auto-delete."""
     ai = FixedAi(Classification.UNCERTAIN, reason="AI moderation not configured")
     svc = ChannelModerationService(records, NameFilter(), ai, ALERT_CHAT_ID)
 
     alert = await svc.evaluate_channel_post(CHAT_ID, 4, "some text", sender_id=13)
 
-    assert alert is None
+    assert alert is not None
+    assert alert["classification"] == "UNCERTAIN"
+    bot = FakeBot()
+    delivered = await svc.send_alert(bot, alert)
+    assert delivered is True
+    assert len(bot.sent) == 1
+    assert "Human review is required" in bot.sent[0][1]
+    assert bot.sent[0][0] == ALERT_CHAT_ID
 
 
 @pytest.mark.asyncio

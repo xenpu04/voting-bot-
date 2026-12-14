@@ -69,3 +69,20 @@ def test_full_keyboard_builds_without_crashing_on_old_library(monkeypatch):
 
     kb2 = keyboards.host_dashboard("giveaway_abc123456789")  # must not raise
     assert len(kb2.inline_keyboard) == 6
+
+
+
+def test_home_menu_places_mini_app_shortcuts_in_a_single_column():
+    from utils.small_caps import sc
+    kb = keyboards.home_menu("https://example.com/creator")
+    labels = [[button.text.casefold() for button in row] for row in kb.inline_keyboard]
+    mini_names = [
+        sc("creator studio").casefold(), sc("events").casefold(), sc("plans").casefold(),
+        sc("profile").casefold(), sc("promo code").casefold(), sc("my history").casefold(),
+        sc("request").casefold(), sc("features").casefold(),
+    ]
+    start = next(i for i, row in enumerate(labels) if row[0] == mini_names[0])
+    block = kb.inline_keyboard[start:start + len(mini_names)]
+    assert len(block) == len(mini_names)
+    assert all(len(row) == 1 for row in block)
+    assert [row[0].text.casefold() for row in block] == mini_names

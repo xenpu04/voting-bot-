@@ -124,7 +124,12 @@
     const labels={overview:"Overview",discover:"Discover",campaigns:"Campaigns",bot:"Bot manager",channels:"Channels",activity:"My activity",features:"Features",premium:"Premium",support:"Support","promo":"Promo code",owner:"Master console",profile:"My profile"};
     setText("pageCrumb",labels[page]||"Overview");
     const backButton=$("backButton");
-    if(backButton) backButton.classList.toggle("hidden",page==="overview");
+    const canGoBack=page!=="overview"||state.pageHistory.length>0;
+    if(backButton) backButton.classList.toggle("hidden",!canGoBack);
+    const telegramBack=state.tg?.BackButton;
+    if(telegramBack){
+      try{if(canGoBack)telegramBack.show();else telegramBack.hide();}catch(_){}
+    }
     $("sidebar").classList.remove("open");
     if(page==="overview")loadOverview();
     if(page==="discover")loadDiscover();
@@ -138,14 +143,15 @@
     if(page==="premium")renderPremium();
     window.scrollTo({top:0,behavior:"smooth"});
   }
+  function goBack() {
+    const previous=state.pageHistory.pop()||"overview";
+    showPage(previous,{remember:false});
+  }
   function setupNavigation() {
     document.querySelectorAll("[data-page]").forEach(btn=>btn.addEventListener("click",()=>showPage(btn.dataset.page)));
     $("menuButton").addEventListener("click",()=>$("sidebar").classList.toggle("open"));
     $("profileButton").addEventListener("click",()=>showPage("profile"));
-    $("backButton").addEventListener("click",()=>{
-      const previous=state.pageHistory.pop()||"overview";
-      showPage(previous,{remember:false});
-    });
+    $("backButton").addEventListener("click",goBack);
     document.querySelectorAll("[data-open-bot]").forEach(btn=>btn.addEventListener("click",openBot));
     document.addEventListener("click",async e=>{
       const visibility=e.target.closest("[data-discover-toggle]");
@@ -663,7 +669,13 @@
     $("languageSelect").addEventListener("change",event=>changeLanguage(event.target.value));
     state.tg=window.Telegram?.WebApp||null;
     state.initData=typeof state.tg?.initData==="string"?state.tg.initData:"";
-    if(state.tg){try{state.tg.ready();state.tg.expand();state.tg.setHeaderColor?.("#11101a");state.tg.setBackgroundColor?.("#11101a");}catch(_){}}
+    if(state.tg){
+      try{
+        state.tg.ready();state.tg.expand();
+        state.tg.setHeaderColor?.("#11101a");state.tg.setBackgroundColor?.("#11101a");
+        state.tg.BackButton?.onClick(goBack);
+      }catch(_){}
+    }
     const allowedPages=new Set(["overview","discover","campaigns","bot","channels","activity","features","premium","support","promo","owner","profile"]);
     const requestedPage=new URLSearchParams(window.location.search).get("page");
     const initialPage=allowedPages.has(requestedPage)?requestedPage:"overview";
