@@ -22,7 +22,6 @@ from __future__ import annotations
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from security.callbacks import encode
 from utils.small_caps import sc
-from utils.premium_style import premium_font
 from utils.premium_emoji import icon_id_for
 
 PRIMARY = None        # ordinary navigation follows the Telegram client theme
@@ -148,7 +147,7 @@ def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> Inlin
     if has_app:
         rows.append([
             InlineKeyboardButton(
-                premium_font("OPEN MINI APP"),
+                sc("OPEN MINI APP"),
                 web_app=WebAppInfo(url=webapp_url),
             )
         ])
@@ -186,6 +185,7 @@ def owner_panel_keyboard() -> InlineKeyboardMarkup:
         [_btn("🛡 Channel Moderation", "owner_panel:moderation", PRIMARY), _btn("🌟 Premium Emoji", "owner_panel:premiumemoji", PRIMARY)],
         [_btn("💎 Premium Plans", "owner_panel:plans", PRIMARY), _btn("🎟 Premium Access", "owner_panel:premium_access", PRIMARY)],
         [_btn("💠 Credit Requests", "owner_panel:credit_requests", PRIMARY)],
+        [_btn("✧ Rewards & Missions", "owner_panel:rewards", PRIMARY)],
         [_btn("👑 Bot Admins", "owner_panel:bot_admins", PRIMARY), _btn("💳 Payment Admins", "owner_panel:payment_admins", PRIMARY)],
         [_btn("💰 Transactions", "owner_panel:transactions", PRIMARY), _btn("🔎 Voter Lookup", "owner_panel:voters", PRIMARY)],
         [_btn("📜 Audit Log", "owner_panel:audit", PRIMARY), _btn("🔐 Security Log", "owner_panel:security", PRIMARY)],
@@ -238,7 +238,7 @@ def vote_button(
     A callback fallback is retained only for isolated legacy/unit contexts
     that do not know the bot username.
     """
-    label = f"Vᴏᴛᴇ · {votes}"
+    label = f"{sc('VOTE')} · {votes}"
     if bot_username:
         username = bot_username.lstrip("@")
         url = f"https://t.me/{username}?start=vote_{participant_id}"
