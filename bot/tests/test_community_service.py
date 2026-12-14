@@ -50,17 +50,17 @@ async def test_first_entry_mission_is_awarded_once(records):
 
 @pytest.mark.asyncio
 async def test_premium_credit_request_requires_owner_approval_and_debits_only_after(records, monkeypatch):
-    from services import community_service as community_module
-    monkeypatch.setattr(community_module.CONFIG, "owner_id", 123)
+    from config import CONFIG
     service = CommunityService(records, timezone_name="Asia/Kolkata")
     await service._post_credit(456, 300, "fixture:credits", "Fixture balance")
     ok, _, request = await service.create_premium_request(456, 2)
     assert ok is True
     premium = FakePremiumService()
     assert await service.balance(456) == 300
-    approved, _ = await service.process_premium_request(request.id, 999, True, premium)
+    owner_id = int(CONFIG.owner_id)
+    approved, _ = await service.process_premium_request(request.id, owner_id + 1, True, premium)
     assert approved is False
-    approved, message = await service.process_premium_request(request.id, 123, True, premium)
+    approved, message = await service.process_premium_request(request.id, owner_id, True, premium)
     assert approved is True
     assert len(premium.calls) == 1
     assert premium.calls[0]["duration_days"] == 2

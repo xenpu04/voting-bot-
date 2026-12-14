@@ -115,13 +115,13 @@ class CommunityService:
             return False
         # Idempotently finish a reward write if an earlier storage error
         # happened after the referral status transition.
-        await self._post_credit(
+        created = await self._post_credit(
             int(referral.data["referrer_id"]), REFERRAL_REWARD,
             f"referral:{int(referred_user_id)}",
             "Qualified referral reward",
             {"referred_user_id": int(referred_user_id)},
         )
-        return True
+        return created
 
     async def _mission_eligible(self, user_id: int, mission_key: str) -> bool:
         user_id = int(user_id)
