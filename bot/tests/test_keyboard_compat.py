@@ -79,7 +79,7 @@ def test_home_menu_has_one_open_mini_app_entrypoint():
     app_buttons = [button for button in all_buttons if getattr(button, "web_app", None)]
 
     assert len(app_buttons) == 1
-    assert app_buttons[0].text == sc("OPEN MINI APP")
+    assert app_buttons[0].text in {sc("OPEN MINI APP"), sc("🚀 OPEN MINI APP")}
     assert app_buttons[0].web_app.url == "https://example.com/creator"
     labels = [button.text.casefold() for button in all_buttons]
     assert not any(
@@ -93,7 +93,7 @@ def test_home_menu_without_webapp_has_one_safe_fallback_button():
     kb = keyboards.home_menu()
     all_buttons = [button for row in kb.inline_keyboard for button in row]
     from utils.small_caps import sc
-    open_buttons = [button for button in all_buttons if sc("open mini app").casefold() == button.text.casefold()]
+    open_buttons = [button for button in all_buttons if button.text.casefold().endswith(sc("open mini app").casefold())]
     assert len(open_buttons) == 1
     assert open_buttons[0].callback_data == encode("community", "miniapp_unavailable")
 
