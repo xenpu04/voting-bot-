@@ -102,35 +102,43 @@ def _mini_app_button(label: str, webapp_url: str, page: str) -> InlineKeyboardBu
 
 
 def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> InlineKeyboardMarkup:
-    """Full public menu. Creator pages open directly at the selected section."""
+    """Public Bot actions and Creator Studio Mini Apps in separate groups."""
     has_app = bool(webapp_url and webapp_url.startswith("https://"))
-    events = _mini_app_button("EVENTS", webapp_url, "discover") if has_app else _btn("EVENTS", encode("community", "miniapp_unavailable"))
-    plans = _mini_app_button("PLANS", webapp_url, "premium") if has_app else _btn("PLANS", encode("premium"))
-    profile = _mini_app_button("PROFILE", webapp_url, "profile") if has_app else _btn("PROFILE", encode("profile"))
-    promo = _mini_app_button("PROMO CODE", webapp_url, "promo") if has_app else _btn("PROMO CODE", encode("community", "miniapp_unavailable"))
-    history = _mini_app_button("MY HISTORY", webapp_url, "activity") if has_app else _btn("MY HISTORY", encode("community", "history"))
-    features = _mini_app_button("FEATURES", webapp_url, "features") if has_app else _btn("FEATURES", encode("community", "miniapp_unavailable"))
+
+    def mini(label: str, page: str, fallback: str) -> InlineKeyboardButton:
+        return (
+            _mini_app_button(label, webapp_url, page)
+            if has_app
+            else _btn(label, encode("community", "miniapp_unavailable") if fallback == "unavailable" else fallback, PRIMARY)
+        )
+
+    # Native Bot features stay together and remain usable without the Mini App.
     rows = [
-        [_btn("GIVEAWAYS", encode("giveaways"), SUCCESS), events],
-        [plans, profile],
+        [_btn("GIVEAWAYS", encode("giveaways"), PRIMARY)],
         [_btn("CHANNELS", encode("channels"), PRIMARY), _btn("CONNECT", encode("ch_add"), PRIMARY)],
+        [_btn("DAILY REWARDS", encode("community", "daily"), PRIMARY),
+         _btn("MISSIONS", encode("community", "missions"), PRIMARY)],
+        [_btn("EARN PREM CREDIT", encode("community", "missions"), PRIMARY),
+         _btn("REFER & EARN", encode("community", "referral"), PRIMARY)],
+        [_btn("REFERRAL TOP", encode("community", "referral_top"), PRIMARY),
+         _btn("WALLET", encode("community", "wallet"), PRIMARY)],
+        [_btn("PREMIUM CREDIT REQUEST", encode("community", "request"), PRIMARY)],
+        [_url_btn("OFFICIAL CHANNEL", "https://t.me/growxchannel", PRIMARY),
+         _btn("OWNER INFO", encode("community", "owner_info"), PRIMARY)],
     ]
-    if has_app:
-        rows.append([_mini_app_button("OPEN CREATOR STUDIO", webapp_url, "overview")])
+
+    # Every Web App button is consecutive in one dedicated Creator Studio block.
     rows.extend([
-        [_btn("DAILY REWARDS", encode("community", "daily")), _btn("MISSIONS", encode("community", "missions"))],
-        [_btn("EARN PREM CREDIT", encode("community", "missions")),
-         _mini_app_button("REQUEST", webapp_url, "support") if has_app else _btn("REQUEST", encode("community", "miniapp_unavailable"))],
-        [_btn("REFER & EARN", encode("community", "referral")), _btn("REFERRAL TOP", encode("community", "referral_top"))],
-        [promo, history],
-        [_btn("WALLET", encode("community", "wallet")), _btn("PREMIUM CREDIT REQUEST", encode("community", "request"))],
-        [features, _url_btn("OFFICIAL CHANNEL", "https://t.me/growxchannel", PRIMARY)],
-        [_btn("OWNER INFO", encode("community", "owner_info"))],
+        [mini("CREATOR STUDIO", "overview", "unavailable")],
+        [mini("EVENTS", "discover", "unavailable"), mini("PLANS", "premium", encode("premium"))],
+        [mini("PROFILE", "profile", encode("profile")), mini("PROMO CODE", "promo", "unavailable")],
+        [mini("MY HISTORY", "activity", encode("community", "history")),
+         mini("REQUEST", "support", "unavailable")],
+        [mini("FEATURES", "features", "unavailable")],
     ])
     if is_owner:
         rows.append([_btn("OWNER PANEL", "owner_panel", PRIMARY)])
     return InlineKeyboardMarkup(rows)
-
 
 def welcome_banner_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> InlineKeyboardMarkup:
     """A configured welcome banner uses the same complete menu as text /start."""

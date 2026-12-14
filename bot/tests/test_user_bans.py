@@ -126,7 +126,7 @@ def test_contextual_child_safety_trade_abbreviation_is_rejected_but_standalone_i
     ordinary = tmp_path / "blocked.txt"
     severe = tmp_path / "severe.txt"
     ordinary.write_text("", encoding="utf-8")
-    severe.write_text("csam\\n", encoding="utf-8")
+    severe.write_text("csam\n", encoding="utf-8")
     name_filter = NameFilter(str(ordinary), str(severe))
 
     trade_match = name_filter.severe_name_match("CP SELL")
@@ -143,7 +143,7 @@ async def test_profile_identity_context_catches_commercialised_child_safety_acro
     ordinary = tmp_path / "blocked.txt"
     severe = tmp_path / "severe.txt"
     ordinary.write_text("", encoding="utf-8")
-    severe.write_text("csam\\n", encoding="utf-8")
+    severe.write_text("csam\n", encoding="utf-8")
     pipeline = ModerationPipeline(NameFilter(str(ordinary), str(severe)), SafeAi())
     participants = ParticipantService(records, audit, pipeline)
 
@@ -163,7 +163,7 @@ async def test_standalone_ambiguous_acronym_is_not_severely_rejected(records, au
     ordinary = tmp_path / "blocked.txt"
     severe = tmp_path / "severe.txt"
     ordinary.write_text("", encoding="utf-8")
-    severe.write_text("csam\\n", encoding="utf-8")
+    severe.write_text("csam\n", encoding="utf-8")
     pipeline = ModerationPipeline(NameFilter(str(ordinary), str(severe)), SafeAi())
     participants = ParticipantService(records, audit, pipeline)
 
@@ -199,3 +199,38 @@ async def test_normal_telegram_username_is_not_treated_as_contact_information(re
     )
     assert status == "approved"
     assert entry.data["name"] == "Aarav"
+
+
+
+def test_ambiguous_single_word_is_review_only_but_clear_phrase_is_severe(tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("cocaine\ndrug dealer\n", encoding="utf-8")
+    name_filter = NameFilter(str(ordinary), str(severe))
+
+    assert name_filter.severe_name_match("Cocaine") is None
+    assert name_filter.review_rule_match("Cocaine") == "cocaine"
+    assert name_filter.severe_name_match("cocain") is None
+    assert name_filter.review_rule_match("cocain") == "cocaine"
+    assert name_filter.severe_name_match("drug.dealer") == "drug dealer"
+
+
+def test_trade_context_must_be_in_same_identity_field(tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("csam\n", encoding="utf-8")
+    name_filter = NameFilter(str(ordinary), str(severe))
+
+    mixed_fields = "Profile name: CP\nUsername: seller\nSubmitted entry name: Aarav"
+    assert name_filter.severe_name_match(mixed_fields) is None
+    same_field = "Profile name: CP SELL\nUsername: normaluser"
+    assert name_filter.severe_name_match(same_field) == "child safety trade-promotion category"
+
+
+def test_normal_unicode_and_indic_names_remain_in_their_scripts():
+    from services.name_filter import _normalize_rule_text
+    assert _normalize_rule_text("Алексей") == "алексей"
+    assert _normalize_rule_text("आरव") == "आरव"
+    assert _normalize_rule_text("José") == "jose"

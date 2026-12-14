@@ -76,3 +76,43 @@ async def test_suspicious_result_does_not_trigger_second_quota_limited_call(tmp_
     )
     outcome, _ = await pipeline.evaluate("ambiguous name")
     assert outcome == ModerationOutcome.MANUAL_REVIEW
+
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_single_word_rule_is_reviewed_not_rejected(tmp_path):
+    path = tmp_path / "severe.txt"
+    path.write_text("cocaine\n")
+    nf = NameFilter(str(tmp_path / "blocked.txt"), str(path))
+    pipeline = ModerationPipeline(nf, FakeAi(Classification.SAFE))
+    outcome, reason = await pipeline.evaluate("Cocaine")
+
+    assert outcome == ModerationOutcome.MANUAL_REVIEW
+    assert "review" in reason.casefold()
+
+
+@pytest.mark.asyncio
+async def test_clear_multiword_promotion_rule_still_rejects_before_ai(tmp_path):
+    path = tmp_path / "severe.txt"
+    path.write_text("drug dealer\n")
+    class NeverCalled:
+        async def classify_name(self, _name):
+            raise AssertionError("clear local severe phrase should short-circuit")
+    nf = NameFilter(str(tmp_path / "blocked.txt"), str(path))
+    outcome, _ = await ModerationPipeline(nf, NeverCalled()).evaluate("drug.dealer")
+    assert outcome == ModerationOutcome.SEVERE_REJECT
+
+
+@pytest.mark.asyncio
+async def test_fuzzy_single_word_match_routes_to_review_only(tmp_path):
+    path = tmp_path / "severe.txt"
+    path.write_text("cocaine\n")
+    nf = NameFilter(str(tmp_path / "blocked.txt"), str(path))
+    assert nf.review_rule_match("cocain") == "cocaine"
+    assert nf.severe_name_match("cocain") is None
+
+
+def test_unicode_name_is_preserved_without_confusable_rewrite(tmp_path):
+    from services.name_filter import _normalize_rule_text
+    original = "Алексей"
+    assert _normalize_rule_text(original) == original.casefold()

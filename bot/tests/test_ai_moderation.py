@@ -19,9 +19,11 @@ class FakeModels:
     def __init__(self, script):
         self.script = script  # list of responses/exceptions to return in order
         self.calls = 0
+        self.last_contents = None
 
     async def generate_content(self, model, contents, **extra):
         item = self.script[min(self.calls, len(self.script) - 1)]
+        self.last_contents = contents
         self.calls += 1
         if isinstance(item, Exception):
             raise item
@@ -183,3 +185,27 @@ def test_client_for_key_reuses_same_transport_client():
     first = service.client_for_key("gsk_test_fixture_key")
     second = service.client_for_key("gsk_test_fixture_key")
     assert first is second
+
+
+
+@pytest.mark.asyncio
+async def test_structured_identity_context_is_not_double_encoded():
+    import json
+    pool = groq_pool()
+    factory = make_factory(['{"classification":"SAFE","category":"none","confidence":0.99,"reason":"ordinary"}'])
+    service = AiModerationService(pool, client_factory=factory)
+    context = json.dumps({
+        "identity_fields": [
+            {
+                "original": "Aarav Kumar",
+                "normalized": "aarav kumar",
+                "detection_variants": [],
+            }
+        ]
+    }, ensure_ascii=False)
+    classification, _ = await service.classify_name(context)
+    assert classification == Classification.SAFE
+    client = service.client_for_key("gsk_test_fixture_key")
+    parsed = json.loads(client.aio.models.last_contents)
+    assert parsed["identity_fields"][0]["original"] == "Aarav Kumar"
+    await service.close()
