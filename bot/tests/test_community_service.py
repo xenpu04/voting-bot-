@@ -136,3 +136,24 @@ async def test_reward_settings_reject_unsafe_or_unknown_values(records):
         await service.set_reward_setting("mission_reward", 50, "unknown")
     with pytest.raises(ValueError):
         await service.set_reward_setting("mission_label", "x", "first_entry")
+
+
+
+@pytest.mark.asyncio
+async def test_referral_reward_is_locked_when_invitation_is_registered(records):
+    service = CommunityService(records, timezone_name="Asia/Kolkata")
+    await records.save("BOT_USER", {"user_id": 901, "first_name": "Referrer"}, status="active")
+    await service.set_reward_setting("referral_reward", 33)
+
+    assert await service.register_referral(901, 902) is True
+    # Changing the configured rate later must not rewrite the reward already
+    # attached to this invitation.
+    await service.set_reward_setting("referral_reward", 55)
+
+    assert await service.qualify_referral(902) is True
+    assert await service.balance(901) == 33
+
+    await records.save("BOT_USER", {"user_id": 903, "first_name": "Other"}, status="active")
+    assert await service.register_referral(903, 904) is True
+    assert await service.qualify_referral(904) is True
+    assert await service.balance(903) == 55
