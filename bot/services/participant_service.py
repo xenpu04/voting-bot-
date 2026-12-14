@@ -277,6 +277,9 @@ class ParticipantService:
                 "reviewed_by": reviewer_id,
                 "reviewed_at": __import__("time").time(),
                 "reject_reason": reason if decision == "rejected" else "",
+                "moderation_retry_pending": False,
+                "moderation_retry_after": 0,
+                "moderation_retry_input": "",
             },
         )
         if rec is None:
@@ -294,7 +297,15 @@ class ParticipantService:
         if current is None:
             return None
 
-        rec = await self.records.update(participant_id, status="approved")
+        rec = await self.records.update(
+            participant_id,
+            status="approved",
+            data={
+                "moderation_retry_pending": False,
+                "moderation_retry_after": 0,
+                "moderation_retry_input": "",
+            },
+        )
         await self.audit.log(
             "participant_manual_approve", reviewer_id,
             giveaway_id=rec.data.get("giveaway_id") if rec else None,
@@ -303,7 +314,16 @@ class ParticipantService:
         return rec
 
     async def reject(self, participant_id: str, reviewer_id: int, reason: str = ""):
-        rec = await self.records.update(participant_id, status="rejected", data={"reject_reason": reason})
+        rec = await self.records.update(
+            participant_id,
+            status="rejected",
+            data={
+                "reject_reason": reason,
+                "moderation_retry_pending": False,
+                "moderation_retry_after": 0,
+                "moderation_retry_input": "",
+            },
+        )
         await self.audit.log(
             "participant_manual_reject", reviewer_id,
             giveaway_id=rec.data.get("giveaway_id") if rec else None,
