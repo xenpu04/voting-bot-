@@ -193,7 +193,7 @@ def owner_panel_keyboard() -> InlineKeyboardMarkup:
         [_btn("🛡 Channel Moderation", "owner_panel:moderation", PRIMARY), _btn("🌟 Premium Emoji", "owner_panel:premiumemoji", PRIMARY)],
         [_btn("💎 Premium Plans", "owner_panel:plans", PRIMARY), _btn("🎟 Premium Access", "owner_panel:premium_access", PRIMARY)],
         [_btn("💠 Credit Requests", "owner_panel:credit_requests", PRIMARY)],
-        [_btn("✧ Rewards & Missions", "owner_panel:rewards", PRIMARY)],
+        [_btn("🎁 REWARDS & MISSIONS", "owner_panel:rewards", PRIMARY)],
         [_btn("👑 Bot Admins", "owner_panel:bot_admins", PRIMARY), _btn("💳 Payment Admins", "owner_panel:payment_admins", PRIMARY)],
         [_btn("💰 Transactions", "owner_panel:transactions", PRIMARY), _btn("🔎 Voter Lookup", "owner_panel:voters", PRIMARY)],
         [_btn("📜 Audit Log", "owner_panel:audit", PRIMARY), _btn("🔐 Security Log", "owner_panel:security", PRIMARY)],
