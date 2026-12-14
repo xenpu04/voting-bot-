@@ -208,13 +208,18 @@ class CommunityService:
     async def claim_daily(self, user_id: int) -> tuple[bool, int, str]:
         async with self._lock:
             day = self._today()
+            settings = await self.get_reward_settings()
+            if not settings["daily_enabled"]:
+                return False, await self.balance(user_id), day
             created = await self._post_credit(
-                user_id, DAILY_REWARD, f"daily:{int(user_id)}:{day}",
-                "Daily check-in reward", {"day": day},
+                user_id, settings["daily_reward"], f"daily:{int(user_id)}:{day}",
+                "Daily check-in reward", {"day": day, "reward": settings["daily_reward"]},
             )
             return created, await self.balance(user_id), day
 
     async def register_referral(self, referrer_id: int, referred_user_id: int) -> bool:
+        if not (await self.get_reward_settings())["referral_enabled"]:
+            return False
         referrer_id, referred_user_id = int(referrer_id), int(referred_user_id)
         if referrer_id <= 0 or referred_user_id <= 0 or referrer_id == referred_user_id:
             return False
@@ -235,6 +240,9 @@ class CommunityService:
         return created
 
     async def qualify_referral(self, referred_user_id: int) -> bool:
+        settings = await self.get_reward_settings()
+        if not settings["referral_enabled"]:
+            return False
         referral = await self.records.find_one("REFERRAL", referred_user_id=int(referred_user_id))
         if referral is None:
             return False
@@ -253,10 +261,10 @@ class CommunityService:
         # Idempotently finish a reward write if an earlier storage error
         # happened after the referral status transition.
         created = await self._post_credit(
-            int(referral.data["referrer_id"]), REFERRAL_REWARD,
+            int(referral.data["referrer_id"]), settings["referral_reward"],
             f"referral:{int(referred_user_id)}",
             "Qualified referral reward",
-            {"referred_user_id": int(referred_user_id)},
+            {"referred_user_id": int(referred_user_id), "reward": settings["referral_reward"]},
         )
         return created
 
