@@ -14,9 +14,9 @@ Color convention:
   every button blue. SUCCESS and DANGER are reserved for semantically matching
   actions. Exact colors can still vary by Telegram client and theme.
 
-Button LABEL TEXT also gets the premium Unicode bold-font treatment
-(utils/premium_style.py) — real different code points, renders correctly
-inside button labels on every client, with or without style support.
+Button LABEL TEXT uses the ZEVIX signature typeface from utils.small_caps.sc()
+(real Unicode code points, not a Telegram client-font setting), with or without
+custom emoji support.
 """
 from __future__ import annotations
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
