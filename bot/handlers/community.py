@@ -54,14 +54,20 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
     await query.answer()
 
     if action == "daily":
+        settings = await service.get_reward_settings()
         created, balance, day = await service.claim_daily(user_id)
-        state = "Today's 10 credits have been added." if created else "Today's daily reward has already been claimed."
+        if not settings["daily_enabled"]:
+            state = "Daily rewards are temporarily paused."
+        elif created:
+            state = f"Today's {settings['daily_reward']} credits have been added."
+        else:
+            state = "Today's daily reward has already been claimed."
         text = (
             f"<b>{sc('DAILY REWARD')}</b>\n"
             f"— {esc(day)}\n\n"
             f"{esc(state)}\n"
             f"Wallet balance: <b>{balance} credits</b>\n\n"
-            "Daily rewards are fixed and predictable. Credits cannot be transferred, purchased or cashed out."
+            "Credits cannot be transferred, purchased or cashed out."
         )
         keyboard = _back_keyboard([_button("MISSIONS", encode("community", "missions")), _button("WALLET", encode("community", "wallet"))])
         await _edit(query, text, keyboard)
@@ -72,12 +78,16 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
         lines = [f"<b>{sc('MISSIONS')}</b>", "Complete real bot activities to earn fixed credits.", ""]
         rows: list[list[InlineKeyboardButton]] = []
         for item in statuses:
-            marker = "CLAIMED" if item["claimed"] else ("READY" if item["eligible"] else "IN PROGRESS")
+            marker = (
+                "PAUSED" if not item["enabled"] else
+                "CLAIMED" if item["claimed"] else
+                "READY" if item["eligible"] else "IN PROGRESS"
+            )
             lines.append(
                 f"<b>{esc(item['label'])}</b> — {item['reward']} credits\n"
                 f"<i>{marker}</i>"
             )
-            if item["eligible"] and not item["claimed"]:
+            if item["enabled"] and item["eligible"] and not item["claimed"]:
                 rows.append([_button(f"CLAIM {item['reward']} · {item['label'][:24]}", encode("community", "mission", item["key"]))])
         lines.extend(["", "Rewards are credited once per mission and cannot be traded or cashed out."])
         rows.append([_button("WALLET", encode("community", "wallet"))])
@@ -99,6 +109,7 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
 
     if action == "referral":
         summary = await service.referral_summary(user_id)
+        settings = await service.get_reward_settings()
         username = (getattr(context.bot, "username", None) or "").lstrip("@")
         if not username:
             await _edit(query, "Referral links are temporarily unavailable. Please retry later.", _back_keyboard())
@@ -110,7 +121,8 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
             "Share your personal referral link. Your reward is credited only after the invited user completes their first approved giveaway entry.\n\n"
             f"Qualified referrals: <b>{summary['qualified']}</b>\n"
             f"Pending referrals: <b>{summary['pending']}</b>\n"
-            f"Reward per qualified referral: <b>25 credits</b>\n\n"
+            f"Reward per qualified referral: <b>{settings['referral_reward']} credits</b>\n"
+            f"Referral rewards: <b>{'ON' if settings['referral_enabled'] else 'PAUSED'}</b>\n\n"
             f"<code>{esc(referral_url)}</code>\n\n"
             "No reward is given for self-referrals or duplicate referrals."
         )
@@ -171,18 +183,21 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
 
     if action == "request":
         balance = await service.balance(user_id)
+        settings = await service.get_reward_settings()
+        conversion = settings["premium_credits_per_day"]
+        max_days = settings["premium_max_days"]
         lines = [
             f"<b>{sc('REQUEST PREMIUM TIME')}</b>",
             f"Your balance: <b>{balance} credits</b>",
-            "Conversion: <b>100 credits = 1 day</b>",
-            "Maximum request: 30 days.",
+            f"Conversion: <b>{conversion} credits = 1 day</b>",
+            f"Maximum request: {max_days} days.",
             "",
             "Your credits are deducted only if the main Owner approves. This does not use payments or checkout.",
         ]
-        days = (1, 3, 7, 14, 30)
+        days = tuple(sorted({d for d in (1, 3, 7, 14, max_days) if 1 <= d <= max_days}))
         rows = []
         for count in days:
-            cost = count * 100
+            cost = count * conversion
             rows.append([_button(f"REQUEST {count} DAY(S) · {cost} CREDITS", encode("community", "request_day", str(count)))])
         rows.append([_button("WALLET", encode("community", "wallet"))])
         rows.append([_button("BACK TO MENU", encode("home"))])
@@ -203,7 +218,7 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
             f"<b>{sc('PREMIUM CREDIT REQUEST')}</b>\n\n"
             f"User ID: <code>{user_id}</code>\n"
             f"Requested time: <b>{days} day(s)</b>\n"
-            f"Credits to debit on approval: <b>{days * 100}</b>\n"
+            f"Credits to debit on approval: <b>{int(request.data.get('credits', 0))}</b>\n"
             f"Request ID: <code>{esc(request.id)}</code>\n\n"
             "Only the main Owner can approve or reject this request."
         )
