@@ -119,3 +119,19 @@ def test_drug_match_maps_to_drug_trade_category_without_echoing_term(tmp_path):
     category = name_filter.category_for_match(match)
     assert category == "Illegal drug-trade category"
     assert "drug dealer" not in category.lower()
+
+
+
+def test_contextual_child_safety_trade_abbreviation_is_rejected_but_standalone_is_not(tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("csam\\n", encoding="utf-8")
+    name_filter = NameFilter(str(ordinary), str(severe))
+
+    trade_match = name_filter.severe_name_match("CP SELL")
+    assert trade_match == "child safety trade-promotion category"
+    assert name_filter.category_for_match(trade_match) == "Child-safety exploitation category"
+
+    # A short ambiguous acronym on its own is not sufficient evidence.
+    assert name_filter.severe_name_match("CP") is None

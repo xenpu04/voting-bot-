@@ -141,6 +141,13 @@ class ChannelModerationService:
     async def _classify(self, text: str) -> tuple[Classification, str]:
         if self.name_filter.is_blocked(text):
             return Classification.REJECT, "Blocked term detected"
+        severe_match = (
+            self.name_filter.severe_name_match(text)
+            if hasattr(self.name_filter, "severe_name_match") else None
+        )
+        if severe_match:
+            category = self.name_filter.category_for_match(severe_match)
+            return Classification.REJECT, category
 
         first, reason1 = await self.ai.classify_text(text)
         if first in (Classification.SAFE, Classification.UNCERTAIN):
