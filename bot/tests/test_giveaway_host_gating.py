@@ -78,6 +78,7 @@ class FakeUser:
 class FakeMessage:
     def __init__(self):
         self.replies = []
+        self.chat = type("Chat", (), {"type": "private"})()
 
     async def reply_text(self, text, parse_mode=None, reply_markup=None):
         self.replies.append((text, reply_markup))
@@ -180,7 +181,7 @@ async def test_host_with_one_channel_is_still_asked_to_confirm(giveaway_service,
 
     assert len(await giveaway_service.list_by_host(ALICE)) == 0
     pending = context.user_data["gw_pending_create"]
-    assert pending["step"] == "title"
+    assert pending["step"] == "setup_mode"
     assert pending["channel_id"] == -100111
     assert pending["required_channels"] == [-100111]
     active = await channel_service.get_active_channel(ALICE)
@@ -228,7 +229,7 @@ async def test_non_premium_host_picking_channel_continues_to_details_with_only_t
 
     assert len(await giveaway_service.list_by_host(ALICE)) == 0
     pending = context.user_data["gw_pending_create"]
-    assert pending["step"] == "title"
+    assert pending["step"] == "setup_mode"
     assert pending["channel_id"] == -100111
     assert pending["required_channels"] == [-100111]
 
@@ -264,7 +265,7 @@ async def test_premium_host_with_multiple_channels_is_asked_for_join_gate_channe
 
     assert len(await giveaway_service.list_by_host(ALICE)) == 0
     pending = context.user_data["gw_pending_create"]
-    assert pending["step"] == "title"
+    assert pending["step"] == "setup_mode"
     assert pending["channel_id"] == -100111
     assert pending["required_channels"] == [-100222]
     assert "gw_pending_host_channel_id" not in context.user_data
@@ -290,7 +291,7 @@ async def test_premium_host_can_keep_same_join_gate_channel(giveaway_service, ch
 
     assert len(await giveaway_service.list_by_host(ALICE)) == 0
     pending = context.user_data["gw_pending_create"]
-    assert pending["step"] == "title"
+    assert pending["step"] == "setup_mode"
     assert pending["channel_id"] == -100111
     assert pending["required_channels"] == [-100111]
 
