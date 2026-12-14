@@ -64,7 +64,8 @@ HOST_ID = 777
 
 
 async def _select_full_setup(context):
-    update = FakeCallbackUpdate(encode("gw_setup_mode", "full"), HOST_ID)
+    token = context.user_data["gw_pending_create"]["creation_key"]
+    update = FakeCallbackUpdate(encode("gw_setup_mode", "full", token), HOST_ID)
     await wizard.giveaway_setup_mode_callback(update, context)
 
 
@@ -76,7 +77,8 @@ async def _send_step(context, value):
 
 
 async def _skip_step(context, step):
-    update = FakeCallbackUpdate(encode("gw_skip", step), HOST_ID)
+    token = context.user_data["gw_pending_create"]["creation_key"]
+    update = FakeCallbackUpdate(encode("gw_skip", step, token), HOST_ID)
     await wizard.giveaway_skip_callback(update, context)
 
 
@@ -108,7 +110,8 @@ async def test_campaign_setup_validates_inputs_and_persists_end_time(records, au
     assert pending["end_time"] <= time.time() + 86410
     assert not await service.list_by_host(HOST_ID)
 
-    update = FakeCallbackUpdate(encode("gw_multi", "off"), HOST_ID)
+    token = user_data["gw_pending_create"]["creation_key"]
+    update = FakeCallbackUpdate(encode("gw_multi", "off", token), HOST_ID)
     await wizard.multi_vote_setting_callback(update, context)
     records_created = await service.list_by_host(HOST_ID)
     assert len(records_created) == 1
@@ -149,7 +152,8 @@ async def test_cancel_does_not_create_giveaway(records, audit):
     user_data = {}
     context = FakeContext({"giveaway_service": service}, user_data)
     await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
-    update = FakeCallbackUpdate(encode("gw_cancel", "setup_mode"), HOST_ID)
+    token = user_data["gw_pending_create"]["creation_key"]
+    update = FakeCallbackUpdate(encode("gw_cancel", "setup_mode", token), HOST_ID)
     await wizard.cancel_giveaway_setup(update, context)
     assert "gw_pending_create" not in user_data
     assert await service.list_by_host(HOST_ID) == []
@@ -191,7 +195,8 @@ async def test_full_setup_can_skip_optional_fields_and_manual_duration(records, 
     assert pending["max_winners"] == 1
     assert pending["step"] == "voting"
 
-    update = FakeCallbackUpdate(encode("gw_multi", "on"), HOST_ID)
+    token = user_data["gw_pending_create"]["creation_key"]
+    update = FakeCallbackUpdate(encode("gw_multi", "on", token), HOST_ID)
     await wizard.multi_vote_setting_callback(update, context)
     created = await service.list_by_host(HOST_ID)
     assert len(created) == 1
@@ -211,7 +216,8 @@ async def test_quick_link_creates_manual_giveaway_without_details(records, audit
     context = FakeContext({"giveaway_service": service}, user_data)
     await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
 
-    update = FakeCallbackUpdate(encode("gw_setup_mode", "quick"), HOST_ID)
+    token = user_data["gw_pending_create"]["creation_key"]
+    update = FakeCallbackUpdate(encode("gw_setup_mode", "quick", token), HOST_ID)
     await wizard.giveaway_setup_mode_callback(update, context)
 
     created = await service.list_by_host(HOST_ID)
@@ -245,13 +251,14 @@ async def test_back_preserves_previous_values_and_old_skip_button_is_ignored(rec
     assert pending["step"] == "prize"
     assert pending["description"] == "Original description"
 
-    stale = FakeCallbackUpdate(encode("gw_skip", "description"), HOST_ID)
+    token = pending["creation_key"]
+    stale = FakeCallbackUpdate(encode("gw_skip", "description", token), HOST_ID)
     await wizard.giveaway_skip_callback(stale, context)
     assert pending["step"] == "prize"
     assert pending["description"] == "Original description"
     assert any(alert for _, alert in stale.callback_query.answers)
 
-    back = FakeCallbackUpdate(encode("gw_back", "prize"), HOST_ID)
+    back = FakeCallbackUpdate(encode("gw_back", "prize", token), HOST_ID)
     await wizard.giveaway_back_callback(back, context)
     assert pending["step"] == "description"
     assert pending["description"] == "Original description"
@@ -273,3 +280,27 @@ async def test_giveaway_creation_key_prevents_duplicate_records(records, audit):
     second = await service.create_giveaway(HOST_ID, -100111, config)
     assert first.id == second.id
     assert len(await service.list_by_host(HOST_ID)) == 1
+
+
+
+@pytest.mark.asyncio
+async def test_button_from_previous_setup_session_cannot_create_new_giveaway(records, audit):
+    service = GiveawayService(records, audit)
+    user_data = {}
+    context = FakeContext({"giveaway_service": service}, user_data)
+
+    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    old_token = user_data["gw_pending_create"]["creation_key"]
+
+    # Re-starting the wizard gives the host a fresh session token.
+    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    current = user_data["gw_pending_create"]
+    assert current["creation_key"] != old_token
+
+    stale = FakeCallbackUpdate(encode("gw_setup_mode", "quick", old_token), HOST_ID)
+    await wizard.giveaway_setup_mode_callback(stale, context)
+
+    assert await service.list_by_host(HOST_ID) == []
+    assert user_data["gw_pending_create"]["creation_key"] == current["creation_key"]
+    assert current["step"] == "setup_mode"
+    assert any(alert for _, alert in stale.callback_query.answers)
