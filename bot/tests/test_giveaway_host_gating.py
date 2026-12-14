@@ -338,9 +338,11 @@ async def test_premium_join_gate_back_returns_to_host_channel_picker(channel_ser
 
     channels = await channel_service.list_for_owner(ALICE)
     host_channel = next(item for item in channels if item.data["chat_id"] == -100111)
-    context = FakeContext({"channel_service": channel_service}, {
-        "gw_pending_host_channel_id": host_channel.id,
-    })
+    context = FakeContext(
+        {"channel_service": channel_service},
+        {"gw_pending_host_channel_id": host_channel.id},
+        channel_bot,
+    )
     update = FakeCallbackUpdate(encode("gw_back_join"), ALICE)
 
     await wizard.giveaway_back_join_channel_callback(update, context)
