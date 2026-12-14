@@ -118,6 +118,17 @@ def _font_argument(args, kwargs, key: str, positional_index: int):
     return tuple(safe_args), safe_kwargs
 
 
+def _keywordize_text_argument(args, kwargs, key: str, positional_index: int):
+    """Move a final positional text argument to its keyword so HTML emoji
+    enhancement works for safe_edit() and other positional call sites.
+    Only do this when no optional positional arguments follow it."""
+    safe_args = list(args)
+    safe_kwargs = dict(kwargs)
+    if key not in safe_kwargs and len(safe_args) == positional_index + 1:
+        safe_kwargs[key] = safe_args.pop(positional_index)
+    return tuple(safe_args), safe_kwargs
+
+
 class PremiumEmojiBot(ExtBot):
     """Drop-in ExtBot replacement — see module docstring."""
 
@@ -154,6 +165,7 @@ class PremiumEmojiBot(ExtBot):
 
     async def send_message(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "text", 1)
+        args, kwargs = _keywordize_text_argument(args, kwargs, "text", 1)
         if premium_emojis_enabled() and "text" in kwargs and _is_html(kwargs.get("parse_mode")):
             original = kwargs["text"] = _font(kwargs["text"])
             kwargs["text"] = emojify_html(original)
@@ -163,6 +175,7 @@ class PremiumEmojiBot(ExtBot):
 
     async def edit_message_text(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "text", 0)
+        args, kwargs = _keywordize_text_argument(args, kwargs, "text", 0)
         if premium_emojis_enabled() and "text" in kwargs and _is_html(kwargs.get("parse_mode")):
             original = kwargs["text"] = _font(kwargs["text"])
             kwargs["text"] = emojify_html(original)
@@ -172,6 +185,7 @@ class PremiumEmojiBot(ExtBot):
 
     async def send_photo(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "caption", 2)
+        args, kwargs = _keywordize_text_argument(args, kwargs, "caption", 2)
         if premium_emojis_enabled() and "caption" in kwargs and _is_html(
             kwargs.get("parse_mode") or kwargs.get("caption_parse_mode")
         ):
@@ -183,6 +197,7 @@ class PremiumEmojiBot(ExtBot):
 
     async def edit_message_caption(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "caption", 0)
+        args, kwargs = _keywordize_text_argument(args, kwargs, "caption", 0)
         if premium_emojis_enabled() and "caption" in kwargs and _is_html(
             kwargs.get("parse_mode") or kwargs.get("caption_parse_mode")
         ):
@@ -194,6 +209,7 @@ class PremiumEmojiBot(ExtBot):
 
     async def send_document(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "caption", 2)
+        args, kwargs = _keywordize_text_argument(args, kwargs, "caption", 2)
         if premium_emojis_enabled() and "caption" in kwargs and _is_html(
             kwargs.get("parse_mode") or kwargs.get("caption_parse_mode")
         ):
@@ -206,6 +222,7 @@ class PremiumEmojiBot(ExtBot):
     async def answer_callback_query(self, *args, **kwargs):
         # Popup / toast text shown when a button is tapped.
         args, kwargs = _guard_argument(args, kwargs, "text", 1)
+        args, kwargs = _keywordize_text_argument(args, kwargs, "text", 1)
         args, kwargs = _font_argument(args, kwargs, "text", 1)
         return await super().answer_callback_query(*args, **kwargs)
 
