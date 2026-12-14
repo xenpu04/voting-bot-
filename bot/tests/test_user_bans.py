@@ -135,3 +135,43 @@ def test_contextual_child_safety_trade_abbreviation_is_rejected_but_standalone_i
 
     # A short ambiguous acronym on its own is not sufficient evidence.
     assert name_filter.severe_name_match("CP") is None
+
+
+
+@pytest.mark.asyncio
+async def test_profile_identity_context_catches_commercialised_child_safety_acronym(records, audit, tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("csam\\n", encoding="utf-8")
+    pipeline = ModerationPipeline(NameFilter(str(ordinary), str(severe)), SafeAi())
+    participants = ParticipantService(records, audit, pipeline)
+
+    flagged, status = await participants.register(
+        "giveaway-profile-context",
+        445566,
+        "Aarav",
+        identity_text="Aarav\\n@sample\\nCP SELL",
+    )
+    assert status == "severe_rejected"
+    assert flagged.status == "rejected"
+    assert flagged.data["name"] == "Aarav"
+
+
+@pytest.mark.asyncio
+async def test_standalone_ambiguous_acronym_is_not_severely_rejected(records, audit, tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("csam\\n", encoding="utf-8")
+    pipeline = ModerationPipeline(NameFilter(str(ordinary), str(severe)), SafeAi())
+    participants = ParticipantService(records, audit, pipeline)
+
+    entry, status = await participants.register(
+        "giveaway-profile-ambiguous",
+        445567,
+        "CP",
+        identity_text="CP",
+    )
+    assert status == "approved"
+    assert entry.status == "approved"

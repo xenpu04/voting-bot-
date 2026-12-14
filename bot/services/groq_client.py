@@ -106,3 +106,7 @@ class GroqClient:
 
     def __init__(self, api_key: str):
         self.aio = _GroqAio(api_key)
+
+    async def aclose(self) -> None:
+        """Close the shared HTTP connection pool for this API key."""
+        await self.aio.models.aclose()

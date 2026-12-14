@@ -49,7 +49,9 @@ async def test_first_entry_mission_is_awarded_once(records):
 
 
 @pytest.mark.asyncio
-async def test_premium_credit_request_requires_owner_approval_and_debits_only_after(records):
+async def test_premium_credit_request_requires_owner_approval_and_debits_only_after(records, monkeypatch):
+    from services import community_service as community_module
+    monkeypatch.setattr(community_module.CONFIG, "owner_id", 123)
     service = CommunityService(records, timezone_name="Asia/Kolkata")
     await service._post_credit(456, 300, "fixture:credits", "Fixture balance")
     ok, _, request = await service.create_premium_request(456, 2)
