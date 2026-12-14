@@ -326,3 +326,62 @@ async def test_non_admin_cannot_connect_someone_elses_channel_and_therefore_cann
     with pytest.raises(ChannelError) as exc:
         await channel_service.add_channel(NOT_ADMIN, "@alice_channel")
     assert exc.value.code == "requester_not_admin"
+
+
+
+@pytest.mark.asyncio
+async def test_premium_join_gate_back_returns_to_host_channel_picker(channel_service, channel_bot):
+    channel_bot.register_channel(-100111, "alice_channel", ALICE)
+    channel_bot.register_channel(-100222, "alice_second", ALICE)
+    await channel_service.add_channel(ALICE, "@alice_channel")
+    await channel_service.add_channel(ALICE, "@alice_second")
+
+    channels = await channel_service.list_for_owner(ALICE)
+    host_channel = next(item for item in channels if item.data["chat_id"] == -100111)
+    context = FakeContext({"channel_service": channel_service}, {
+        "gw_pending_host_channel_id": host_channel.id,
+    })
+    update = FakeCallbackUpdate(encode("gw_back_join"), ALICE)
+
+    await wizard.giveaway_back_join_channel_callback(update, context)
+
+    assert context.user_data["gw_pending_host_channel_id"] == host_channel.id
+    text, markup = update.callback_query.message.replies[-1]
+    callbacks = [
+        button.callback_data
+        for row in markup.inline_keyboard
+        for button in row
+    ]
+    assert encode("gw_host_pick", host_channel.id) in callbacks
+    assert "Select which connected channel this giveaway should run in" in text
+
+
+@pytest.mark.asyncio
+async def test_setup_mode_back_returns_to_verified_channel_picker(giveaway_service, channel_service, channel_bot):
+    channel_bot.register_channel(-100111, "alice_channel", ALICE)
+    await channel_service.add_channel(ALICE, "@alice_channel")
+
+    bot_data = {
+        "giveaway_service": giveaway_service,
+        "channel_service": channel_service,
+        "premium_service": FakePremium(),
+    }
+    context = FakeContext(bot_data, {}, channel_bot)
+    channel_record = (await channel_service.list_for_owner(ALICE))[0]
+    update = FakeCallbackUpdate(encode("gw_host_pick", channel_record.id), ALICE)
+    await wizard.host_channel_selected_callback(update, context)
+
+    pending = context.user_data["gw_pending_create"]
+    token = pending["creation_key"]
+    back = FakeCallbackUpdate(encode("gw_back", "setup_mode", token), ALICE)
+    await wizard.giveaway_back_callback(back, context)
+
+    assert "gw_pending_create" not in context.user_data
+    text, markup = back.callback_query.message.replies[-1]
+    callbacks = [
+        button.callback_data
+        for row in markup.inline_keyboard
+        for button in row
+    ]
+    assert encode("gw_host_pick", channel_record.id) in callbacks
+    assert "Select which connected channel this giveaway should run in" in text
