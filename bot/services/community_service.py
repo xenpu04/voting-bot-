@@ -218,7 +218,8 @@ class CommunityService:
             return created, await self.balance(user_id), day
 
     async def register_referral(self, referrer_id: int, referred_user_id: int) -> bool:
-        if not (await self.get_reward_settings())["referral_enabled"]:
+        settings = await self.get_reward_settings()
+        if not settings["referral_enabled"]:
             return False
         referrer_id, referred_user_id = int(referrer_id), int(referred_user_id)
         if referrer_id <= 0 or referred_user_id <= 0 or referrer_id == referred_user_id:
@@ -234,6 +235,8 @@ class CommunityService:
                 "referred_user_id": referred_user_id,
                 "created_at": time.time(),
                 "qualified_at": None,
+                # Preserve the reward offered when this referral was created.
+                "reward_amount": settings["referral_reward"],
             },
             status="pending",
         )
@@ -247,25 +250,28 @@ class CommunityService:
         referral = await self.records.find_one("REFERRAL", referred_user_id=int(referred_user_id))
         if referral is None:
             return False
+        reward_amount = int(referral.data.get("reward_amount", settings["referral_reward"]))
         if referral.status == "pending":
             qualified = await self.records.try_transition(
                 referral.id, "pending", "qualified",
-                data={"qualified_at": time.time()},
+                data={"qualified_at": time.time(), "reward_amount": reward_amount},
             )
             if qualified is None:
                 # Another concurrent approval may have qualified it first.
                 referral = await self.records.get(referral.id)
                 if referral is None or referral.status != "qualified":
                     return False
+                reward_amount = int(referral.data.get("reward_amount", reward_amount))
         elif referral.status != "qualified":
             return False
         # Idempotently finish a reward write if an earlier storage error
-        # happened after the referral status transition.
+        # happened after the referral status transition. The amount was
+        # recorded at attribution, so retries cannot change it.
         created = await self._post_credit(
-            int(referral.data["referrer_id"]), settings["referral_reward"],
+            int(referral.data["referrer_id"]), reward_amount,
             f"referral:{int(referred_user_id)}",
             "Qualified referral reward",
-            {"referred_user_id": int(referred_user_id), "reward": settings["referral_reward"]},
+            {"referred_user_id": int(referred_user_id), "reward": reward_amount},
         )
         return created
 
