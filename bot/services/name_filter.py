@@ -62,26 +62,26 @@ def _strip_invisible(text: str) -> str:
 def _normalize(text: str) -> str:
     text = unicodedata.normalize("NFKC", html.unescape(unquote(str(text or ""))))
     text = _strip_invisible(text)
-    text = text.replace("\\u3002", ".").replace("\\uff0e", ".").replace("\\u2024", ".")
+    text = text.replace("\u3002", ".").replace("\uff0e", ".").replace("\u2024", ".")
     # Preserve Unicode scripts. Confusable detection is separate; it must not
     # rewrite a real person's canonical name.
-    return re.sub(r"\\s+", " ", text.strip().casefold())
+    return re.sub(r"\s+", " ", text.strip().casefold())
 
 
 def _normalize_rule_text(text: str) -> str:
     """Canonical, name-preserving normalization for deterministic matching."""
     text = _normalize(text)
     decomposed = unicodedata.normalize("NFKD", text)
-    indic_mark_scripts = (
+    preserved_mark_scripts = (
         "DEVANAGARI", "BENGALI", "GURMUKHI", "GUJARATI", "ORIYA", "TAMIL",
         "TELUGU", "KANNADA", "MALAYALAM", "SINHALA", "THAI", "LAO",
-        "TIBETAN", "MYANMAR", "KHMER",
+        "TIBETAN", "MYANMAR", "KHMER", "CYRILLIC", "GREEK", "HEBREW",
     )
     kept: list[str] = []
     for ch in decomposed:
         if unicodedata.category(ch) == "Mn":
             name = unicodedata.name(ch, "")
-            if not any(script in name for script in indic_mark_scripts):
+            if not any(script in name for script in preserved_mark_scripts):
                 continue
         kept.append(ch)
     text = "".join(kept).replace("ـ", "")
@@ -89,7 +89,7 @@ def _normalize_rule_text(text: str) -> str:
         ch if (ch.isalnum() or unicodedata.category(ch).startswith("M")) else " "
         for ch in text
     )
-    return re.sub(r"\\s+", " ", text).strip()
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _url_probe(text: str) -> str:
@@ -114,11 +114,11 @@ def _url_probe(text: str) -> str:
 
 def _looks_like_link_or_contact(text: str) -> bool:
     probe = _url_probe(text)
-    compact = re.sub(r"\\s+", "", probe)
+    compact = re.sub(r"\s+", "", probe)
     # A confusable pass is used only for URL/contact detection; it never
     # changes the submitted name or the value sent to AI moderation.
     confusable_probe = probe.translate(_CONFUSABLES)
-    confusable_compact = re.sub(r"\\s+", "", confusable_probe)
+    confusable_compact = re.sub(r"\s+", "", confusable_probe)
     return any(
         pattern.search(candidate)
         for pattern in _URL_PATTERNS
@@ -226,6 +226,74 @@ class NameFilter:
             if f" {phrase} " in padded or f" {phrase} " in compacted_name:
                 return True
             if any("\\u3400" <= ch <= "\\u9fff" or "\\u3040" <= ch <= "\\u30ff" or "\\uac00" <= ch <= "\\ud7af" for ch in phrase):
+                if phrase in value:
+                    return True
+        return False
+
+    @staticmethod
+    def _identity_fields(text: str) -> list[str]:
+        fields = []
+        for line in str(text or "").splitlines():
+            value = re.sub(
+                r"(?i)^(?:profile name|username|submitted entry name)\s*:\s*",
+                "",
+                line.strip(),
+                count=1,
+            ).strip()
+            if value:
+                fields.append(value)
+        return fields or ([str(text or "").strip()] if str(text or "").strip() else [])
+
+    @staticmethod
+    def _variants(text: str) -> list[str]:
+        base = _normalize_rule_text(text)
+        variants = [base] if base else []
+        for value in (
+            base.translate(_CONFUSABLES),
+            base.translate(_LEET),
+            re.sub(r"([a-z])\1+", r"\1", base),
+            re.sub(r"([a-z]{3,})\d+$", r"\1", base),
+        ):
+            value = _normalize_rule_text(value)
+            if value and value not in variants:
+                variants.append(value)
+        return variants
+
+    @staticmethod
+    def _explicit_trade_context(text: str) -> bool:
+        trade = re.compile(
+            r"(?i)\b(?:sell(?:er|ing)?|buy(?:er|ing)?|vendor|dealer|marketplace|"
+            r"for sale|traffick(?:er|ing)?|distribution|distributor|supplier|"
+            r"available now|order now|dm to order)\b"
+        )
+        # Context must occur in the same identity field. Separate fields
+        # cannot be combined to manufacture promotional intent.
+        return any(trade.search(field) for field in NameFilter._identity_fields(text))
+
+    @staticmethod
+    def _phrase_matches(phrase: str, variants: list[str]) -> bool:
+        if not phrase:
+            return False
+        for value in variants:
+            padded = f" {value} "
+            tokens = value.split()
+            compacted = []
+            run = []
+            for token in tokens + [""]:
+                if len(token) == 1:
+                    run.append(token)
+                    continue
+                if len(run) >= 2:
+                    compacted.append("".join(run))
+                elif run:
+                    compacted.extend(run)
+                run = []
+                if token:
+                    compacted.append(token)
+            compacted_name = f" {' '.join(compacted)} "
+            if f" {phrase} " in padded or f" {phrase} " in compacted_name:
+                return True
+            if any("\u3400" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff" or "\uac00" <= ch <= "\ud7af" for ch in phrase):
                 if phrase in value:
                     return True
         return False

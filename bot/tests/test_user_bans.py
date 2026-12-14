@@ -126,7 +126,7 @@ def test_contextual_child_safety_trade_abbreviation_is_rejected_but_standalone_i
     ordinary = tmp_path / "blocked.txt"
     severe = tmp_path / "severe.txt"
     ordinary.write_text("", encoding="utf-8")
-    severe.write_text("csam\\n", encoding="utf-8")
+    severe.write_text("csam\n", encoding="utf-8")
     name_filter = NameFilter(str(ordinary), str(severe))
 
     trade_match = name_filter.severe_name_match("CP SELL")
@@ -143,7 +143,7 @@ async def test_profile_identity_context_catches_commercialised_child_safety_acro
     ordinary = tmp_path / "blocked.txt"
     severe = tmp_path / "severe.txt"
     ordinary.write_text("", encoding="utf-8")
-    severe.write_text("csam\\n", encoding="utf-8")
+    severe.write_text("csam\n", encoding="utf-8")
     pipeline = ModerationPipeline(NameFilter(str(ordinary), str(severe)), SafeAi())
     participants = ParticipantService(records, audit, pipeline)
 
@@ -163,7 +163,7 @@ async def test_standalone_ambiguous_acronym_is_not_severely_rejected(records, au
     ordinary = tmp_path / "blocked.txt"
     severe = tmp_path / "severe.txt"
     ordinary.write_text("", encoding="utf-8")
-    severe.write_text("csam\\n", encoding="utf-8")
+    severe.write_text("csam\n", encoding="utf-8")
     pipeline = ModerationPipeline(NameFilter(str(ordinary), str(severe)), SafeAi())
     participants = ParticipantService(records, audit, pipeline)
 
@@ -206,7 +206,7 @@ def test_ambiguous_single_word_is_review_only_but_clear_phrase_is_severe(tmp_pat
     ordinary = tmp_path / "blocked.txt"
     severe = tmp_path / "severe.txt"
     ordinary.write_text("", encoding="utf-8")
-    severe.write_text("cocaine\\ndrug dealer\\n", encoding="utf-8")
+    severe.write_text("cocaine\ndrug dealer\n", encoding="utf-8")
     name_filter = NameFilter(str(ordinary), str(severe))
 
     assert name_filter.severe_name_match("Cocaine") is None
@@ -220,12 +220,12 @@ def test_trade_context_must_be_in_same_identity_field(tmp_path):
     ordinary = tmp_path / "blocked.txt"
     severe = tmp_path / "severe.txt"
     ordinary.write_text("", encoding="utf-8")
-    severe.write_text("csam\\n", encoding="utf-8")
+    severe.write_text("csam\n", encoding="utf-8")
     name_filter = NameFilter(str(ordinary), str(severe))
 
-    mixed_fields = "Profile name: CP\\nUsername: seller\\nSubmitted entry name: Aarav"
+    mixed_fields = "Profile name: CP\nUsername: seller\nSubmitted entry name: Aarav"
     assert name_filter.severe_name_match(mixed_fields) is None
-    same_field = "Profile name: CP SELL\\nUsername: normaluser"
+    same_field = "Profile name: CP SELL\nUsername: normaluser"
     assert name_filter.severe_name_match(same_field) == "child safety trade-promotion category"
 
 
