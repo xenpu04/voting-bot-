@@ -253,7 +253,8 @@ async def test_premium_host_with_multiple_channels_is_asked_for_join_gate_channe
     # one more tap: same join-gate channel, or a different one.
     assert len(await giveaway_service.list_by_host(ALICE)) == 0
     text, markup = cq_update.callback_query.message.replies[0]
-    assert "ᴊᴏɪɴ-ɢᴀᴛᴇ" in text
+    from utils.small_caps import sc
+    assert sc("Join-Gate") in text
     assert context.user_data["gw_pending_host_channel_id"] == host_channel.id
 
     # Picking the OTHER channel as the join gate: hosted in one channel,

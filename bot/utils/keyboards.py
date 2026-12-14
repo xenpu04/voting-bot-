@@ -14,15 +14,14 @@ Color convention:
   every button blue. SUCCESS and DANGER are reserved for semantically matching
   actions. Exact colors can still vary by Telegram client and theme.
 
-Button LABEL TEXT also gets the premium Unicode bold-font treatment
-(utils/premium_style.py) — real different code points, renders correctly
-inside button labels on every client, with or without style support.
+Button LABEL TEXT uses the ZEVIX signature typeface from utils.small_caps.sc()
+(real Unicode code points, not a Telegram client-font setting), with or without
+custom emoji support.
 """
 from __future__ import annotations
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from security.callbacks import encode
 from utils.small_caps import sc
-from utils.premium_style import premium_font
 from utils.premium_emoji import icon_id_for
 
 PRIMARY = None        # ordinary navigation follows the Telegram client theme
@@ -122,42 +121,50 @@ def _plain_menu_url_btn(label: str, url: str, style: str | None = None) -> Inlin
         return InlineKeyboardButton(sc(label), url=url)
 
 
+def _webapp_btn(label: str, url: str) -> InlineKeyboardButton:
+    """Creator Studio button with the same premium icon fallback as other buttons."""
+    icon_id = icon_id_for(label)
+    label_text = label.split(" ", 1)[1] if icon_id and " " in label else label
+    kwargs = {"web_app": WebAppInfo(url=url)}
+    if icon_id:
+        kwargs["icon_custom_emoji_id"] = icon_id
+    try:
+        return InlineKeyboardButton(sc(label_text), **kwargs)
+    except TypeError:
+        kwargs.pop("icon_custom_emoji_id", None)
+        return InlineKeyboardButton(sc(label), **kwargs)
+
+
 def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> InlineKeyboardMarkup:
     """Public Bot actions with one unified Creator Studio entry point."""
     has_app = bool(webapp_url and webapp_url.startswith("https://"))
 
-    # Native Bot features stay together and remain usable without the Mini App.
-    # Text-only small-caps labels keep the home screen calm and consistent.
+    # Every visible action uses a mapped premium emoji where Telegram and
+    # the Owner's Premium entitlement allow it; _btn/_url_btn retain plain
+    # Unicode fallbacks so navigation never depends on premium support.
     rows = [
-        [_plain_menu_btn("GIVEAWAYS", encode("giveaways"), PRIMARY)],
-        [_plain_menu_btn("CHANNELS", encode("channels"), PRIMARY),
-         _plain_menu_btn("CONNECT", encode("ch_add"), PRIMARY)],
-        [_plain_menu_btn("DAILY REWARDS", encode("community", "daily"), PRIMARY),
-         _plain_menu_btn("MISSIONS", encode("community", "missions"), PRIMARY)],
-        [_plain_menu_btn("EARN PREM CREDIT", encode("community", "missions"), PRIMARY),
-         _plain_menu_btn("REFER & EARN", encode("community", "referral"), PRIMARY)],
-        [_plain_menu_btn("REFERRAL TOP", encode("community", "referral_top"), PRIMARY),
-         _plain_menu_btn("WALLET", encode("community", "wallet"), PRIMARY)],
-        [_plain_menu_btn("PREMIUM CREDIT REQUEST", encode("community", "request"), PRIMARY)],
-        [_plain_menu_url_btn("OFFICIAL CHANNEL", "https://t.me/growxchannel", SUCCESS),
-         _plain_menu_btn("OWNER INFO", encode("community", "owner_info"), PRIMARY)],
+        [_btn("🎁 GIVEAWAYS", encode("giveaways"), PRIMARY)],
+        [_btn("🔗 CHANNELS", encode("channels"), PRIMARY),
+         _btn("⚙️ CONNECT", encode("ch_add"), PRIMARY)],
+        [_btn("📅 DAILY REWARDS", encode("community", "daily"), PRIMARY),
+         _btn("🏆 MISSIONS", encode("community", "missions"), PRIMARY)],
+        [_btn("💎 EARN PREM CREDIT", encode("community", "missions"), PRIMARY),
+         _btn("🔁 REFER & EARN", encode("community", "referral"), PRIMARY)],
+        [_btn("📈 REFERRAL TOP", encode("community", "referral_top"), PRIMARY),
+         _btn("💰 WALLET", encode("community", "wallet"), PRIMARY)],
+        [_btn("💎 PREMIUM CREDIT REQUEST", encode("community", "request"), PRIMARY)],
+        [_url_btn("📢 OFFICIAL CHANNEL", "https://t.me/growxchannel", SUCCESS),
+         _btn("👑 OWNER INFO", encode("community", "owner_info"), PRIMARY)],
     ]
 
     # One clean entry point opens Creator Studio. Events, Plans, Profile,
     # Promo Codes, History, Requests and Features remain available inside it.
     if has_app:
-        rows.append([
-            InlineKeyboardButton(
-                premium_font("OPEN MINI APP"),
-                web_app=WebAppInfo(url=webapp_url),
-            )
-        ])
+        rows.append([_webapp_btn("🚀 OPEN MINI APP", webapp_url)])
     else:
-        rows.append([
-            _plain_menu_btn("OPEN MINI APP", encode("community", "miniapp_unavailable"), PRIMARY)
-        ])
+        rows.append([_btn("🚀 OPEN MINI APP", encode("community", "miniapp_unavailable"), PRIMARY)])
     if is_owner:
-        rows.append([_plain_menu_btn("OWNER PANEL", "owner_panel", PRIMARY)])
+        rows.append([_btn("👑 OWNER PANEL", "owner_panel", PRIMARY)])
     return InlineKeyboardMarkup(rows)
 
 def welcome_banner_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> InlineKeyboardMarkup:
@@ -186,6 +193,7 @@ def owner_panel_keyboard() -> InlineKeyboardMarkup:
         [_btn("🛡 Channel Moderation", "owner_panel:moderation", PRIMARY), _btn("🌟 Premium Emoji", "owner_panel:premiumemoji", PRIMARY)],
         [_btn("💎 Premium Plans", "owner_panel:plans", PRIMARY), _btn("🎟 Premium Access", "owner_panel:premium_access", PRIMARY)],
         [_btn("💠 Credit Requests", "owner_panel:credit_requests", PRIMARY)],
+        [_btn("🎁 REWARDS & MISSIONS", "owner_panel:rewards", PRIMARY)],
         [_btn("👑 Bot Admins", "owner_panel:bot_admins", PRIMARY), _btn("💳 Payment Admins", "owner_panel:payment_admins", PRIMARY)],
         [_btn("💰 Transactions", "owner_panel:transactions", PRIMARY), _btn("🔎 Voter Lookup", "owner_panel:voters", PRIMARY)],
         [_btn("📜 Audit Log", "owner_panel:audit", PRIMARY), _btn("🔐 Security Log", "owner_panel:security", PRIMARY)],
@@ -238,7 +246,7 @@ def vote_button(
     A callback fallback is retained only for isolated legacy/unit contexts
     that do not know the bot username.
     """
-    label = f"Vᴏᴛᴇ · {votes}"
+    label = f"{sc('VOTE')} · {votes}"
     if bot_username:
         username = bot_username.lstrip("@")
         url = f"https://t.me/{username}?start=vote_{participant_id}"

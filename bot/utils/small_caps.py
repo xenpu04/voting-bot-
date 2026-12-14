@@ -1,37 +1,39 @@
 """
 utils/small_caps.py
 
-PREMIUM FONT LAYER. sc() keeps its name and signature so every existing
-call site (buttons, labels, messages, headings) keeps working untouched,
-but it now renders static text in Unicode SMALL CAPS: ᴀʙᴄᴅᴇꜰɢ ʜɪᴊᴋʟᴍɴ ...
+ZEVIX SIGNATURE TYPOGRAPHY.
 
-These are real Unicode code points (not HTML/CSS), so they render the same
-in every Telegram client. Anything that is not a plain A-Z / a-z letter —
-digits, emoji, punctuation, Devanagari and other scripts — passes through
-untouched. Bot commands (/plans), @mentions, URLs, HTML tags and HTML
-entities (&amp;) are also left exactly as written so they keep working.
+sc() is the single shared text-style layer used by outgoing bot messages,
+captions, callback toasts and keyboard labels. It combines bold-serif
+uppercase glyphs with the distinctive Greek/Cyrillic/small-cap lowercase
+forms used in the requested ZEVIX wordmark. It is Unicode text, not a
+Telegram client font setting, so it is displayed consistently as text.
 
-Still safe to call on static labels only; dynamic values (usernames,
-ids, links) must never be passed through it.
+HTML tags/entities, commands, handles, URLs, code blocks and mixed
+letter/digit identifiers are preserved. Non-Latin scripts, punctuation
+and emoji pass through unchanged. Calling sc() more than once is safe.
 """
 from __future__ import annotations
 
 import re
 
-_SMALL = {
-    "a": "ᴀ", "b": "ʙ", "c": "ᴄ", "d": "ᴅ", "e": "ᴇ", "f": "ꜰ", "g": "ɢ",
-    "h": "ʜ", "i": "ɪ", "j": "ᴊ", "k": "ᴋ", "l": "ʟ", "m": "ᴍ", "n": "ɴ",
-    "o": "ᴏ", "p": "ᴘ", "q": "ǫ", "r": "ʀ", "s": "s", "t": "ᴛ", "u": "ᴜ",
-    "v": "ᴠ", "w": "ᴡ", "x": "x", "y": "ʏ", "z": "ᴢ",
+_BOLD_UPPER_START = 0x1D400
+_BOLD_DIGIT_START = 0x1D7CE
+
+_LOWER = {
+    "a": "α", "b": "ʙ", "c": "ᴄ", "d": "ᴅ", "e": "є", "f": "ғ",
+    "g": "ɢ", "h": "н", "i": "ɪ", "j": "ᴊ", "k": "ᴋ", "l": "ʟ",
+    "m": "ϻ", "n": "η", "o": "σ", "p": "ᴘ", "q": "ǫ", "r": "ʀ",
+    "s": "ѕ", "t": "ᴛ", "u": "υ", "v": "ν", "w": "ω", "x": "х",
+    "y": "у", "z": "ᴢ",
 }
 
-# Pieces that must NOT be restyled. Order matters (first match wins):
-#   1. <pre>/<code> blocks and tg://user mention links (ids, codes, names
-#      that must stay copyable / searchable / clickable as written)
-#   2. <tg-emoji> spans, HTML tags and HTML entities
-#   3. URLs, t.me / www links, e-mail / UPI-style handles, @mentions
-#   4. /commands (only when they start a word)
-#   5. mixed letter+digit tokens (ids / reference codes like PAY3F9A, GA12)
+# Text that must remain byte-for-byte unchanged:
+# 1. pre/code content and Telegram user-mention links
+# 2. emoji spans, HTML tags and entities
+# 3. URLs, t.me links, email addresses and @handles
+# 4. bot commands
+# 5. mixed alphanumeric IDs/codes (e.g. PAY3F9A, GA12)
 _KEEP = re.compile(
     r"(<(pre|code)\b[^>]*>.*?</\2>"
     r"|<a\s+[^>]*href=[\"']tg://[^>]*>.*?</a>"
@@ -49,23 +51,33 @@ _KEEP = re.compile(
 
 
 def _style(chunk: str) -> str:
-    return "".join(_SMALL.get(ch.lower(), ch) if ch.isascii() else ch for ch in chunk)
+    out: list[str] = []
+    for char in chunk:
+        if "A" <= char <= "Z":
+            out.append(chr(_BOLD_UPPER_START + ord(char) - ord("A")))
+        elif "a" <= char <= "z":
+            out.append(_LOWER[char])
+        elif "0" <= char <= "9":
+            out.append(chr(_BOLD_DIGIT_START + ord(char) - ord("0")))
+        else:
+            out.append(char)
+    return "".join(out)
 
 
 def sc(text: str) -> str:
-    """Small-caps lettering for every piece of visible text (idempotent)."""
+    """Render visible prose in the ZEVIX signature typeface, preserving markup."""
     if not text:
         return text
-    out = []
+    out: list[str] = []
     pos = 0
-    for m in _KEEP.finditer(text):
-        out.append(_style(text[pos:m.start()]))
-        out.append(m.group(0))
-        pos = m.end()
+    for match in _KEEP.finditer(text):
+        out.append(_style(text[pos:match.start()]))
+        out.append(match.group(0))
+        pos = match.end()
     out.append(_style(text[pos:]))
     return "".join(out)
 
 
 def display(text: str) -> str:
-    """Screen-title lettering — same small-caps face as everything else."""
+    """Screen-title lettering; deliberately identical to the shared style."""
     return sc(text)

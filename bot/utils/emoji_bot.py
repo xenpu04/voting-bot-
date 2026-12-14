@@ -88,6 +88,13 @@ def _is_html(parse_mode) -> bool:
     )
 
 
+def _emojify_outgoing(text):
+    """Upgrade user-visible HTML emoji, never machine-readable storage records."""
+    if not isinstance(text, str) or text.startswith(_STORAGE_PREFIX):
+        return text
+    return emojify_html(text)
+
+
 def _is_entity_error(exc: BadRequest) -> bool:
     """True for a BadRequest caused by a malformed/invalid message entity —
     e.g. "Entity_text_invalid" (the bug that crashed the giveaway wizard:
@@ -100,11 +107,33 @@ def _is_entity_error(exc: BadRequest) -> bool:
 
 
 def _font(text):
-    """Small-caps every outgoing text/caption, EXCEPT storage-channel
-    records (machine-read JSON/headers that must stay byte-exact)."""
+    """Apply the ZEVIX signature typeface to visible text/captions, except
+    storage-channel records (machine-read JSON/headers that stay byte-exact)."""
     if not isinstance(text, str) or text.startswith(_STORAGE_PREFIX):
         return text
     return sc(text)
+
+
+def _font_argument(args, kwargs, key: str, positional_index: int):
+    """Apply the shared typeface for either keyword- or positional-text calls."""
+    safe_args = list(args)
+    safe_kwargs = dict(kwargs)
+    if key in safe_kwargs:
+        safe_kwargs[key] = _font(safe_kwargs[key])
+    elif len(safe_args) > positional_index:
+        safe_args[positional_index] = _font(safe_args[positional_index])
+    return tuple(safe_args), safe_kwargs
+
+
+def _keywordize_text_argument(args, kwargs, key: str, positional_index: int):
+    """Move a final positional text argument to its keyword so HTML emoji
+    enhancement works for safe_edit() and other positional call sites.
+    Only do this when no optional positional arguments follow it."""
+    safe_args = list(args)
+    safe_kwargs = dict(kwargs)
+    if key not in safe_kwargs and len(safe_args) == positional_index + 1:
+        safe_kwargs[key] = safe_args.pop(positional_index)
+    return tuple(safe_args), safe_kwargs
 
 
 class PremiumEmojiBot(ExtBot):
@@ -143,88 +172,84 @@ class PremiumEmojiBot(ExtBot):
 
     async def send_message(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "text", 1)
+        args, kwargs = _keywordize_text_argument(args, kwargs, "text", 1)
         if premium_emojis_enabled() and "text" in kwargs and _is_html(kwargs.get("parse_mode")):
             original = kwargs["text"] = _font(kwargs["text"])
-            kwargs["text"] = emojify_html(original)
+            kwargs["text"] = _emojify_outgoing(original)
             return await self._call_emojified(super().send_message, kwargs, args, "text", original)
-        if "text" in kwargs:
-            kwargs["text"] = _font(kwargs["text"])
+        args, kwargs = _font_argument(args, kwargs, "text", 1)
         return await super().send_message(*args, **kwargs)
 
     async def edit_message_text(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "text", 0)
+        args, kwargs = _keywordize_text_argument(args, kwargs, "text", 0)
         if premium_emojis_enabled() and "text" in kwargs and _is_html(kwargs.get("parse_mode")):
             original = kwargs["text"] = _font(kwargs["text"])
-            kwargs["text"] = emojify_html(original)
+            kwargs["text"] = _emojify_outgoing(original)
             return await self._call_emojified(super().edit_message_text, kwargs, args, "text", original)
-        if "text" in kwargs:
-            kwargs["text"] = _font(kwargs["text"])
+        args, kwargs = _font_argument(args, kwargs, "text", 0)
         return await super().edit_message_text(*args, **kwargs)
 
     async def send_photo(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "caption", 2)
+        args, kwargs = _keywordize_text_argument(args, kwargs, "caption", 2)
         if premium_emojis_enabled() and "caption" in kwargs and _is_html(
             kwargs.get("parse_mode") or kwargs.get("caption_parse_mode")
         ):
             original = kwargs["caption"] = _font(kwargs["caption"])
-            kwargs["caption"] = emojify_html(original)
+            kwargs["caption"] = _emojify_outgoing(original)
             return await self._call_emojified(super().send_photo, kwargs, args, "caption", original)
-        if "caption" in kwargs:
-            kwargs["caption"] = _font(kwargs["caption"])
+        args, kwargs = _font_argument(args, kwargs, "caption", 2)
         return await super().send_photo(*args, **kwargs)
 
     async def edit_message_caption(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "caption", 0)
+        args, kwargs = _keywordize_text_argument(args, kwargs, "caption", 0)
         if premium_emojis_enabled() and "caption" in kwargs and _is_html(
             kwargs.get("parse_mode") or kwargs.get("caption_parse_mode")
         ):
             original = kwargs["caption"] = _font(kwargs["caption"])
-            kwargs["caption"] = emojify_html(original)
+            kwargs["caption"] = _emojify_outgoing(original)
             return await self._call_emojified(super().edit_message_caption, kwargs, args, "caption", original)
-        if "caption" in kwargs:
-            kwargs["caption"] = _font(kwargs["caption"])
+        args, kwargs = _font_argument(args, kwargs, "caption", 0)
         return await super().edit_message_caption(*args, **kwargs)
 
     async def send_document(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "caption", 2)
+        args, kwargs = _keywordize_text_argument(args, kwargs, "caption", 2)
         if premium_emojis_enabled() and "caption" in kwargs and _is_html(
             kwargs.get("parse_mode") or kwargs.get("caption_parse_mode")
         ):
             original = kwargs["caption"] = _font(kwargs["caption"])
-            kwargs["caption"] = emojify_html(original)
+            kwargs["caption"] = _emojify_outgoing(original)
             return await self._call_emojified(super().send_document, kwargs, args, "caption", original)
-        if "caption" in kwargs:
-            kwargs["caption"] = _font(kwargs["caption"])
+        args, kwargs = _font_argument(args, kwargs, "caption", 2)
         return await super().send_document(*args, **kwargs)
 
     async def answer_callback_query(self, *args, **kwargs):
         # Popup / toast text shown when a button is tapped.
         args, kwargs = _guard_argument(args, kwargs, "text", 1)
-        if "text" in kwargs:
-            kwargs["text"] = _font(kwargs["text"])
+        args, kwargs = _keywordize_text_argument(args, kwargs, "text", 1)
+        args, kwargs = _font_argument(args, kwargs, "text", 1)
         return await super().answer_callback_query(*args, **kwargs)
 
     async def send_video(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "caption", 6)
-        if "caption" in kwargs:
-            kwargs["caption"] = _font(kwargs["caption"])
+        args, kwargs = _font_argument(args, kwargs, "caption", 6)
         return await super().send_video(*args, **kwargs)
 
     async def send_animation(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "caption", 6)
-        if "caption" in kwargs:
-            kwargs["caption"] = _font(kwargs["caption"])
+        args, kwargs = _font_argument(args, kwargs, "caption", 6)
         return await super().send_animation(*args, **kwargs)
 
     async def send_audio(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "caption", 5)
-        if "caption" in kwargs:
-            kwargs["caption"] = _font(kwargs["caption"])
+        args, kwargs = _font_argument(args, kwargs, "caption", 5)
         return await super().send_audio(*args, **kwargs)
 
     async def send_voice(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "caption", 2)
-        if "caption" in kwargs:
-            kwargs["caption"] = _font(kwargs["caption"])
+        args, kwargs = _font_argument(args, kwargs, "caption", 2)
         return await super().send_voice(*args, **kwargs)
 

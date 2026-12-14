@@ -54,12 +54,12 @@ def test_full_keyboard_builds_without_crashing_on_old_library(monkeypatch):
     labels = [btn.text.casefold() for row in kb.inline_keyboard for btn in row]
     assert "owner_panel" not in callbacks
     from utils.small_caps import sc
-    assert any(sc("daily rewards").casefold() in label for label in labels)
-    assert any(sc("missions").casefold() in label for label in labels)
-    assert any(sc("earn prem credit").casefold() in label for label in labels)
-    assert any(sc("request").casefold() in label for label in labels)
-    assert any(sc("wallet").casefold() in label for label in labels)
-    assert any(sc("giveaways").casefold() in label for label in labels)
+    assert any(sc("DAILY REWARDS").casefold() in label for label in labels)
+    assert any(sc("MISSIONS").casefold() in label for label in labels)
+    assert any(sc("EARN PREM CREDIT").casefold() in label for label in labels)
+    assert any(sc("REQUEST").casefold() in label for label in labels)
+    assert any(sc("WALLET").casefold() in label for label in labels)
+    assert any(sc("GIVEAWAYS").casefold() in label for label in labels)
 
     owner_kb = keyboards.home_menu(is_owner=True)
     assert any(getattr(btn, "callback_data", None) == "owner_panel" for row in owner_kb.inline_keyboard for btn in row)
@@ -73,13 +73,13 @@ def test_full_keyboard_builds_without_crashing_on_old_library(monkeypatch):
 
 
 def test_home_menu_has_one_open_mini_app_entrypoint():
-    from utils.premium_style import premium_font
+    from utils.small_caps import sc
     kb = keyboards.home_menu("https://example.com/creator")
     all_buttons = [button for row in kb.inline_keyboard for button in row]
     app_buttons = [button for button in all_buttons if getattr(button, "web_app", None)]
 
     assert len(app_buttons) == 1
-    assert app_buttons[0].text == premium_font("OPEN MINI APP")
+    assert app_buttons[0].text in {sc("OPEN MINI APP"), sc("🚀 OPEN MINI APP")}
     assert app_buttons[0].web_app.url == "https://example.com/creator"
     labels = [button.text.casefold() for button in all_buttons]
     assert not any(
@@ -93,15 +93,112 @@ def test_home_menu_without_webapp_has_one_safe_fallback_button():
     kb = keyboards.home_menu()
     all_buttons = [button for row in kb.inline_keyboard for button in row]
     from utils.small_caps import sc
-    open_buttons = [button for button in all_buttons if sc("open mini app").casefold() == button.text.casefold()]
+    open_buttons = [button for button in all_buttons if button.text.casefold().endswith(sc("OPEN MINI APP").casefold())]
     assert len(open_buttons) == 1
     assert open_buttons[0].callback_data == encode("community", "miniapp_unavailable")
 
 
-def test_start_welcome_copy_uses_premium_typography_and_creator_credit():
+def test_start_welcome_copy_uses_signature_typeface_and_correct_developer_link():
     from utils.formatting import home_menu_text
+    from utils.small_caps import sc
     text = home_menu_text("Aarav")
-    assert "𝐖єʟᴄσϻє 𝐓σ 𝐏ʀєϻɪυϻ 𝐕σᴛє" in text
-    assert "𝐘συʀ 𝐒ϻαʀᴛ 𝐕σᴛɪηɢ 𝐏ʟαᴛғσʀϻ" in text
-    assert '<a href="https://t.me/FLEXSAMAY">𝐒αм𝐀у</a>' in text
+    assert f"<b>{sc('ZEVIX VOTING')}</b>" in text
+    assert f"{sc('YOUR GIVEAWAY SPACE')}" in text
+    assert '<a href="https://t.me/ur_GOJodaddy">− 𝐀𝐑𝐓𝐇𝐔𝐑 ♛</a>' in text
     assert "Aarav" in text
+    # The old sample copy must not be copied verbatim.
+    assert "𝐖єʟᴄσϻє 𝐓σ 𝐏ʀєϻɪυϻ 𝐕σᴛє" not in text
+
+
+def test_signature_typeface_preserves_markup_links_handles_and_commands():
+    from utils.small_caps import sc
+    raw = '<b>Welcome</b> @ur_GOJodaddy https://t.me/ur_GOJodaddy /start ID3F4'
+    styled = sc(raw)
+    assert "<b>" in styled and "</b>" in styled
+    assert "@ur_GOJodaddy" in styled
+    assert "https://t.me/ur_GOJodaddy" in styled
+    assert "/start" in styled
+    assert "ID3F4" in styled
+    assert sc(styled) == styled
+
+
+
+def test_font_argument_styles_positional_and_keyword_text():
+    from utils.emoji_bot import _font_argument
+    from utils.small_caps import sc
+
+    args, kwargs = _font_argument(("123", "A welcome message"), {}, "text", 1)
+    assert args == ("123", sc("A welcome message"))
+    assert kwargs == {}
+
+    args, kwargs = _font_argument((), {"text": "Another message"}, "text", 1)
+    assert args == ()
+    assert kwargs == {"text": sc("Another message")}
+
+
+def test_font_argument_leaves_storage_records_unchanged():
+    from utils.emoji_bot import _font_argument
+    raw = "<b>STORAGE_RECORD</b>\nTYPE: CONFIG"
+    args, kwargs = _font_argument(("123", raw), {}, "text", 1)
+    assert args[1] == raw
+
+
+
+def test_positional_html_text_is_keywordized_for_premium_emoji_upgrade():
+    from utils.emoji_bot import _keywordize_text_argument
+
+    args, kwargs = _keywordize_text_argument(("A welcome message",), {}, "text", 0)
+    assert args == ()
+    assert kwargs == {"text": "A welcome message"}
+
+    args, kwargs = _keywordize_text_argument(("123", "A welcome message"), {}, "text", 1)
+    assert args == ("123",)
+    assert kwargs == {"text": "A welcome message"}
+
+    # Keep following optional positional arguments in place; only typography
+    # can be applied in-place for this less-common compatibility form.
+    args, kwargs = _keywordize_text_argument(
+        ("123", "A welcome message", "thread-id"), {}, "text", 1
+    )
+    assert args == ("123", "A welcome message", "thread-id")
+    assert kwargs == {}
+
+
+
+def test_home_menu_uses_configured_premium_emoji_icons(monkeypatch):
+    from utils import premium_emoji
+
+    monkeypatch.setattr(premium_emoji, "_icons_supported", True)
+    monkeypatch.setattr(premium_emoji, "_premium_emojis_enabled", True)
+    kb = keyboards.home_menu()
+    from security.callbacks import encode
+    buttons = [button for row in kb.inline_keyboard for button in row]
+    giveaways = next(button for button in buttons if button.callback_data == encode("giveaways"))
+    assert giveaways.to_dict().get("icon_custom_emoji_id") == premium_emoji.PREMIUM_EMOJI_IDS["🎁"]
+
+
+
+def test_storage_record_bypasses_custom_emoji_conversion(monkeypatch):
+    from utils import premium_emoji
+    from utils.emoji_bot import _emojify_outgoing
+
+    monkeypatch.setattr(premium_emoji, "_premium_emojis_enabled", True)
+    raw = "<b>STORAGE_RECORD</b>\n{\"event\": \"✨ backup\"}"
+    assert _emojify_outgoing(raw) == raw
+
+    upgraded = _emojify_outgoing("<b>Welcome ✨</b>")
+    assert f'<tg-emoji emoji-id="{premium_emoji.PREMIUM_EMOJI_IDS["✨"]}">✨</tg-emoji>' in upgraded
+
+
+
+def test_premium_emoji_conversion_preserves_code_markup_and_urls(monkeypatch):
+    from utils import premium_emoji
+
+    monkeypatch.setattr(premium_emoji, "_premium_emojis_enabled", True)
+    original = '<code>✨ keep plain</code> https://example.com/✨ and ✨ visible'
+    upgraded = premium_emoji.emojify_html(original)
+    assert "<code>✨ keep plain</code>" in upgraded
+    assert "https://example.com/✨" in upgraded
+    assert upgraded.endswith(
+        f'<tg-emoji emoji-id="{premium_emoji.PREMIUM_EMOJI_IDS["✨"]}">✨</tg-emoji> visible'
+    )

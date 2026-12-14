@@ -30,7 +30,22 @@ from utils.keyboards import (
 )
 from utils.helpers import clear_awaiting_states
 from utils import premium_emoji
+from utils.small_caps import sc
 from handlers.community import owner_credit_requests_panel
+
+
+def _owner_button(label: str, callback_data: str) -> InlineKeyboardButton:
+    """Premium-icon-aware button for the few Owner controls built locally."""
+    icon_id = premium_emoji.icon_id_for(label)
+    visible_label = label.split(" ", 1)[1] if icon_id and " " in label else label
+    kwargs = {"callback_data": callback_data}
+    if icon_id:
+        kwargs["icon_custom_emoji_id"] = icon_id
+    try:
+        return InlineKeyboardButton(sc(visible_label), **kwargs)
+    except TypeError:
+        return InlineKeyboardButton(sc(label), callback_data=callback_data)
+
 
 HELP = (
     "👑 <b>ADMIN</b>\n\n"
@@ -41,6 +56,12 @@ HELP = (
     "<code>/admin moderation</code> — list channel post-scanning status\n"
     "<code>/admin moderation &lt;bootstrap|chat_id|@handle&gt; on|off</code>\n"
     "<code>/admin premiumemoji</code> — turn premium custom emoji on/off\n"
+    "<code>/admin rewards</code> — view reward settings (main Owner only)\n"
+    "<code>/admin rewards daily &lt;amount|on|off&gt;</code>\n"
+    "<code>/admin rewards referral &lt;amount|on|off&gt;</code>\n"
+    "<code>/admin rewards mission &lt;key&gt; &lt;amount|on|off&gt;</code>\n"
+    "<code>/admin rewards mission_label &lt;key&gt; &lt;label&gt;</code>\n"
+    "<code>/admin rewards premium_day &lt;credits&gt;</code> · <code>max_days &lt;1-30&gt;</code>\n"
     "<code>/admin plan create &lt;plan_id&gt; | &lt;name&gt; | &lt;days&gt; | &lt;price_inr&gt;</code>\n"
     "<code>/admin plan list</code> — view every plan, active or removed\n"
     "<code>/admin plan remove &lt;plan_id&gt;</code>\n"
@@ -217,7 +238,7 @@ class _OwnerPanelReply:
             )
         self.edited = True
         keyboard = kwargs.get("reply_markup")
-        back = InlineKeyboardButton("↩️ Owner Panel", callback_data="owner_panel")
+        back = _owner_button("↩️ OWNER PANEL", "owner_panel")
         if keyboard is None:
             kwargs["reply_markup"] = InlineKeyboardMarkup([[back]])
         else:
@@ -294,6 +315,8 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
             )
     elif action == "credit_requests":
         await owner_credit_requests_panel(panel_update.message, context)
+    elif action == "rewards":
+        await _community_rewards(panel_update, context, [])
     elif action == "transactions":
         await _transactions(panel_update, context, [])
     elif action == "voters":
@@ -350,7 +373,9 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     sub = args[0].lower()
     rest = args[1:]
 
-    if sub == "overview":
+    if sub == "rewards":
+        await _community_rewards(update, context, rest)
+    elif sub == "overview":
         await _overview(update, context)
     elif sub == "storage":
         await _storage(update, context)
@@ -435,7 +460,7 @@ def _premiumemoji_panel_text(enabled: bool) -> str:
 def _premiumemoji_panel_keyboard(enabled: bool) -> InlineKeyboardMarkup:
     action = "off" if enabled else "on"
     label = "🚫 Turn OFF" if enabled else "✅ Turn ON"
-    return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"admin_pemoji:{action}")]])
+    return InlineKeyboardMarkup([[_owner_button(label, f"admin_pemoji:{action}")]])
 
 
 async def premium_emoji_toggle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -467,6 +492,120 @@ async def premium_emoji_toggle_callback(update: Update, context: ContextTypes.DE
         reply_markup=_premiumemoji_panel_keyboard(enabled),
     )
     await query.answer("Premium emoji enabled." if enabled else "Premium emoji disabled.")
+
+
+async def _community_rewards(update, context, rest):
+    """Main-Owner-only editor for persistent community reward settings."""
+    if update.effective_user is None or int(update.effective_user.id) != int(CONFIG.owner_id):
+        await update.message.reply_text("Owner access only.")
+        return
+    if update.effective_chat is not None and update.effective_chat.type != "private":
+        await update.message.reply_text("Open the reward settings in the bot's private chat.")
+        return
+
+    service = context.bot_data.get("community_service")
+    if service is None:
+        await update.message.reply_text("Community reward service is not ready.")
+        return
+
+    try:
+        if rest:
+            command = str(rest[0]).strip().lower()
+            setting = None
+            value = None
+            mission_key = None
+
+            if command in {"daily", "referral"} and len(rest) == 2:
+                raw = str(rest[1]).strip().lower()
+                if command == "daily":
+                    setting = "daily_enabled" if raw in {"on", "off"} else "daily_reward"
+                else:
+                    setting = "referral_enabled" if raw in {"on", "off"} else "referral_reward"
+                value = raw
+            elif command == "mission" and len(rest) == 3:
+                mission_key = str(rest[1]).strip().lower()
+                raw = str(rest[2]).strip().lower()
+                setting = "mission_enabled" if raw in {"on", "off"} else "mission_reward"
+                value = raw
+            elif command == "mission_label" and len(rest) >= 3:
+                mission_key = str(rest[1]).strip().lower()
+                setting = "mission_label"
+                value = " ".join(rest[2:]).strip()
+            elif command == "premium_day" and len(rest) == 2:
+                setting, value = "premium_credits_per_day", rest[1]
+            elif command == "max_days" and len(rest) == 2:
+                setting, value = "premium_max_days", rest[1]
+            else:
+                await update.message.reply_text(
+                    "Invalid reward-setting command. Use /admin rewards to view all supported commands."
+                )
+                return
+
+            settings = await service.set_reward_setting(setting, value, mission_key)
+            audit = context.bot_data.get("audit_service")
+            if audit is not None:
+                try:
+                    await audit.log(
+                        "community_reward_setting_changed",
+                        int(update.effective_user.id),
+                        details={
+                            "setting": setting,
+                            "mission_key": mission_key,
+                            "value": value,
+                        },
+                    )
+                except Exception:
+                    # The configuration is already persisted; an audit mirror
+                    # failure must not falsely report that the setting failed.
+                    pass
+            await update.message.reply_text(
+                "Saved. The new reward configuration is active immediately and survives restarts.",
+                parse_mode="HTML",
+            )
+        else:
+            settings = await service.get_reward_settings()
+    except ValueError as exc:
+        await update.message.reply_text(f"Invalid value: {esc(str(exc))}")
+        return
+    except Exception:
+        # Don't leak internal storage or config details into the chat.
+        await update.message.reply_text("Could not update reward settings. No success was reported; check the bot audit/logs.")
+        raise
+
+    missions = settings["missions"]
+    lines = [
+        "✧ <b>COMMUNITY REWARDS & MISSIONS</b> ✧",
+        "",
+        f"Daily reward: <b>{settings['daily_reward']} credits</b> · {'ON' if settings['daily_enabled'] else 'OFF'}",
+        f"Referral reward: <b>{settings['referral_reward']} credits</b> · {'ON' if settings['referral_enabled'] else 'OFF'}",
+        f"Premium conversion: <b>{settings['premium_credits_per_day']} credits = 1 day</b>",
+        f"Maximum request: <b>{settings['premium_max_days']} days</b>",
+        "",
+        "<b>Mission settings</b>",
+    ]
+    for key, item in missions.items():
+        lines.append(
+            f"• <code>{esc(key)}</code> — {esc(item['label'])}: "
+            f"<b>{item['reward']} credits</b> · {'ON' if item['enabled'] else 'OFF'}"
+        )
+    lines.extend([
+        "",
+        "<b>Owner commands</b>",
+        "<code>/admin rewards daily 15</code> or <code>daily off</code>",
+        "<code>/admin rewards referral 30</code> or <code>referral off</code>",
+        "<code>/admin rewards mission first_entry 35</code>",
+        "<code>/admin rewards mission first_entry off</code>",
+        "<code>/admin rewards mission_label first_entry Your label</code>",
+        "<code>/admin rewards premium_day 120</code>",
+        "<code>/admin rewards max_days 14</code>",
+        "",
+        "Mission keys: <code>first_entry</code>, <code>first_vote</code>, "
+        "<code>first_giveaway</code>, <code>connect_channel</code>.",
+        "Amounts must be whole numbers within safe limits. Settings are saved persistently.",
+        "Turning referrals OFF blocks new attributions; already-attributed invitations may still qualify.",
+        "Changing a reward affects future claims only; existing credit transactions and submitted requests are not rewritten.",
+    ])
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
 
 async def _overview(update, context):

@@ -7,9 +7,8 @@ that's a real platform limitation, not something this file works around
 by lying about it. What it DOES do for a premium look, all fully
 supported everywhere:
 
-  - Headings rendered in real bold Unicode glyphs (utils/premium_style.py)
-    — a different technique from HTML <b> (which Telegram already applies
-    on top), giving section titles a distinct "wordmark" feel.
+  - Headings and all visible text use the shared ZEVIX signature typeface
+    (utils.small_caps.sc), preserving HTML tags, URLs, handles and code.
   - Consistent premium badges, dividers, and iconography.
   - Clean, consistent spacing and section structure on every screen.
 
@@ -135,7 +134,7 @@ def voting_details_text(
 def heading(icon: str, text: str, sub: str | None = None) -> str:
     """Standard section heading at the top of every screen (redesign:
     plain bold title, italic subtitle, progress-bar style divider).
-    esc() is applied to untrusted text; sc() is a plain passthrough now."""
+    esc() is applied to untrusted text, then display() styles the heading."""
     lines = [f"{tg_emoji(icon)}  <b>{esc(display(text.title()))}</b>"]
     if sub:
         lines.append(f"<i>{esc(sub)}</i>")
@@ -144,25 +143,21 @@ def heading(icon: str, text: str, sub: str | None = None) -> str:
 
 
 def home_menu_text(username: str) -> str:
-    """Premium /start welcome copy with a restrained, consistent font mix."""
+    """Original ZEVIX welcome copy; shared typography and mapped emoji apply globally."""
     name = esc(username) if username else "there"
     return (
-        "✨ <b>𝐖єʟᴄσϻє 𝐓σ 𝐏ʀєϻɪυϻ 𝐕σᴛє</b> ✨\n\n"
-        "╭━━━ 🗳️ <b>𝐘συʀ 𝐒ϻαʀᴛ 𝐕σᴛɪηɢ 𝐏ʟαᴛғσʀϻ</b> ━━━╮\n\n"
-        "📊 𝐂ʀєαᴛє 𝐏σʟʟѕ • 𝐋αυηᴄн 𝐂αϻᴘαɪɢηѕ\n"
-        "⚡ 𝐅αѕᴛ 𝐕σᴛɪηɢ • 𝐒ϻσσᴛн 𝐏єʀғσʀϻαηᴄє\n"
-        "🔐 𝐒ϻαʀᴛ 𝐂σηᴛʀσʟѕ • 𝐓ʀαηѕᴘαʀєηᴛ 𝐑єѕυʟᴛѕ\n"
-        "🏆 𝐋ɪᴠє 𝐒ᴛαᴛѕ • 𝐑αηᴋɪηɢѕ • 𝐈ηѕɪɢнᴛѕ\n"
-        "⚙️ 𝐏σωєʀғυʟ 𝐓σσʟѕ • 𝐒ɪϻᴘʟє 𝐂σηᴛʀσʟѕ\n\n"
-        "╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        "💫 <i>𝐄ᴠєʀʏ 𝐕σᴛє 𝐌αᴛᴛєʀѕ. 𝐄ᴠєʀʏ 𝐕σɪᴄє 𝐂συηᴛѕ.</i>\n\n"
-        "🚀 𝐒ϻαʀᴛєʀ 𝐏σʟʟѕ. 𝐁єᴛᴛєʀ 𝐄ηɢαɢєϻєηᴛ.\n\n"
-        f"👋 𝐖єʟᴄσϻє, <b>{name}</b>!\n"
-        "👇 𝐂нσσѕє 𝐘συʀ 𝐎ᴘᴛɪση 𝐀ηᴅ 𝐆єᴛ 𝐒ᴛαʀᴛєᴅ!\n\n"
-        "⏤͟͞𝐃єᴠєʟσᴘєᴅ 𝐁ʏ "
-        '<a href="https://t.me/FLEXSAMAY">𝐒αм𝐀у</a>'
+        f"✨ <b>{sc('ZEVIX VOTING')}</b> ✨\n\n"
+        f"╭─── 🗳 <b>{sc('YOUR GIVEAWAY SPACE')}</b> ───╮\n"
+        f"🎁 {sc('Create and manage giveaways')}\n"
+        f"🔗 {sc('Bring your channels together')}\n"
+        f"📊 {sc('Review entries and follow live votes')}\n"
+        f"⚙️ {sc('Keep every tool within reach')}\n"
+        f"╰────────────────────────────╯\n\n"
+        f"👋 {sc('Welcome')}, <b>{name}</b>.\n"
+        f"👇 {sc('Choose a section below and make your next move.')}\n\n"
+        f"⏤͟͞{sc('Developed by')} "
+        '<a href="https://t.me/ur_GOJodaddy">− 𝐀𝐑𝐓𝐇𝐔𝐑 ♛</a>'
     )
-
 
 # Set once at startup (main.post_init) so the card header can link to the bot.
 _BOT_USERNAME: str = ""
