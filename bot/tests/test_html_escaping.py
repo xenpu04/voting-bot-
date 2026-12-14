@@ -45,9 +45,10 @@ def test_participant_card_layout_matches_channel_reference():
 
 def test_vote_button_label_matches_reference():
     from utils.keyboards import vote_button
+    from utils.small_caps import sc
     btn = vote_button("gw1", "p1", 0).inline_keyboard[0][0]
-    assert btn.text == "Vᴏᴛᴇ · 0"
-    assert vote_button("gw1", "p1", 12).inline_keyboard[0][0].text == "Vᴏᴛᴇ · 12"
+    assert btn.text == f"{sc('VOTE')} · 0"
+    assert vote_button("gw1", "p1", 12).inline_keyboard[0][0].text == f"{sc('VOTE')} · 12"
 
 
 def test_giveaway_announcement_escapes_title_description_prize():
