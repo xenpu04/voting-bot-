@@ -245,9 +245,9 @@ class NameFilter:
                 # A non-spaced CJK phrase is still a phrase, not a standalone
                 # everyday word. Keep those explicit multi-character rules.
                 is_cjk_phrase = any(
-                    "\\u3400" <= ch <= "\\u9fff"
-                    or "\\u3040" <= ch <= "\\u30ff"
-                    or "\\uac00" <= ch <= "\\ud7af"
+                    0x3400 <= ord(ch) <= 0x9FFF
+                    or 0x3040 <= ord(ch) <= 0x30FF
+                    or 0xAC00 <= ord(ch) <= 0xD7AF
                     for ch in term
                 )
                 # The explicit child-safety acronym remains a high-risk hit;
