@@ -240,9 +240,10 @@ class CommunityService:
         return created
 
     async def qualify_referral(self, referred_user_id: int) -> bool:
+        # Existing, already-attributed referrals remain valid when new
+        # referral registration is paused. The ON/OFF switch prevents new
+        # attributions; it does not retroactively erase an invite.
         settings = await self.get_reward_settings()
-        if not settings["referral_enabled"]:
-            return False
         referral = await self.records.find_one("REFERRAL", referred_user_id=int(referred_user_id))
         if referral is None:
             return False
