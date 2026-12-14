@@ -82,7 +82,7 @@ from handlers.giveaway import my_giveaways_cmd
 from handlers.giveaway_wizard import (
     start_wizard, host_channel_selected_callback,
     join_channel_same_callback, join_channel_selected_callback,
-    giveaway_setup_mode_callback, giveaway_skip_callback,
+    giveaway_setup_mode_callback, self_vote_setting_callback, giveaway_skip_callback,
     giveaway_back_callback, giveaway_back_join_channel_callback,
     multi_vote_setting_callback, handle_giveaway_details_text, cancel_giveaway_setup,
 )
@@ -94,7 +94,7 @@ from handlers.channel import (
     handle_channel_input_text, remove_channel_start_callback, remove_channel_confirm_callback,
     channels_cmd,
 )
-from handlers.voting import publish_cmd, vote_callback, vote_confirm_callback
+from handlers.voting import publish_cmd, vote_callback, vote_confirm_callback, vote_membership_check_callback
 from handlers.host import (
     dashboard_cmd, addvote_cmd, removevote_cmd, undo_cmd, end_cmd, export_cmd, votingdetails_cmd,
     tie_pick_callback, tie_confirm_callback, dashboard_action_callback, imageprotection_cmd,
@@ -675,6 +675,7 @@ def build_application() -> Application:
     app.add_handler(CallbackQueryHandler(join_channel_same_callback, pattern=r"^gw_join_same(:|$)"))
     app.add_handler(CallbackQueryHandler(join_channel_selected_callback, pattern=r"^gw_join_pick(:|$)"))
     app.add_handler(CallbackQueryHandler(giveaway_setup_mode_callback, pattern=r"^gw_setup_mode(:|$)"))
+    app.add_handler(CallbackQueryHandler(self_vote_setting_callback, pattern=r"^gw_self_vote(:|$)"))
     app.add_handler(CallbackQueryHandler(giveaway_skip_callback, pattern=r"^gw_skip(:|$)"))
     app.add_handler(CallbackQueryHandler(giveaway_back_callback, pattern=r"^gw_back(:|$)"))
     app.add_handler(CallbackQueryHandler(giveaway_back_join_channel_callback, pattern=r"^gw_back_join$"))
@@ -687,6 +688,7 @@ def build_application() -> Application:
     app.add_handler(CallbackQueryHandler(resubmit_callback, pattern=r"^resubmit(:|$)"))
     app.add_handler(CallbackQueryHandler(review_callback, pattern=r"^review_(ok|no)(:|$)"))
     app.add_handler(CallbackQueryHandler(photo_review_callback, pattern=r"^photo_(ok|no)(:|$)"))
+    app.add_handler(CallbackQueryHandler(vote_membership_check_callback, pattern=r"^vote_membership(:|$)"))
     app.add_handler(CallbackQueryHandler(vote_confirm_callback, pattern=r"^vote_confirm(:|$)"))
     app.add_handler(CallbackQueryHandler(vote_callback, pattern=r"^vote(:|$)"))
     app.add_handler(CallbackQueryHandler(plan_selected_callback, pattern=r"^plan(:|$)"))
