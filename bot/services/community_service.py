@@ -192,7 +192,10 @@ class CommunityService:
         if not 1 <= days <= MAX_PREMIUM_REQUEST_DAYS:
             return False, f"Choose between 1 and {MAX_PREMIUM_REQUEST_DAYS} days.", None
         async with self._lock:
-            pending = await self.records.find("PREMIUM_CREDIT_REQUEST", user_id=int(user_id), status="pending")
+            pending = [
+                row for row in await self.records.list("PREMIUM_CREDIT_REQUEST", status="pending")
+                if int(row.data.get("user_id", 0)) == int(user_id)
+            ]
             if pending:
                 return False, "You already have a request awaiting Owner review.", pending[0]
             needed = days * CREDITS_PER_PREMIUM_DAY
