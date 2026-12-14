@@ -171,6 +171,7 @@ def test_home_menu_uses_configured_premium_emoji_icons(monkeypatch):
     monkeypatch.setattr(premium_emoji, "_icons_supported", True)
     monkeypatch.setattr(premium_emoji, "_premium_emojis_enabled", True)
     kb = keyboards.home_menu()
+    from security.callbacks import encode
     buttons = [button for row in kb.inline_keyboard for button in row]
-    giveaways = next(button for button in buttons if button.callback_data and "GIVEAWAYS" in button.text)
+    giveaways = next(button for button in buttons if button.callback_data == encode("giveaways"))
     assert giveaways.to_dict().get("icon_custom_emoji_id") == premium_emoji.PREMIUM_EMOJI_IDS["🎁"]
