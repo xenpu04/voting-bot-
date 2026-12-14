@@ -143,7 +143,7 @@ async def restore_backup_document(update: Update, context: ContextTypes.DEFAULT_
         # the checkpoint. restore_backup() also preserves the old snapshot.
         await storage.stop()
         writer_stopped = True
-        restore_result = backup.restore_backup(temp_path, overwrite=True)
+        backup.restore_backup(temp_path, overwrite=True)
         load_result = await storage.rebuild_indexes()
 
         audit = context.bot_data.get("audit_service")
@@ -809,12 +809,6 @@ async def _backup_dashboard(update, context, rest):
             "will be preserved before the imported snapshot replaces it.",
             parse_mode="HTML",
         )
-        return
-    status = backup.status()
-    if rest and rest[0].lower() == "now":
-    backup = context.bot_data.get("backup_service")
-    if backup is None:
-        await update.message.reply_text("Encrypted backup service is not initialized.")
         return
     status = backup.status()
     if rest and rest[0].lower() == "now":
