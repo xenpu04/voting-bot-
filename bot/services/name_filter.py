@@ -235,16 +235,16 @@ class NameFilter:
         fields = self._identity_fields(name)
         if not fields:
             return None
-        trade_context = self._explicit_trade_context(name)
         for field in fields:
             variants = self._variants(field)
             normalized = variants[0] if variants else ""
+            trade_context = self._explicit_trade_context(field)
             if re.search(r"(?<![a-z0-9])cp(?![a-z0-9])", normalized) and trade_context:
                 return "child safety trade-promotion category"
             for term in sorted(self._permanent_ban_terms, key=len, reverse=True):
-                # A single word can be a name, topic or acronym. It requires
-                # explicit trade context before deterministic rejection.
-                if len(term.split()) < 2 and not trade_context:
+                # The explicit child-safety acronym remains a high-risk hit;
+                # other standalone terms need context and otherwise route to review.
+                if len(term.split()) < 2 and term != "csam" and not trade_context:
                     continue
                 if self._phrase_matches(term, variants):
                     return term

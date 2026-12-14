@@ -49,10 +49,20 @@ class ModerationPipeline:
             category = self.name_filter.category_for_match(severe_match)
             return ModerationOutcome.SEVERE_REJECT, category
 
-        classification, reason = await self.ai.classify_name(name)
+        review_match = (
+            self.name_filter.review_rule_match(name)
+            if hasattr(self.name_filter, "review_rule_match") else None
+        )
+        ai_input = (
+            self.name_filter.moderation_context(name)
+            if hasattr(self.name_filter, "moderation_context") else name
+        )
+        classification, reason = await self.ai.classify_name(ai_input)
         if classification in (Classification.SEVERE_REJECT, Classification.PERMANENT_BAN):
             return ModerationOutcome.SEVERE_REJECT, reason
         if classification == Classification.SAFE:
+            if review_match:
+                return ModerationOutcome.MANUAL_REVIEW, "An ambiguous or closely matching term needs human review"
             return ModerationOutcome.APPROVE, reason
         if classification == Classification.REJECT:
             return ModerationOutcome.REJECT, reason
