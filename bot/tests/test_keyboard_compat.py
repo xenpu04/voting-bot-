@@ -162,3 +162,15 @@ def test_positional_html_text_is_keywordized_for_premium_emoji_upgrade():
     )
     assert args == ("123", "A welcome message", "thread-id")
     assert kwargs == {}
+
+
+
+def test_home_menu_uses_configured_premium_emoji_icons(monkeypatch):
+    from utils import premium_emoji
+
+    monkeypatch.setattr(premium_emoji, "_icons_supported", True)
+    monkeypatch.setattr(premium_emoji, "_premium_emojis_enabled", True)
+    kb = keyboards.home_menu()
+    buttons = [button for row in kb.inline_keyboard for button in row]
+    giveaways = next(button for button in buttons if button.callback_data and "GIVEAWAYS" in button.text)
+    assert giveaways.to_dict().get("icon_custom_emoji_id") == premium_emoji.PREMIUM_EMOJI_IDS["🎁"]
