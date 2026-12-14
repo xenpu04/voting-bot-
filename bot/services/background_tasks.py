@@ -128,6 +128,92 @@ async def job_membership_monitor(context: ContextTypes.DEFAULT_TYPE):
                 continue
 
 
+async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
+    """Retry only provider-capacity/network holds; true ambiguity stays human-reviewed."""
+    participant_service = context.bot_data.get("participant_service")
+    if participant_service is None:
+        return
+    try:
+        updates = await participant_service.retry_capacity_limited_reviews(limit=2)
+    except Exception:
+        logger.exception("Deferred participant-name moderation retry failed")
+        return
+
+    creator_sync = context.bot_data.get("creator_sync")
+    contestant_service = context.bot_data.get("contestant_service")
+    community = context.bot_data.get("community_service")
+    owner_id = context.bot_data.get("owner_id")
+
+    from types import SimpleNamespace
+    for participant, status in updates:
+        telegram_id = int(participant.data.get("telegram_id", 0) or 0)
+        giveaway_id = str(participant.data.get("giveaway_id") or "")
+        giveaway_service = context.bot_data.get("giveaway_service")
+        giveaway = await giveaway_service.get(giveaway_id) if giveaway_service and giveaway_id else None
+        giveaway_title = str(giveaway.data.get("title") or "Giveaway") if giveaway else "Giveaway"
+
+        user_stub = SimpleNamespace(
+            id=telegram_id,
+            username=participant.data.get("username"),
+            full_name="Telegram user",
+        )
+        if creator_sync is not None:
+            try:
+                await creator_sync.enqueue_participant(giveaway_id, participant, user_stub, status)
+            except Exception:
+                logger.warning("Creator participant sync failed after moderation re-check")
+
+        if status == "approved":
+            if contestant_service is not None:
+                try:
+                    await contestant_service.publish_if_needed(context.bot, giveaway_id, participant.id)
+                except Exception:
+                    logger.exception("Approved contestant publish failed after moderation re-check")
+            if community is not None:
+                try:
+                    await community.qualify_referral(telegram_id)
+                    await community.claim_mission(telegram_id, "first_entry")
+                except Exception:
+                    pass
+            message = (
+                f"✅ Your entry for <b>{esc(giveaway_title)}</b> has been approved "
+                "after an automatic safety re-check. Your voting card is now available."
+            )
+        else:
+            message = (
+                f"❌ Your entry for <b>{esc(giveaway_title)}</b> could not be approved "
+                "after an automatic safety re-check. Please use the entry's Resubmit option "
+                "with a different display name."
+            )
+            if status == "severe_rejected" and owner_id:
+                try:
+                    await context.bot.send_message(
+                        chat_id=owner_id,
+                        text=(
+                            "🚨 <b>HIGH-RISK NAME-MODERATION RESULT</b>\n\n"
+                            f"Giveaway: {esc(giveaway_title)}\n"
+                            f"Giveaway ID: <code>{esc(giveaway_id)}</code>\n"
+                            f"Participant ID: <code>{esc(participant.id)}</code>\n"
+                            f"Telegram ID: <code>{telegram_id}</code>\n"
+                            "Action: entry rejected only; account not banned or blocked."
+                        ),
+                        parse_mode="HTML",
+                    )
+                except Exception:
+                    logger.warning("Could not deliver deferred severe-moderation alert to Owner")
+
+        if telegram_id:
+            try:
+                await context.bot.send_message(
+                    chat_id=telegram_id,
+                    text=message,
+                    parse_mode="HTML",
+                )
+            except Exception:
+                # A user may have blocked the Bot or closed the DM.
+                pass
+
+
 async def job_premium_expiry(context: ContextTypes.DEFAULT_TYPE):
     premium_service = context.bot_data["premium_service"]
     notifications = context.bot_data["notifications"]
@@ -184,6 +270,7 @@ def register_jobs(application) -> None:
     # The storage snapshot is restored in post_init before jobs are registered.
     # This first sweep resumes overdue auto-end decisions shortly after restart.
     jq.run_repeating(job_auto_end_giveaways, interval=60, first=5, name="auto_end_giveaways")
+    jq.run_repeating(job_retry_name_moderation, interval=60, first=20, name="retry_name_moderation_capacity")
     jq.run_repeating(job_membership_monitor, interval=300, first=30, name="membership_monitor")
     jq.run_repeating(job_premium_expiry, interval=3600, first=60, name="premium_expiry")
     jq.run_repeating(job_premium_expiry_warnings, interval=21600, first=90, name="premium_expiry_warnings")
