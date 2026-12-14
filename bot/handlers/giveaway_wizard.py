@@ -51,6 +51,22 @@ _PREVIOUS_STEP = {
 }
 
 
+def _channel_session_is_current(context: ContextTypes.DEFAULT_TYPE, session_key: str | None) -> bool:
+    """Validate the channel picker token and its 30-minute lifetime."""
+    created_at = float(context.user_data.get("gw_channel_session_created_at", 0) or 0)
+    valid = bool(
+        session_key
+        and session_key == context.user_data.get("gw_channel_session")
+        and created_at > 0
+        and time.time() - created_at <= 1800
+    )
+    if not valid and session_key == context.user_data.get("gw_channel_session"):
+        context.user_data.pop("gw_channel_session", None)
+        context.user_data.pop("gw_channel_session_created_at", None)
+        context.user_data.pop("gw_pending_host_channel_id", None)
+    return valid
+
+
 def _resolve_channel_id(giveaway_service: GiveawayService):
     """Legacy single-channel fallback for isolated tests only."""
     target = CONFIG.voting_channel
@@ -171,6 +187,7 @@ async def _finish_creation(
     context.user_data.pop("gw_pending_create", None)
     context.user_data.pop("gw_pending_host_channel_id", None)
     context.user_data.pop("gw_channel_session", None)
+    context.user_data.pop("gw_channel_session_created_at", None)
     creation_key = uuid.uuid4().hex
     context.user_data["gw_pending_create"] = {
         "host_id": int(user.id),
@@ -421,6 +438,7 @@ async def giveaway_back_callback(update: Update, context: ContextTypes.DEFAULT_T
         context.user_data.pop("gw_pending_create", None)
         channel_session = uuid.uuid4().hex
         context.user_data["gw_channel_session"] = channel_session
+        context.user_data["gw_channel_session_created_at"] = time.time()
         await query.answer()
         await query.message.reply_text(
             host_pick_channel_text(),
@@ -461,7 +479,7 @@ async def giveaway_back_join_channel_callback(update: Update, context: ContextTy
         channel_service is None
         or not channel_record_id
         or not session_key
-        or session_key != context.user_data.get("gw_channel_session")
+        or not _channel_session_is_current(context, session_key)
     ):
         await query.answer("This channel selection has expired. Start again.", show_alert=True)
         context.user_data.pop("gw_pending_host_channel_id", None)
@@ -672,6 +690,7 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("gw_pending_create", None)
     context.user_data.pop("gw_pending_host_channel_id", None)
     context.user_data.pop("gw_channel_session", None)
+    context.user_data.pop("gw_channel_session_created_at", None)
     channel_service = context.bot_data.get("channel_service")
 
     if channel_service is None:
@@ -757,8 +776,7 @@ async def join_channel_same_callback(update: Update, context: ContextTypes.DEFAU
         query.message is None
         or query.message.chat.type != "private"
         or user is None
-        or not session_key
-        or session_key != context.user_data.get("gw_channel_session")
+        or not _channel_session_is_current(context, session_key)
     ):
         await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
         return
