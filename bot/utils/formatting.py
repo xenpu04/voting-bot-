@@ -7,9 +7,8 @@ that's a real platform limitation, not something this file works around
 by lying about it. What it DOES do for a premium look, all fully
 supported everywhere:
 
-  - Headings rendered in real bold Unicode glyphs (utils/premium_style.py)
-    — a different technique from HTML <b> (which Telegram already applies
-    on top), giving section titles a distinct "wordmark" feel.
+  - Headings and all visible text use the shared ZEVIX signature typeface
+    (utils.small_caps.sc), preserving HTML tags, URLs, handles and code.
   - Consistent premium badges, dividers, and iconography.
   - Clean, consistent spacing and section structure on every screen.
 
