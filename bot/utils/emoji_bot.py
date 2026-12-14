@@ -100,8 +100,8 @@ def _is_entity_error(exc: BadRequest) -> bool:
 
 
 def _font(text):
-    """Small-caps every outgoing text/caption, EXCEPT storage-channel
-    records (machine-read JSON/headers that must stay byte-exact)."""
+    """Apply the ZEVIX signature typeface to visible text/captions, except
+    storage-channel records (machine-read JSON/headers that stay byte-exact)."""
     if not isinstance(text, str) or text.startswith(_STORAGE_PREFIX):
         return text
     return sc(text)
