@@ -177,28 +177,40 @@ def _card_header() -> str:
     return "<b>Z Ξ V I X Network</b>"
 
 
-def participant_card(name: str, telegram_id: int, votes: int, disqualified: bool = False) -> str:
-    """Contestant card posted in the voting channel — plain message (no
-    quote block), laid out exactly like the reference screenshot:
+def participant_card(
+    name: str,
+    telegram_id: int,
+    votes: int,
+    disqualified: bool = False,
+    channel_url: str | None = None,
+    channel_title: str | None = None,
+) -> str:
+    """Participant card with a source-channel link when Telegram exposes one.
 
-        😎 <b>Nᴀᴍᴇ: <name></b>
-        ❤️ <b>ID:</b> <id>
+    The inline Vote button next to this card opens the participant's voting
+    deep-link. Private channel links are only shown when an existing usable
+    invite URL is exposed; no invite links are created or rotated here.
+    """
+    channel_label = esc(channel_title or "Open channel")
+    if channel_url and str(channel_url).startswith("https://t.me/"):
+        channel_line = f'🔗 <b>Channel:</b> <a href="{esc(channel_url)}">{channel_label}</a>\\n'
+    elif channel_title:
+        channel_line = f"🔗 <b>Channel:</b> {channel_label}\\n"
+    else:
+        channel_line = ""
 
-    The live vote count lives on the Vote button (utils/keyboards.vote_button),
-    so the body stays static.
-
-    disqualified=True: name struck through with <s> and a 🚫 banner."""
     if disqualified:
         return (
-            f"🚫 <b>DISQUALIFIED</b>\n"
-            f"😎 <b>Name:</b> <s>{esc(name)}</s>\n"
+            f"🚫 <b>DISQUALIFIED</b>\\n"
+            f"{channel_line}"
+            f"😎 <b>Name:</b> <s>{esc(name)}</s>\\n"
             f"💌 <b>ID:</b> <code>{telegram_id}</code>"
         )
     return (
-        f"😎 <b>Nᴀᴍᴇ: {esc(name)}</b>\n"
+        f"{channel_line}"
+        f"😎 <b>Nᴀᴍᴇ: {esc(name)}</b>\\n"
         f"❤️ <b>ID:</b> <code>{telegram_id}</code>"
     )
-
 
 def giveaway_announcement(title: str, description: str, prize: str, min_votes: int,
                            max_winners: int, giveaway_id: str) -> str:
