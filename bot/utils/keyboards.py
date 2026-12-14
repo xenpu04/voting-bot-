@@ -223,12 +223,38 @@ def back_home() -> InlineKeyboardMarkup:
 
 
 
-def multi_vote_mode_keyboard() -> InlineKeyboardMarkup:
-    """Host chooses the voting rule for this new giveaway only."""
+def giveaway_setup_mode_keyboard() -> InlineKeyboardMarkup:
+    """Choose full details or a fast, manually-ended share-link giveaway."""
     return InlineKeyboardMarkup([
-        [_btn("Multi voting · ON", encode("gw_multi", "on"), SUCCESS)],
-        [_btn("Multi voting · OFF", encode("gw_multi", "off"), PRIMARY)],
-        [_btn("Cancel setup", encode("gw_cancel"), DANGER)],
+        [_btn("🧾 FULL SETUP", encode("gw_setup_mode", "full"), SUCCESS)],
+        [_btn("⚡ QUICK LINK · MANUAL END", encode("gw_setup_mode", "quick"), PRIMARY)],
+        [_btn("↩️ BACK TO CHANNELS", encode("gw_back", "setup_mode"), PRIMARY)],
+        [_btn("✖️ CANCEL SETUP", encode("gw_cancel", "setup_mode"), DANGER)],
+    ])
+
+
+def giveaway_step_keyboard(step: str) -> InlineKeyboardMarkup:
+    """Optional fields can be skipped; every step can go back or cancel."""
+    optional = {"description", "prize", "duration", "min_votes", "max_winners"}
+    rows = []
+    if step in optional:
+        rows.append([_btn("⏭ SKIP THIS STEP", encode("gw_skip", step), SUCCESS)])
+    rows.append([
+        _btn("↩️ BACK", encode("gw_back", step), PRIMARY),
+        _btn("✖️ CANCEL", encode("gw_cancel", step), DANGER),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+def multi_vote_mode_keyboard() -> InlineKeyboardMarkup:
+    """Host chooses the voting rule for this giveaway, with a back path."""
+    return InlineKeyboardMarkup([
+        [_btn("🔁 MULTI VOTING · ON", encode("gw_multi", "on"), SUCCESS)],
+        [_btn("1️⃣ ONE VOTE TOTAL · OFF", encode("gw_multi", "off"), PRIMARY)],
+        [
+            _btn("↩️ BACK", encode("gw_back", "voting"), PRIMARY),
+            _btn("✖️ CANCEL", encode("gw_cancel", "voting"), DANGER),
+        ],
     ])
 
 
@@ -474,16 +500,13 @@ def host_channel_picker_keyboard(channels, active_id: str | None) -> InlineKeybo
 
 
 def join_channel_picker_keyboard(other_channels) -> InlineKeyboardMarkup:
-    """Premium-only step: choose the join-gate channel for this one
-    giveaway. 'other_channels' is every owned channel EXCLUDING the one
-    just picked as the host channel — that one is always reachable via
-    the 'Same as hosting channel' row instead, so it's never listed
-    twice."""
+    """Premium-only join-gate picker, with a safe path back to host selection."""
     rows = [[_btn("✅ Same as hosting channel", encode("gw_join_same"), SUCCESS)]]
     for c in other_channels:
         label = c.data.get("title", "Untitled")
         rows.append([_btn(label, encode("gw_join_pick", c.id), PRIMARY)])
-    rows.append([_btn("🏠 Back to Menu", encode("home"))])
+    rows.append([_btn("↩️ BACK TO HOST CHANNEL", encode("gw_back_join"), PRIMARY)])
+    rows.append([_btn("✖️ CANCEL SETUP", encode("gw_cancel"), DANGER)])
     return InlineKeyboardMarkup(rows)
 
 
