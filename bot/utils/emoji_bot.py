@@ -88,6 +88,13 @@ def _is_html(parse_mode) -> bool:
     )
 
 
+def _emojify_outgoing(text):
+    """Upgrade user-visible HTML emoji, never machine-readable storage records."""
+    if not isinstance(text, str) or text.startswith(_STORAGE_PREFIX):
+        return text
+    return emojify_html(text)
+
+
 def _is_entity_error(exc: BadRequest) -> bool:
     """True for a BadRequest caused by a malformed/invalid message entity —
     e.g. "Entity_text_invalid" (the bug that crashed the giveaway wizard:
@@ -168,7 +175,7 @@ class PremiumEmojiBot(ExtBot):
         args, kwargs = _keywordize_text_argument(args, kwargs, "text", 1)
         if premium_emojis_enabled() and "text" in kwargs and _is_html(kwargs.get("parse_mode")):
             original = kwargs["text"] = _font(kwargs["text"])
-            kwargs["text"] = emojify_html(original)
+            kwargs["text"] = _emojify_outgoing(original)
             return await self._call_emojified(super().send_message, kwargs, args, "text", original)
         args, kwargs = _font_argument(args, kwargs, "text", 1)
         return await super().send_message(*args, **kwargs)
@@ -178,7 +185,7 @@ class PremiumEmojiBot(ExtBot):
         args, kwargs = _keywordize_text_argument(args, kwargs, "text", 0)
         if premium_emojis_enabled() and "text" in kwargs and _is_html(kwargs.get("parse_mode")):
             original = kwargs["text"] = _font(kwargs["text"])
-            kwargs["text"] = emojify_html(original)
+            kwargs["text"] = _emojify_outgoing(original)
             return await self._call_emojified(super().edit_message_text, kwargs, args, "text", original)
         args, kwargs = _font_argument(args, kwargs, "text", 0)
         return await super().edit_message_text(*args, **kwargs)
@@ -190,7 +197,7 @@ class PremiumEmojiBot(ExtBot):
             kwargs.get("parse_mode") or kwargs.get("caption_parse_mode")
         ):
             original = kwargs["caption"] = _font(kwargs["caption"])
-            kwargs["caption"] = emojify_html(original)
+            kwargs["caption"] = _emojify_outgoing(original)
             return await self._call_emojified(super().send_photo, kwargs, args, "caption", original)
         args, kwargs = _font_argument(args, kwargs, "caption", 2)
         return await super().send_photo(*args, **kwargs)
@@ -202,7 +209,7 @@ class PremiumEmojiBot(ExtBot):
             kwargs.get("parse_mode") or kwargs.get("caption_parse_mode")
         ):
             original = kwargs["caption"] = _font(kwargs["caption"])
-            kwargs["caption"] = emojify_html(original)
+            kwargs["caption"] = _emojify_outgoing(original)
             return await self._call_emojified(super().edit_message_caption, kwargs, args, "caption", original)
         args, kwargs = _font_argument(args, kwargs, "caption", 0)
         return await super().edit_message_caption(*args, **kwargs)
@@ -214,7 +221,7 @@ class PremiumEmojiBot(ExtBot):
             kwargs.get("parse_mode") or kwargs.get("caption_parse_mode")
         ):
             original = kwargs["caption"] = _font(kwargs["caption"])
-            kwargs["caption"] = emojify_html(original)
+            kwargs["caption"] = _emojify_outgoing(original)
             return await self._call_emojified(super().send_document, kwargs, args, "caption", original)
         args, kwargs = _font_argument(args, kwargs, "caption", 2)
         return await super().send_document(*args, **kwargs)
