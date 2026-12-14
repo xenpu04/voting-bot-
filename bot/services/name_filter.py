@@ -69,22 +69,26 @@ def _normalize(text: str) -> str:
 
 
 def _normalize_rule_text(text: str) -> str:
-    """Canonical, name-preserving normalization for deterministic matching."""
+    """Canonical, script-aware normalization for deterministic matching."""
     text = _normalize(text)
     decomposed = unicodedata.normalize("NFKD", text)
     kept: list[str] = []
     for ch in decomposed:
         if unicodedata.category(ch) == "Mn":
-            name = unicodedata.name(ch, "")
-            if "LATIN" in name:
+            previous_name = unicodedata.name(kept[-1], "") if kept else ""
+            # Latin accents and Arabic vocalization marks are optional for
+            # matching. Marks in Cyrillic, Greek, Indic and other scripts are
+            # preserved so distinct letters/names do not collapse.
+            if "LATIN" in previous_name or "ARABIC" in previous_name:
                 continue
         kept.append(ch)
-    text = "".join(kept).replace("ـ", "")
+    text = unicodedata.normalize("NFC", "".join(kept)).replace("ـ", "")
     text = "".join(
         ch if (ch.isalnum() or unicodedata.category(ch).startswith("M")) else " "
         for ch in text
     )
-    return re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\s+", " ", text).strip()
+    return unicodedata.normalize("NFC", text)
 
 
 def _url_probe(text: str) -> str:
