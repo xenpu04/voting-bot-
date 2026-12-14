@@ -182,7 +182,18 @@ class AiModerationService:
         # Reserve the request slot before awaiting network I/O so concurrent
         # entrants cannot all pass the same per-minute check.
         self._name_request_times.append(now)
-        submitted_name_json = json.dumps(name, ensure_ascii=False)
+        # The pipeline passes a JSON object containing original fields and
+        # detection-only variants. Preserve it as an object instead of
+        # double-encoding it as one quoted string. Legacy callers still pass
+        # a plain string and remain supported.
+        try:
+            parsed_input = json.loads(name) if isinstance(name, str) else name
+        except (TypeError, json.JSONDecodeError):
+            parsed_input = None
+        if isinstance(parsed_input, dict) and isinstance(parsed_input.get("identity_fields"), list):
+            submitted_name_json = json.dumps(parsed_input, ensure_ascii=False)
+        else:
+            submitted_name_json = json.dumps(name, ensure_ascii=False)
         tried: list = []
         while True:
             try:
