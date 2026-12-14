@@ -306,9 +306,9 @@ textarea{resize:vertical;min-height:120px;line-height:1.6}
 
 /* Compact interface language controls */
 .language-control{display:flex;align-items:center;gap:5px;padding:4px;border:1px solid var(--line,#2a2740);border-radius:12px;background:rgba(255,255,255,.025)}
-.language-control select{max-width:125px;min-width:88px;height:34px;padding:0 24px 0 9px;border:0;border-radius:8px;background:transparent;color:var(--text,#e9f1eb);font:inherit;font-size:12px;outline:none}
+.language-control select{max-width:125px;min-width:88px;height:34px;padding:0 24px 0 9px;border:0;border-radius:8px;background:transparent;color:var(--text,#f2eff9);font:inherit;font-size:12px;outline:none}
 .language-control select:disabled{opacity:.56;cursor:not-allowed}
-.language-control option{background:#151321;color:#e9f1eb}
+.language-control option{background:#151321;color:#f2eff9}
 .language-retry{width:32px;height:32px;display:grid;place-items:center;border:0;border-radius:8px;background:rgba(255,255,255,.06);color:var(--muted,#b2adc4);font-size:20px;cursor:pointer;transition:transform .25s ease,background .2s ease,color .2s ease}
 .language-retry:hover{background:rgba(201,167,238,.12);color:var(--accent,#d9c2f2);transform:rotate(45deg)}
 .language-retry:disabled{opacity:.5;cursor:wait}

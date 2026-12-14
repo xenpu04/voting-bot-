@@ -123,6 +123,8 @@ def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> Inlin
         [_btn("REFERRAL TOP", encode("community", "referral_top"), PRIMARY),
          _btn("WALLET", encode("community", "wallet"), PRIMARY)],
         [_btn("PREMIUM CREDIT REQUEST", encode("community", "request"), PRIMARY)],
+        [_url_btn("OFFICIAL CHANNEL", "https://t.me/growxchannel", PRIMARY),
+         _btn("OWNER INFO", encode("community", "owner_info"), PRIMARY)],
     ]
 
     # Every Web App button is consecutive in one dedicated Creator Studio block.
@@ -133,8 +135,6 @@ def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> Inlin
         [mini("MY HISTORY", "activity", encode("community", "history")),
          mini("REQUEST", "support", "unavailable")],
         [mini("FEATURES", "features", "unavailable")],
-        [_url_btn("OFFICIAL CHANNEL", "https://t.me/growxchannel", PRIMARY),
-         _btn("OWNER INFO", encode("community", "owner_info"), PRIMARY)],
     ])
     if is_owner:
         rows.append([_btn("OWNER PANEL", "owner_panel", PRIMARY)])
