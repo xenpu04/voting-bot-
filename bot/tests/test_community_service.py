@@ -66,3 +66,73 @@ async def test_premium_credit_request_requires_owner_approval_and_debits_only_af
     assert premium.calls[0]["duration_days"] == 2
     assert await service.balance(456) == 100
     assert "200 credits debited" in message
+
+
+
+@pytest.mark.asyncio
+async def test_owner_reward_settings_persist_and_apply_to_future_claims(records):
+    service = CommunityService(records, timezone_name="Asia/Kolkata")
+    await service.set_reward_setting("daily_reward", 17)
+    await service.set_reward_setting("mission_reward", 42, "first_entry")
+    await service.set_reward_setting("mission_label", "First verified entry", "first_entry")
+    await service.set_reward_setting("premium_credits_per_day", 150)
+    await service.set_reward_setting("premium_max_days", 12)
+
+    # A fresh service instance simulates a process restart over the same
+    # persistent records store.
+    restored = CommunityService(records, timezone_name="Asia/Kolkata")
+    settings = await restored.get_reward_settings()
+    assert settings["daily_reward"] == 17
+    assert settings["missions"]["first_entry"]["reward"] == 42
+    assert settings["missions"]["first_entry"]["label"] == "First verified entry"
+    assert settings["premium_credits_per_day"] == 150
+    assert settings["premium_max_days"] == 12
+
+    created, balance, _ = await restored.claim_daily(701)
+    assert created is True
+    assert balance == 17
+
+    await records.save("PARTICIPANT", {"telegram_id": 702, "giveaway_id": "g2"}, status="approved")
+    claimed, _, balance = await restored.claim_mission(702, "first_entry")
+    assert claimed is True
+    assert balance == 42
+
+    await restored._post_credit(703, 1000, "fixture:premium", "Fixture Premium balance")
+    ok, _, request = await restored.create_premium_request(703, 2)
+    assert ok is True
+    assert request.data["credits"] == 300
+
+
+@pytest.mark.asyncio
+async def test_owner_reward_toggles_block_new_claims_and_attributions(records):
+    service = CommunityService(records, timezone_name="Asia/Kolkata")
+    await service.set_reward_setting("daily_enabled", "off")
+    created, balance, _ = await service.claim_daily(801)
+    assert created is False
+    assert balance == 0
+
+    await service.set_reward_setting("mission_enabled", "off", "first_entry")
+    await records.save("PARTICIPANT", {"telegram_id": 802, "giveaway_id": "g3"}, status="approved")
+    claimed, message, balance = await service.claim_mission(802, "first_entry")
+    assert claimed is False
+    assert "unavailable" in message.lower()
+    assert balance == 0
+
+    await records.save("BOT_USER", {"user_id": 803}, status="active")
+    await service.set_reward_setting("referral_enabled", "off")
+    assert await service.register_referral(803, 804) is False
+
+
+@pytest.mark.asyncio
+async def test_reward_settings_reject_unsafe_or_unknown_values(records):
+    service = CommunityService(records, timezone_name="Asia/Kolkata")
+    with pytest.raises(ValueError):
+        await service.set_reward_setting("daily_reward", 0)
+    with pytest.raises(ValueError):
+        await service.set_reward_setting("premium_max_days", 31)
+    with pytest.raises(ValueError):
+        await service.set_reward_setting("mission_enabled", "maybe", "first_entry")
+    with pytest.raises(ValueError):
+        await service.set_reward_setting("mission_reward", 50, "unknown")
+    with pytest.raises(ValueError):
+        await service.set_reward_setting("mission_label", "x", "first_entry")
