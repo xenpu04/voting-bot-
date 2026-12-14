@@ -149,6 +149,8 @@ async def test_manual_review_decision_wins_over_deferred_automatic_retry(records
 
     manual = await ps.decide_review(record.id, reviewer_id=9001, decision="rejected", reason="Reviewed")
     assert manual.status == "rejected"
+    assert manual.data["moderation_retry_pending"] is False
+    assert manual.data["moderation_retry_input"] == ""
 
     results = await ps.retry_capacity_limited_reviews(now=record.data["moderation_retry_after"] + 1)
     assert results == []
