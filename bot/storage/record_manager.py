@@ -42,10 +42,8 @@ class RecordManager:
         return await self.storage.list_records(type_, status=status)
 
     async def find(self, type_: str, **field_equals) -> list[Record]:
-        def pred(r: Record) -> bool:
-            return all(r.data.get(k) == v for k, v in field_equals.items())
-        return await self.storage.search_records(type_, pred)
+        return await self.storage.find_records(type_, field_equals)
 
     async def find_one(self, type_: str, **field_equals) -> Record | None:
-        results = await self.find(type_, **field_equals)
+        results = await self.storage.find_records(type_, field_equals, limit=1)
         return results[0] if results else None

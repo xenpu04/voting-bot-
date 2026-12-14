@@ -124,7 +124,7 @@
     if(page==="activity")loadActivity(true);
     if(page==="features")loadFeatures();
     if(page==="support")loadSupport();
-    if(page==="owner"&&state.owner){loadOwnerOverview();loadOwnerSupport();loadAudit();}
+    if(page==="owner"&&state.owner){loadOwnerOverview();loadOwnerChats();loadOwnerChannels();loadOwnerSupport();loadAudit();}
     if(page==="premium")renderPremium();
     window.scrollTo({top:0,behavior:"smooth"});
   }
@@ -324,7 +324,20 @@
     state.activityHasMore=!!data.has_more;
     if(rows.length) {
       const wrap=document.createElement("div"); wrap.className="activity-items";
-      wrap.innerHTML=rows.map(item=>`<article class="activity-row"><div><strong>${escapeHtml(item.title||item.giveaway_id)}</strong><small>${escapeHtml(item.channel_username?`@${item.channel_username}`:"Channel not recorded")} · ${escapeHtml(dateLabel(item.joined_at))}</small></div><div class="activity-result">${escapeHtml(outcome(item.outcome))}</div><div class="activity-votes"><strong>${formatNumber(item.votes_received)}</strong><small>votes received</small></div><button class="button button-quiet" data-votes="${escapeHtml(item.giveaway_id)}">View voters</button></article>`).join("");
+      wrap.innerHTML=rows.map(item=>{
+        const moderationLabels={approved:"Approved",manual_review:"Manual review",pending:"Pending",rejected:"Rejected"};
+        const moderationStatus=moderationLabels[item.name_moderation_status]||"Not recorded";
+        return `<article class="activity-row">
+          <div><strong>${escapeHtml(item.title||item.giveaway_id)}</strong>
+            <small>Submitted name: ${escapeHtml(item.display_name||"Not recorded")}</small>
+            <small>Entry reference: ${escapeHtml(item.participant_id||"Unavailable")} · ${escapeHtml(moderationStatus)}</small>
+            <small>${escapeHtml(item.channel_username?`@${item.channel_username}`:"Channel not recorded")} · ${escapeHtml(dateLabel(item.joined_at))}</small>
+          </div>
+          <div class="activity-result">${escapeHtml(outcome(item.outcome))}</div>
+          <div class="activity-votes"><strong>${formatNumber(item.votes_received)}</strong><small>votes received</small></div>
+          <button class="button button-quiet" data-votes="${escapeHtml(item.giveaway_id)}">View voters</button>
+        </article>`;
+      }).join("");
       $("activityList").appendChild(wrap);
       wrap.querySelectorAll("[data-votes]").forEach(btn=>btn.addEventListener("click",()=>loadVoteDetails(btn.dataset.votes)));
     }
@@ -410,11 +423,79 @@
       await loadIdentity();
     } catch(err) {$("promoMessage").textContent=err.message||"Promo code could not be redeemed.";}
   }
+
+  async function loadOwnerChats() {
+    if(!state.owner)return;
+    const list=$("ownerChatsList");
+    try {
+      const rows=await api("/api/master/chats?limit=400");
+      list.innerHTML=rows.length?rows.map(chat=>{
+        const permissionNames={
+          can_manage_chat:"Manage chat",can_change_info:"Change info",can_post_messages:"Post messages",
+          can_edit_messages:"Edit messages",can_delete_messages:"Delete messages",can_invite_users:"Invite users",
+          can_restrict_members:"Restrict members",can_pin_messages:"Pin messages",can_manage_topics:"Manage topics",
+          can_promote_members:"Promote admins",can_manage_video_chats:"Manage video chats",
+          can_send_messages:"Send messages",can_send_photos:"Send photos",can_send_videos:"Send videos",
+          can_send_documents:"Send documents"
+        };
+        const permissions=Object.entries(chat.permissions||{}).filter(([,enabled])=>enabled).map(([key])=>permissionNames[key]||key.replaceAll("_"," "));
+        const status=chat.bot_is_present?(chat.bot_is_admin?"Bot admin":"Bot member"):"Bot removed";
+        return `<article class="support-row">
+          <div><strong>${escapeHtml(chat.title||"Untitled chat")}</strong>
+            <small>${escapeHtml(chat.chat_type)} · Chat ID <code>${escapeHtml(chat.chat_id)}</code> · ${escapeHtml(chat.username?`@${chat.username}`:"No public username")}</small>
+            <small>Bot status: ${escapeHtml(chat.bot_status)} · Members: ${formatNumber(chat.member_count)}</small>
+            <small>Rights: ${escapeHtml(permissions.length?permissions.join(" · "):"No admin permissions recorded")}</small>
+            <small>Last observed: ${escapeHtml(dateLabel(chat.last_observed_at))} · Event actor ID: ${escapeHtml(chat.last_actor_telegram_user_id||"Unavailable")}</small>
+          </div>${statusPill(chat.bot_is_present?(chat.bot_is_admin?"administrator":"member"):"removed")}
+        </article>`;
+      }).join(""):emptyState("No chats observed yet","Add the Bot to a group or channel. Telegram membership updates will populate this list after the Bot is started.","users");
+    } catch(err) {
+      list.innerHTML=emptyState("Observed chat inventory unavailable",err.message||"Try again later.","users");
+    }
+  }
+  async function loadOwnerChannels() {
+    if(!state.owner)return;
+    const list=$("ownerChannelsList");
+    try {
+      const rows=await api("/api/master/channels?limit=200");
+      list.innerHTML=rows.length?rows.map(c=>`<article class="support-row">
+        <div><strong>${escapeHtml(c.title||"Untitled channel")}</strong>
+          <small>${escapeHtml(c.username?`@${c.username}`:c.chat_id)} · ${escapeHtml(c.chat_type||"channel")} · Chat ID ${escapeHtml(c.chat_id)}</small>
+          <small>Creator: ${escapeHtml(c.creator_name||"Creator")} · Telegram ID ${escapeHtml(c.creator_telegram_user_id)}</small>
+          <small>Updated ${escapeHtml(dateLabel(c.updated_at))}</small>
+        </div>${statusPill(c.status)}
+      </article>`).join(""):emptyState("No synced channels","Channels appear after the Bot verifies and syncs them to Creator.","radio");
+    } catch(err) {
+      list.innerHTML=emptyState("Channel inventory unavailable",err.message||"Try again later.","radio");
+    }
+  }
+  async function grantPremium(event) {
+    event.preventDefault();
+    if(!state.owner)return;
+    const form=event.currentTarget;
+    const payload=Object.fromEntries(new FormData(form).entries());
+    payload.days=Number(payload.days);
+    const message=$("grantPremiumMessage");
+    const button=form.querySelector('button[type="submit"]');
+    button.disabled=true;
+    message.textContent="Applying Premium entitlement…";
+    try {
+      const result=await api("/api/master/premium/grant",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+      message.textContent=`Premium enabled until ${dateLabel(result.premium_until)} for Creator ${result.creator_id}.`;
+      toast("Premium access granted.","success");
+      await loadOwnerOverview();
+    } catch(err) {
+      message.textContent=err.message||"Premium grant failed.";
+    } finally {
+      button.disabled=false;
+    }
+  }
   async function loadOwnerOverview() {
     if(!state.owner)return;
     try {
       const d=await api("/api/master/overview");
       setText("ownerCreators",formatNumber(d.creators));setText("ownerBots",formatNumber(d.active_bots));setText("ownerCampaigns",formatNumber(d.public_live_giveaways));setText("ownerPremium",formatNumber(d.premium_accounts));
+      setText("ownerChannels",formatNumber(d.connected_channels));setText("ownerTrackedChats",formatNumber(d.tracked_chats));setText("ownerActiveChats",formatNumber(d.active_tracked_chats));setText("ownerAdminChats",formatNumber(d.admin_tracked_chats));setText("ownerSupportOpen",formatNumber(d.open_support_tickets));setText("ownerPendingReviews",formatNumber(d.pending_name_reviews));
     } catch(err) { toast(err.message||"Owner overview unavailable.","error");}
   }
   async function loadOwnerSupport() {
@@ -448,6 +529,9 @@
   }
   function bindForms() {
     $("supportForm").addEventListener("submit",submitSupport);
+    $("grantPremiumForm").addEventListener("submit",grantPremium);
+    $("refreshOwnerChannels").addEventListener("click",loadOwnerChannels);
+    $("refreshOwnerChats").addEventListener("click",loadOwnerChats);
     $("connectBotForm").addEventListener("submit",connectSeparateBot);
     $("refreshBot").addEventListener("click",loadActiveBot);
     $("promoForm").addEventListener("submit",redeemPromo);
@@ -577,7 +661,7 @@
     const ok=await loadIdentity();
     if(ok){
       await Promise.allSettled([loadOverview(),loadCampaigns(),loadChannels(),loadActivity(true),loadFeatures(),loadSupport()]);
-      if(state.owner)await Promise.allSettled([loadOwnerOverview(),loadOwnerSupport(),loadAudit()]);
+      if(state.owner)await Promise.allSettled([loadOwnerOverview(),loadOwnerChats(),loadOwnerChannels(),loadOwnerSupport(),loadAudit()]);
     } else {
       ["metricGiveaways","metricParticipants","metricChannels","metricPlan","activityEntries","activityWins","activityNotWon","activityVotes"].forEach(id=>setText(id,"—"));
       $("overviewCampaigns").innerHTML=emptyState("Creator profile not detected","Open ZEVIX Creator from the Telegram bot menu to load your account.","layers");

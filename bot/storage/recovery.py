@@ -51,3 +51,28 @@ async def safe_boot(storage, owner_notifier=None, backup_service=None) -> dict:
                 "an EMPTY index. Check logs and /admin -> Storage."
             )
         return {"loaded": 0, "corrupt": 0, "fatal": str(e)}
+
+
+
+class ActiveGiveawayRestoreRequired(RuntimeError):
+    """Raised when a guarded migration has no recovered active giveaway."""
+
+
+def ensure_active_giveaway_restore(
+    active_giveaways,
+    *,
+    required: bool,
+    expected_count: int | None = None,
+) -> None:
+    """Prevent polling when active giveaways are missing or count differs."""
+    actual_count = len(active_giveaways)
+    if required and actual_count == 0:
+        raise ActiveGiveawayRestoreRequired(
+            "REQUIRE_ACTIVE_GIVEAWAY_RESTORE is enabled, but no active giveaway "
+            "was recovered. Restore the verified persistent snapshot or encrypted backup."
+        )
+    if expected_count is not None and actual_count != expected_count:
+        raise ActiveGiveawayRestoreRequired(
+            f"Expected {expected_count} active giveaway(s), but recovered {actual_count}. "
+            "Polling remains blocked to protect existing campaigns."
+        )

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from telegram import Bot, User
 
 from utils.formatting import esc
+from utils.keyboards import review_buttons
 
 logger = logging.getLogger("moderation_event_notifier")
 
@@ -100,7 +101,7 @@ class ModerationEventNotifier:
             f"🕒 <b>Time:</b> {esc(self._now())}"
         )
 
-    async def _send_owner_and_shared(self, owner_text: str, shared_text: str) -> None:
+    async def _send_owner_and_shared(self, owner_text: str, shared_text: str, reply_markup=None) -> None:
         # If the configured log destination is the Owner's private chat,
         # send only the detailed Owner version once.
         destinations: list[tuple[int, str]] = []
@@ -114,6 +115,7 @@ class ModerationEventNotifier:
                     text=text,
                     parse_mode="HTML",
                     disable_web_page_preview=True,
+                    reply_markup=reply_markup,
                 )
             except Exception as exc:
                 logger.warning("Moderation alert could not be delivered to configured destination %s: %s", destination, exc)
@@ -153,6 +155,7 @@ class ModerationEventNotifier:
         giveaway_id: str,
         giveaway_title: str,
         submitted_name: str,
+        participant_id: str,
         category: str = "Ambiguous display-name safety category",
     ) -> None:
         action = "Entry held for human review; account is not banned or blocked."
@@ -173,7 +176,11 @@ class ModerationEventNotifier:
             severity="MANUAL REVIEW REQUIRED",
             action_text=action,
         )
-        await self._send_owner_and_shared(owner_text, shared_text)
+        await self._send_owner_and_shared(
+            owner_text,
+            shared_text,
+            reply_markup=review_buttons(participant_id),
+        )
 
     async def notify_manual_name_rejection(
         self,

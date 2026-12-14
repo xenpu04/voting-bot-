@@ -21,8 +21,11 @@ from telegram.ext import (
     TypeHandler,
     ApplicationHandlerStop,
     AIORateLimiter,
+    ChatMemberHandler,
 )
 from telegram.request import HTTPXRequest
+
+from services.user_update_processor import UserKeyedUpdateProcessor
 
 from config import CONFIG
 from utils.logging import setup_logging
@@ -33,7 +36,7 @@ from utils.emoji_bot import PremiumEmojiBot, set_outbound_name_filter
 
 from storage.telegram_storage import TelegramStorage
 from storage.record_manager import RecordManager
-from storage.recovery import safe_boot
+from storage.recovery import safe_boot, ensure_active_giveaway_restore, ActiveGiveawayRestoreRequired
 from storage.cache import RateLimiter
 
 from services.api_pool import ApiKeyPool, is_valid_groq_key_format
@@ -69,6 +72,7 @@ from security.permissions import Permissions
 from services.bot_settings import BotSettingsService
 
 from handlers.start import start_cmd, home_callback, giveaways_menu_callback, profile_menu_callback, check_membership_callback
+from handlers.chat_tracking import track_my_chat_member
 from handlers.giveaway import my_giveaways_cmd
 from handlers.giveaway_wizard import (
     start_wizard, host_channel_selected_callback,
@@ -234,11 +238,33 @@ async def post_init(application: Application) -> None:
         "owner_id": CONFIG.owner_id,
     })
 
+    active_giveaways = await giveaway_service.list_active()
+    try:
+        ensure_active_giveaway_restore(
+            active_giveaways,
+            required=CONFIG.require_active_giveaway_restore,
+            expected_count=(
+                CONFIG.expected_active_giveaway_count
+                if CONFIG.expected_active_giveaway_count >= 0 else None
+            ),
+        )
+    except ActiveGiveawayRestoreRequired as exc:
+        await notify_owner(
+            "🚨 <b>STARTUP BLOCKED — RESTORE REQUIRED</b>\\n\\n"
+            f"{esc(str(exc))}\\n\\n"
+            "The Bot has not started polling. Restore the verified snapshot/backup "
+            "and confirm the expected active giveaway count before retrying."
+        )
+        try:
+            await creator_sync.close()
+        finally:
+            await storage.stop()
+        raise
+
     register_jobs(application)
     # Telegram account capability and owner preference are separate switches:
     # this probe checks account support; BotSettingsService controls ON/OFF.
     await _probe_premium_icon_support(bot)
-    active_giveaways = await giveaway_service.list_active()
     logger.info(
         "Startup complete. Storage: %s; records restored: %d; active giveaways resumed: %d; payments: %s; premium emoji: %s",
         storage.health(), recovery_result.get("loaded", 0), len(active_giveaways),
@@ -565,6 +591,8 @@ def build_application() -> Application:
     app = (
         ApplicationBuilder()
         .token(CONFIG.bot_token)
+        .update_queue(asyncio.Queue(maxsize=CONFIG.update_queue_size))
+        .concurrent_updates(UserKeyedUpdateProcessor(CONFIG.update_concurrency, queue_size=CONFIG.update_queue_size))
         .request(HTTPXRequest(**request_kwargs))
         .get_updates_request(HTTPXRequest(**get_updates_kwargs))
         .rate_limiter(AIORateLimiter(overall_max_rate=25, group_max_rate=0, max_retries=3))
@@ -608,6 +636,10 @@ def build_application() -> Application:
     app.add_handler(CallbackQueryHandler(premium_emoji_toggle_callback, pattern=r"^admin_pemoji:(on|off)$"))
     app.add_handler(CommandHandler("channels", channels_cmd))
     app.add_handler(CommandHandler(["broadcast", "boadcast"], broadcast_cmd))
+
+    # Record Bot additions, removals and administrator-right changes in chats.
+    # Only MY_CHAT_MEMBER is subscribed here; this is not a member directory.
+    app.add_handler(ChatMemberHandler(track_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
 
     # Callback queries (button presses) — routed by action prefix
     app.add_handler(CallbackQueryHandler(home_callback, pattern=r"^home(:|$)"))

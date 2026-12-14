@@ -37,6 +37,8 @@ Required variables:
 | `GROQ_NAME_MODERATION_MODEL` | Optional; default `openai/gpt-oss-safeguard-20b`; currently preview-tier, confirm account access and pricing |
 | `GROQ_IMAGE_MODERATION_MODEL` | Optional; default `qwen/qwen3.8-27b`. Confirm preview-model access and pricing before enabling photo moderation |
 | `PAYMENTS_ENABLED` | `false` |
+| `REQUIRE_ACTIVE_GIVEAWAY_RESTORE` | `true` only for production cutover; keep false for an empty test bot |
+| `EXPECTED_ACTIVE_GIVEAWAY_COUNT` | Exact active-campaign count recorded from old Bot immediately before cutover; otherwise `-1` |
 | `BACKUP_ENCRYPTION_KEY` | New test-only Fernet key; never copy a production key |
 | `CREATOR_WEBAPP_URL` | Creator service public HTTPS origin |
 | `CREATOR_API_URL` | Creator service private URL if supported, otherwise HTTPS origin |
@@ -131,3 +133,8 @@ Do not paste production database files or keys into this test app. Production mi
 Before inviting real users, verify the actual Bot service starts with PTB 22.8, receives `/start`, acknowledges callbacks, handles an expired membership lookup as retry (not a vote), and completes one campaign in each host-selected vote mode. Exercise Photo Review Approve/Reject separately from name review. Confirm the bot process has exactly one replica and persistent `/app/runtime_cache`; Creator must have persistent `/srv/zevix/data`. Check that pausing Creator does not block Bot voting and that the Bot outbox retries after Creator returns.
 
 The local Bot suite used a temporary Telegram import shim; it is not a substitute for these live checks.
+
+
+### Active campaign restore gate
+
+For a production cutover, record the exact current active-giveaway count from the old Bot immediately before migration. Set `REQUIRE_ACTIVE_GIVEAWAY_RESTORE=true` and `EXPECTED_ACTIVE_GIVEAWAY_COUNT=<recorded count>`. Startup is blocked if no active giveaway restores or if the count differs. Do not guess this value. This count guard supplements (but does not replace) comparison of giveaway IDs, channel message IDs, participants, votes and end-times. Keep the guard disabled for an isolated empty test bot.

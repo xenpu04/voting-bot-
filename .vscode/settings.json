@@ -1,0 +1,11 @@
+{
+  "python.analysis.autoSearchPaths": true,
+  "python.analysis.extraPaths": ["./bot", "./creator", "./vps-manager"],
+  "python.analysis.typeCheckingMode": "basic",
+  "python.testing.pytestEnabled": true,
+  "files.exclude": {
+    "**/__pycache__": true,
+    "**/.pytest_cache": true,
+    "**/.venv": true
+  }
+}

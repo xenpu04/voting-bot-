@@ -113,7 +113,9 @@ async def test_photo_review_unauthorized_user_cannot_decide(records, audit, monk
     context = FakeContext({"participant_service": ps, "permissions": FakePermissions(allowed=False)}, FakeBot())
     await moderation_handlers.photo_review_callback(FakeUpdate(query), context)
     assert (await records.get(review.id)).status == "pending"
-    assert query.answers[-1][1] is True
+    # Early acknowledgement is non-alerting; unauthorized decisions are still blocked.
+    assert query.answers[0][0] == "Processing photo review…"
+    assert query.answers[0][1] is False
 
 
 async def _fake_safe_edit(query, text, parse_mode=None, reply_markup=None):

@@ -154,6 +154,21 @@ def init_db() -> None:
                 UNIQUE(creator_id,chat_id),
                 FOREIGN KEY(creator_id) REFERENCES creators(creator_id) ON DELETE CASCADE
             );
+            CREATE TABLE IF NOT EXISTS tracked_chats (
+                chat_id TEXT PRIMARY KEY,
+                chat_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                username TEXT,
+                bot_status TEXT NOT NULL,
+                bot_is_present INTEGER NOT NULL DEFAULT 0,
+                bot_is_admin INTEGER NOT NULL DEFAULT 0,
+                member_count INTEGER,
+                permissions_json TEXT NOT NULL DEFAULT '{}',
+                last_observed_at TEXT NOT NULL,
+                last_actor_telegram_user_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_tracked_chats_status
+                ON tracked_chats(bot_is_present,bot_is_admin,last_observed_at DESC);
             CREATE TABLE IF NOT EXISTS support_tickets (
                 ticket_id TEXT PRIMARY KEY,
                 creator_id TEXT NOT NULL,
@@ -357,6 +372,21 @@ class ChannelSyncEvent(BaseModel):
     title: str = Field(min_length=1, max_length=160)
     chat_type: str = Field(default="channel", max_length=20)
     status: Literal["connected", "removed"] = "connected"
+
+
+
+class TrackedChatEvent(BaseModel):
+    chat_id: str = Field(min_length=1, max_length=64)
+    chat_type: Literal["group", "supergroup", "channel"] 
+    title: str = Field(min_length=1, max_length=160)
+    username: str | None = Field(default=None, max_length=64)
+    bot_status: str = Field(min_length=1, max_length=24)
+    bot_is_present: bool
+    bot_is_admin: bool
+    member_count: int | None = Field(default=None, ge=0, le=100_000_000)
+    permissions: dict[str, bool] = Field(default_factory=dict)
+    last_observed_at: str = Field(min_length=1, max_length=80)
+    last_actor_telegram_user_id: str | None = Field(default=None, max_length=32, pattern=r"^\d+$")
 
 
 class ParticipantEvent(BaseModel):
@@ -977,7 +1007,7 @@ def creator_participations(
         ).fetchone()[0]
         total = int(stats["participated"] or 0)
         rows = db.execute(
-            "SELECT p.giveaway_id,p.display_name,p.outcome,p.joined_at,p.eligible_voter_count, "
+            "SELECT p.participant_id,p.giveaway_id,p.display_name,p.name_moderation_status,p.outcome,p.joined_at,p.eligible_voter_count, "
             "g.title,g.channel_username,g.bot_username,g.ends_at,g.status,g.voting_visibility, "
             "(SELECT COUNT(*) FROM giveaway_votes v WHERE v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id) AS votes_received, "
             "(SELECT COUNT(*) FROM giveaway_votes v JOIN giveaway_participants vp ON vp.giveaway_id=v.giveaway_id AND vp.telegram_user_id=v.voter_telegram_user_id "
@@ -1149,6 +1179,30 @@ def ingest_channel(payload: ChannelSyncEvent, _: None = Depends(require_event_in
              payload.title, payload.chat_type, payload.status, now, now),
         )
     return {"ok": True, "status": payload.status}
+
+
+
+
+@app.post("/api/internal/tracked-chats")
+def ingest_tracked_chat(payload: TrackedChatEvent, _: None = Depends(require_event_ingest_key)) -> dict[str, Any]:
+    """Upsert a chat observed through the Bot's own my_chat_member updates."""
+    with db_conn() as db:
+        db.execute(
+            "INSERT INTO tracked_chats(chat_id,chat_type,title,username,bot_status,bot_is_present,bot_is_admin,"
+            "member_count,permissions_json,last_observed_at,last_actor_telegram_user_id) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET "
+            "chat_type=excluded.chat_type,title=excluded.title,username=excluded.username,bot_status=excluded.bot_status,"
+            "bot_is_present=excluded.bot_is_present,bot_is_admin=excluded.bot_is_admin,member_count=excluded.member_count,"
+            "permissions_json=excluded.permissions_json,last_observed_at=excluded.last_observed_at,"
+            "last_actor_telegram_user_id=excluded.last_actor_telegram_user_id",
+            (
+                payload.chat_id,payload.chat_type,payload.title,payload.username,payload.bot_status,
+                int(payload.bot_is_present),int(payload.bot_is_admin),payload.member_count,
+                json.dumps(payload.permissions,separators=(",",":")),payload.last_observed_at,
+                payload.last_actor_telegram_user_id,
+            ),
+        )
+    return {"ok": True, "chat_id": payload.chat_id, "bot_is_present": payload.bot_is_present, "bot_is_admin": payload.bot_is_admin}
 
 
 @app.post("/api/internal/giveaways/{giveaway_id}/participants")
@@ -1637,6 +1691,9 @@ def master_overview(owner: dict[str, Any] = Depends(require_owner)) -> dict[str,
         live_public = db.execute("SELECT COUNT(*) FROM giveaways WHERE status='live' AND discoverable=1 AND ends_at>?", (utc_now().isoformat(),)).fetchone()[0]
         premium = db.execute("SELECT COUNT(*) FROM creators WHERE premium_until>?", (utc_now().isoformat(),)).fetchone()[0]
         connected_channels = db.execute("SELECT COUNT(*) FROM creator_channels WHERE status='connected'").fetchone()[0]
+        tracked_chats = db.execute("SELECT COUNT(*) FROM tracked_chats").fetchone()[0]
+        active_tracked_chats = db.execute("SELECT COUNT(*) FROM tracked_chats WHERE bot_is_present=1").fetchone()[0]
+        admin_tracked_chats = db.execute("SELECT COUNT(*) FROM tracked_chats WHERE bot_is_admin=1").fetchone()[0]
         open_support = db.execute("SELECT COUNT(*) FROM support_tickets WHERE status IN ('open','in_progress')").fetchone()[0]
         pending_reviews = db.execute("SELECT COUNT(*) FROM giveaway_participants WHERE name_moderation_status='manual_review'").fetchone()[0]
     return {
@@ -1645,9 +1702,61 @@ def master_overview(owner: dict[str, Any] = Depends(require_owner)) -> dict[str,
         "public_live_giveaways": live_public,
         "premium_accounts": premium,
         "connected_channels": connected_channels,
+        "tracked_chats": tracked_chats,
+        "active_tracked_chats": active_tracked_chats,
+        "admin_tracked_chats": admin_tracked_chats,
         "open_support_tickets": open_support,
         "pending_name_reviews": pending_reviews,
     }
+
+
+
+
+@app.get("/api/master/channels")
+def master_channels(
+    owner: dict[str, Any] = Depends(require_owner),
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """List channels explicitly synced from Bot instances; not a Telegram-wide directory."""
+    limit = max(1, min(limit, 250))
+    with db_conn() as db:
+        rows = db.execute(
+            "SELECT cc.channel_record_id,cc.chat_id,cc.username,cc.title,cc.chat_type,cc.status,"
+            "cc.created_at,cc.updated_at,c.telegram_user_id AS creator_telegram_user_id,"
+            "c.username AS creator_username,c.first_name AS creator_name "
+            "FROM creator_channels cc JOIN creators c ON c.creator_id=cc.creator_id "
+            "ORDER BY cc.updated_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+
+@app.get("/api/master/chats")
+def master_tracked_chats(
+    owner: dict[str, Any] = Depends(require_owner),
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Return only chats observed in the Bot's own membership updates."""
+    limit = max(1, min(limit, 500))
+    with db_conn() as db:
+        rows = db.execute(
+            "SELECT chat_id,chat_type,title,username,bot_status,bot_is_present,bot_is_admin,member_count,"
+            "permissions_json,last_observed_at,last_actor_telegram_user_id "
+            "FROM tracked_chats ORDER BY last_observed_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["bot_is_present"] = bool(item["bot_is_present"])
+        item["bot_is_admin"] = bool(item["bot_is_admin"])
+        try:
+            item["permissions"] = json.loads(item.pop("permissions_json") or "{}")
+        except (TypeError, ValueError):
+            item["permissions"] = {}
+        result.append(item)
+    return result
 
 
 @app.get("/api/master/audit")

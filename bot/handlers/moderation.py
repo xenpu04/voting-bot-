@@ -11,6 +11,7 @@ override) regardless of what the automated decision was.
 from __future__ import annotations
 from utils.telegram_helpers import safe_edit, current_html
 from telegram import Update
+from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 from security.callbacks import decode
 from security.permissions import Permissions
@@ -22,7 +23,14 @@ from services.giveaway_service import GiveawayService
 async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     action, args = decode(query.data)
+    if len(args) != 1:
+        await query.answer("Invalid review reference.", show_alert=True)
+        return
     participant_id = args[0]
+    try:
+        await query.answer("Processing review…")
+    except BadRequest:
+        pass
 
     participant_service: ParticipantService = context.bot_data["participant_service"]
     giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
@@ -31,7 +39,7 @@ async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     participant = await participant_service.records.get(participant_id)
     if participant is None:
-        await query.answer("Not found.", show_alert=True)
+        await safe_edit(query, "This review is no longer available.", parse_mode="HTML", reply_markup=None)
         return
 
     giveaway_id = participant.data["giveaway_id"]
@@ -44,7 +52,8 @@ async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         giveaway_id, update.effective_user.id
     )
     if not is_reviewer:
-        await query.answer("❌ Only review-chat administrators can act on this.", show_alert=True)
+        if query.message is not None and callable(getattr(query.message, "reply_text", None)):
+            await query.message.reply_text("❌ Only authorized review administrators can act on this.")
         return
 
     giveaway = await giveaway_service.get(giveaway_id)
@@ -54,10 +63,8 @@ async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # High-confidence severe name matches are final for that entry. Do not let
     # a stale/forged callback bypass the hard local/AI policy decision.
     if action == "review_ok" and participant.data.get("severe_moderation"):
-        await query.answer(
-            "High-risk name rejections cannot be overridden from the review queue.",
-            show_alert=True,
-        )
+        if query.message is not None:
+            await query.message.reply_text("High-risk name rejections cannot be overridden from the review queue.")
         return
 
     # Atomic decision: only the first authorized action can win. Duplicate
@@ -67,9 +74,8 @@ async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         participant_id, update.effective_user.id, decision, reason="Manual review"
     )
     if decided is None:
-        await query.answer("This entry has already received a final review decision.", show_alert=True)
         try:
-            await safe_edit(query, current_html(query.message), parse_mode="HTML", reply_markup=None)
+            await safe_edit(query, current_html(query.message) + "\\n\\n<i>This entry already has a final decision.</i>", parse_mode="HTML", reply_markup=None)
         except Exception:
             pass
         return
@@ -128,7 +134,6 @@ async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f" (reviewer: <code>{update.effective_user.id}</code>){cleanup_text}"
     )
     await safe_edit(query, final_text, parse_mode="HTML", reply_markup=None)
-    await query.answer("Review decision saved. This card is now closed.", show_alert=False)
 
 
 async def photo_review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -142,18 +147,24 @@ async def photo_review_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.answer("Invalid photo review action.", show_alert=True)
         return
     review_id = args[0]
+    try:
+        await query.answer("Processing photo review…")
+    except BadRequest:
+        pass
     participant_service: ParticipantService = context.bot_data["participant_service"]
     permissions: Permissions = context.bot_data["permissions"]
     review = await participant_service.records.get(review_id)
     if review is None or review.type != "PHOTO_REVIEW":
-        await query.answer("Photo review not found.", show_alert=True)
+        if query.message is not None:
+            await query.message.reply_text("This photo review is no longer available.")
         return
     giveaway_id = review.data.get("giveaway_id")
     is_reviewer = permissions.is_bot_admin(update.effective_user.id) or await permissions.is_review_admin(
         giveaway_id, update.effective_user.id
     )
     if not is_reviewer:
-        await query.answer("❌ Only authorized review administrators can act on this.", show_alert=True)
+        if query.message is not None and callable(getattr(query.message, "reply_text", None)):
+            await query.message.reply_text("❌ Only authorized review administrators can act on this.")
         return
 
     decision = "approved" if action == "photo_ok" else "rejected"
@@ -162,9 +173,8 @@ async def photo_review_callback(update: Update, context: ContextTypes.DEFAULT_TY
         data={"reviewed_by": int(update.effective_user.id), "decision_reason": "Manual photo review"},
     )
     if decided is None:
-        await query.answer("This photo has already received a decision.", show_alert=True)
         try:
-            await safe_edit(query, current_html(query.message), parse_mode="HTML", reply_markup=None)
+            await safe_edit(query, current_html(query.message) + "\\n\\n<i>This photo already has a final decision.</i>", parse_mode="HTML", reply_markup=None)
         except Exception:
             pass
         return
@@ -206,4 +216,4 @@ async def photo_review_callback(update: Update, context: ContextTypes.DEFAULT_TY
         )
     except Exception:
         pass
-    await query.answer("Photo decision saved. Entry status was not changed.")
+    # The callback was acknowledged before storage and Telegram operations.

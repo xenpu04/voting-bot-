@@ -15,7 +15,7 @@ contestant stayed invisible inside the bot with no way for anyone to vote
 for them.
 """
 from __future__ import annotations
-from telegram.error import TelegramError
+from telegram.error import BadRequest, TelegramError
 from telegram import Update
 from telegram.ext import ContextTypes
 from config import CONFIG
@@ -100,10 +100,15 @@ async def check_giveaway_membership_callback(update: Update, context: ContextTyp
         await query.answer("Invalid selection.", show_alert=True)
         return
     giveaway_id = args[0]
+    try:
+        await query.answer("Checking channel membership…")
+    except BadRequest:
+        pass
     giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
     giveaway = await giveaway_service.get(giveaway_id)
     if giveaway is None or giveaway.data.get("state") != "ACTIVE":
-        await query.answer("❌ That giveaway doesn't exist or has ended.", show_alert=True)
+        if query.message is not None and callable(getattr(query.message, "reply_text", None)):
+            await query.message.reply_text("That giveaway does not exist or has ended.")
         return
 
     required = giveaway.data.get("required_channels") or [CONFIG.required_channel]
@@ -111,17 +116,13 @@ async def check_giveaway_membership_callback(update: Update, context: ContextTyp
     status, details = await membership_service.check_membership_of_all(update.effective_user.id, required)
     if status != "member":
         unknown = status == "unknown"
-        await query.answer(
-            "Telegram could not verify membership. Please retry." if unknown else "❌ Still missing one or more channels.",
-            show_alert=True,
-        )
-        if unknown:
+        if query.message is not None and callable(getattr(query.message, "reply_text", None)):
             await query.message.reply_text(
-                "Membership verification is temporarily unavailable. Your entry has not been submitted. Please try again."
+                "Telegram could not verify membership. Your entry has not been submitted; please retry."
+                if unknown else "Please join the required channel(s), then tap Check Membership again."
             )
         return
 
-    await query.answer("✅ Membership verified.")
     context.args = [giveaway_id]
     await join_cmd(update, context, message=query.message)
 
@@ -306,6 +307,7 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     giveaway_id=giveaway_id,
                     giveaway_title=giveaway.data.get("title", "Giveaway"),
                     submitted_name=name,
+                    participant_id=rec.id,
                     category="Ambiguous or low-confidence display-name category",
                 )
 

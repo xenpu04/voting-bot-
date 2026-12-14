@@ -29,6 +29,10 @@ python -m compileall -q bot creator vps-manager
 
 GitHub Actions runs the same independent suites and Docker builds on pushes and pull requests.
 
+## Performance and editor setup
+
+See docs/SCALABILITY-AND-EDITOR-SETUP.md for the bounded update-processing design, Pylance/Pyright configuration, current capacity limits and required load-test gates. The current in-memory/full-snapshot store is not certified for very large concurrent voting workloads.
+
 ## Test deployment: Railway
 
 Connect this repository to Railway as **two separate services**. Do not create a single service at the repository root.

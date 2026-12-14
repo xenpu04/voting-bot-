@@ -175,15 +175,70 @@
       </section>
 
       <section class="page" id="page-owner">
-        <div class="page-heading"><div class="eyebrow">RESTRICTED ACCESS</div><h1>Master console<span class="title-period">.</span></h1><p class="page-subtitle">Owner-only overview and support operations.</p></div>
+        <div class="page-heading">
+          <div class="eyebrow">RESTRICTED ACCESS</div>
+          <h1>Master console<span class="title-period">.</span></h1>
+          <p class="page-subtitle">Owner-only overview, observed chat inventory and support operations.</p>
+        </div>
         <div class="metric-grid">
           <article class="metric-card"><div class="metric-top"><span>Creator accounts</span></div><strong id="ownerCreators">—</strong></article>
           <article class="metric-card"><div class="metric-top"><span>Connected bot records</span></div><strong id="ownerBots">—</strong></article>
           <article class="metric-card"><div class="metric-top"><span>Public live campaigns</span></div><strong id="ownerCampaigns">—</strong></article>
           <article class="metric-card"><div class="metric-top"><span>Premium accounts</span></div><strong id="ownerPremium">—</strong></article>
+          <article class="metric-card"><div class="metric-top"><span>Synced channels</span></div><strong id="ownerChannels">—</strong></article>
+          <article class="metric-card"><div class="metric-top"><span>Observed groups and channels</span></div><strong id="ownerTrackedChats">—</strong></article>
+          <article class="metric-card"><div class="metric-top"><span>Bot currently present</span></div><strong id="ownerActiveChats">—</strong></article>
+          <article class="metric-card"><div class="metric-top"><span>Bot is administrator</span></div><strong id="ownerAdminChats">—</strong></article>
+          <article class="metric-card"><div class="metric-top"><span>Open support tickets</span></div><strong id="ownerSupportOpen">—</strong></article>
+          <article class="metric-card"><div class="metric-top"><span>Pending name reviews</span></div><strong id="ownerPendingReviews">—</strong></article>
         </div>
-        <div class="owner-grid"><section class="panel"><div class="section-head"><div><div class="eyebrow">SUPPORT OPERATIONS</div><h2>Incoming requests</h2></div><button class="text-button" id="refreshOwnerSupport">Refresh ↻</button></div><div id="ownerSupportList" class="support-list"></div></section><section class="panel"><div class="section-head"><div><div class="eyebrow">SYSTEM HISTORY</div><h2>Audit events</h2></div><button class="text-button" id="refreshAudit">Refresh ↻</button></div><div id="auditList" class="audit-list"></div></section></div>
-        <form class="panel promo-admin" id="createPromoForm"><div class="eyebrow">OWNER TOOL</div><h2>Create promo code</h2><div class="form-grid"><label>Code<input name="code" minlength="4" maxlength="40" required></label><label>Premium days<input name="premium_days" type="number" min="1" max="3650" value="30" required></label><label>Maximum redemptions<input name="max_redemptions" type="number" min="1" max="100000" value="1" required></label><label>Expires at (optional, ISO-8601)<input name="expires_at" placeholder="2027-01-31T23:59:00+05:30"></label></div><button class="button button-primary" type="submit">Create code</button></form>
+        <section class="panel owner-channel-panel">
+          <div class="section-head">
+            <div><div class="eyebrow">OBSERVED TELEGRAM CHATS</div><h2>Groups and channels</h2>
+              <p class="body-muted">Only chats where this Bot received a membership-status update appear here. This is not a Telegram-wide directory or a list of chat members.</p>
+            </div>
+            <button class="text-button" id="refreshOwnerChats">Refresh ↻</button>
+          </div>
+          <div id="ownerChatsList" class="support-list"><div class="empty-state compact">Loading observed chats…</div></div>
+        </section>
+        <section class="panel owner-channel-panel">
+          <div class="section-head">
+            <div><div class="eyebrow">CREATOR CHANNEL CONNECTIONS</div><h2>Connected channels</h2>
+              <p class="body-muted">Channel connections verified for individual Creator accounts.</p>
+            </div>
+            <button class="text-button" id="refreshOwnerChannels">Refresh ↻</button>
+          </div>
+          <div id="ownerChannelsList" class="support-list"><div class="empty-state compact">Loading synced channels…</div></div>
+        </section>
+        <div class="owner-grid">
+          <section class="panel">
+            <div class="section-head"><div><div class="eyebrow">SUPPORT OPERATIONS</div><h2>Incoming requests</h2></div><button class="text-button" id="refreshOwnerSupport">Refresh ↻</button></div>
+            <div id="ownerSupportList" class="support-list"></div>
+          </section>
+          <section class="panel">
+            <div class="section-head"><div><div class="eyebrow">SYSTEM HISTORY</div><h2>Audit events</h2></div><button class="text-button" id="refreshAudit">Refresh ↻</button></div>
+            <div id="auditList" class="audit-list"></div>
+          </section>
+        </div>
+        <form class="panel form-panel" id="grantPremiumForm">
+          <div class="eyebrow">OWNER TOOL</div><h2>Grant Premium access</h2>
+          <div class="form-grid">
+            <label>Telegram user ID<input name="telegram_user_id" inputmode="numeric" pattern="[0-9]+" minlength="1" maxlength="32" required placeholder="Numeric Telegram ID"></label>
+            <label>Premium days<input name="days" type="number" min="1" max="3650" value="30" required></label>
+          </div>
+          <button class="button button-primary" type="submit">Grant Premium</button>
+          <p class="form-message" id="grantPremiumMessage" aria-live="polite"></p>
+        </form>
+        <form class="panel form-panel promo-admin" id="createPromoForm">
+          <div class="eyebrow">OWNER TOOL</div><h2>Create promo code</h2>
+          <div class="form-grid">
+            <label>Code<input name="code" minlength="4" maxlength="40" required></label>
+            <label>Premium days<input name="premium_days" type="number" min="1" max="3650" value="30" required></label>
+            <label>Maximum redemptions<input name="max_redemptions" type="number" min="1" max="100000" value="1" required></label>
+            <label>Expires at (optional, ISO-8601)<input name="expires_at" placeholder="2027-01-31T23:59:00+05:30"></label>
+          </div>
+          <button class="button button-primary" type="submit">Create code</button>
+        </form>
       </section>
 
       <section class="page" id="page-profile">

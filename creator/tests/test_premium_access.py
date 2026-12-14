@@ -177,6 +177,9 @@ def test_participation_history_is_private_and_shows_named_voters(monkeypatch):
     assert payload["stats"]["wins"] == 1
     assert payload["stats"]["votes_received"] == 1
     assert payload["items"][0]["giveaway_id"] == giveaway_id
+    assert payload["items"][0]["display_name"] == "Zevix Tester"
+    assert payload["items"][0]["participant_id"]
+    assert payload["items"][0]["name_moderation_status"] == "pending"
     assert payload["items"][0]["not_voted_count"] == 9
 
     voters = client.get(f"/api/creator/participations/{giveaway_id}/votes", headers=headers)
@@ -487,3 +490,95 @@ def test_old_bearer_token_does_not_authenticate_without_telegram_initdata(monkey
 def test_legacy_logout_endpoint_is_not_present():
     response = client.post("/api/auth/logout")
     assert response.status_code == 404
+
+
+
+def test_master_owner_can_grant_premium_from_owner_api(monkeypatch):
+    monkeypatch.setattr(main, "MASTER_OWNER_TG_ID", "773001")
+    owner_token, _ = login_as(monkeypatch, 773001)
+    _, target = login_as(monkeypatch, 773002)
+
+    response = client.post(
+        "/api/master/premium/grant",
+        headers={"X-Telegram-InitData": owner_token},
+        json={"telegram_user_id": "773002", "days": 45},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["creator_id"] == target["creator_id"]
+
+    target_profile = client.get("/api/identity", headers={"X-Telegram-InitData": make_init_data(773002)})
+    assert target_profile.status_code == 200
+    assert target_profile.json()["is_premium"] is True
+
+
+def test_non_owner_cannot_grant_premium(monkeypatch):
+    monkeypatch.setattr(main, "MASTER_OWNER_TG_ID", "773101")
+    token, _ = login_as(monkeypatch, 773102)
+    login_as(monkeypatch, 773103)
+    response = client.post(
+        "/api/master/premium/grant",
+        headers={"X-Telegram-InitData": token},
+        json={"telegram_user_id": "773103", "days": 30},
+    )
+    assert response.status_code == 403
+
+
+def test_master_owner_can_list_synced_channels(monkeypatch):
+    monkeypatch.setattr(main, "MASTER_OWNER_TG_ID", "773201")
+    token, creator = login_as(monkeypatch, 773201)
+    created_at = main.utc_now().isoformat()
+    with main.db_conn() as db:
+        db.execute(
+            "INSERT INTO creator_channels(channel_record_id,creator_id,chat_id,username,title,chat_type,status,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            ("channel-test-773201", creator["creator_id"], "-10090001", "zevix_test", "ZEVIX Test Channel", "channel", "connected", created_at, created_at),
+        )
+    response = client.get("/api/master/channels", headers={"X-Telegram-InitData": token})
+    assert response.status_code == 200
+    assert response.json()[0]["chat_id"] == "-10090001"
+    assert response.json()[0]["title"] == "ZEVIX Test Channel"
+
+
+
+def test_internal_tracked_chat_events_are_projected_and_owner_can_view_permissions(monkeypatch):
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", "test-tracked-chat-ingest-key")
+    monkeypatch.setattr(main, "MASTER_OWNER_TG_ID", "773301")
+    owner_token, _ = login_as(monkeypatch, 773301)
+
+    event = {
+        "chat_id": "-100773301",
+        "chat_type": "supergroup",
+        "title": "ZEVIX Observed Group",
+        "username": "zevix_observed",
+        "bot_status": "administrator",
+        "bot_is_present": True,
+        "bot_is_admin": True,
+        "member_count": 345,
+        "permissions": {"can_manage_chat": True, "can_restrict_members": True},
+        "last_observed_at": main.utc_now().isoformat(),
+        "last_actor_telegram_user_id": "773302",
+    }
+    ingest = client.post(
+        "/api/internal/tracked-chats",
+        headers={"X-ZEVIX-INGEST-KEY": "test-tracked-chat-ingest-key"},
+        json=event,
+    )
+    assert ingest.status_code == 200, ingest.text
+
+    response = client.get(
+        "/api/master/chats",
+        headers={"X-Telegram-InitData": owner_token},
+    )
+    assert response.status_code == 200, response.text
+    chat = next(row for row in response.json() if row["chat_id"] == "-100773301")
+    assert chat["title"] == "ZEVIX Observed Group"
+    assert chat["member_count"] == 345
+    assert chat["bot_is_admin"] is True
+    assert chat["permissions"]["can_restrict_members"] is True
+
+
+def test_non_owner_cannot_read_observed_chat_inventory(monkeypatch):
+    monkeypatch.setattr(main, "MASTER_OWNER_TG_ID", "773311")
+    token, _ = login_as(monkeypatch, 773312)
+    response = client.get("/api/master/chats", headers={"X-Telegram-InitData": token})
+    assert response.status_code == 403
