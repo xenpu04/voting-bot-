@@ -194,7 +194,8 @@ def test_user_voting_details_text_paginates():
 def test_user_not_found_text_includes_the_searched_id():
     text = user_not_found_text(999999)
     assert "999999" in text
-    assert "ᴜsᴇʀ ɴᴏᴛ ꜰᴏᴜɴᴅ" in text  # current Unicode small-caps heading
+    from utils.small_caps import sc
+    assert sc("User Not Found") in text  # shared ZEVIX signature heading
 
 
 def test_invalid_user_id_text_is_non_empty():
