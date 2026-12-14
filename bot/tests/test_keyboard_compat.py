@@ -53,10 +53,11 @@ def test_full_keyboard_builds_without_crashing_on_old_library(monkeypatch):
     callbacks = [getattr(btn, "callback_data", None) for row in kb.inline_keyboard for btn in row]
     labels = [btn.text.casefold() for row in kb.inline_keyboard for btn in row]
     assert "owner_panel" not in callbacks
-    assert any("daily rewards" in label for label in labels)
-    assert any("missions" in label for label in labels)
-    assert any("wallet" in label for label in labels)
-    assert any("giveaways" in label for label in labels)
+    from utils.small_caps import sc
+    assert any(sc("daily rewards").casefold() in label for label in labels)
+    assert any(sc("missions").casefold() in label for label in labels)
+    assert any(sc("wallet").casefold() in label for label in labels)
+    assert any(sc("giveaways").casefold() in label for label in labels)
 
     owner_kb = keyboards.home_menu(is_owner=True)
     assert any(getattr(btn, "callback_data", None) == "owner_panel" for row in owner_kb.inline_keyboard for btn in row)
