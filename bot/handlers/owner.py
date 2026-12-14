@@ -33,6 +33,20 @@ from utils import premium_emoji
 from utils.small_caps import sc
 from handlers.community import owner_credit_requests_panel
 
+
+def _owner_button(label: str, callback_data: str) -> InlineKeyboardButton:
+    """Premium-icon-aware button for the few Owner controls built locally."""
+    icon_id = premium_emoji.icon_id_for(label)
+    visible_label = label.split(" ", 1)[1] if icon_id and " " in label else label
+    kwargs = {"callback_data": callback_data}
+    if icon_id:
+        kwargs["icon_custom_emoji_id"] = icon_id
+    try:
+        return InlineKeyboardButton(sc(visible_label), **kwargs)
+    except TypeError:
+        return InlineKeyboardButton(sc(label), callback_data=callback_data)
+
+
 HELP = (
     "👑 <b>ADMIN</b>\n\n"
     "<code>/admin overview</code>\n"
@@ -224,7 +238,7 @@ class _OwnerPanelReply:
             )
         self.edited = True
         keyboard = kwargs.get("reply_markup")
-        back = InlineKeyboardButton(sc("↩️ OWNER PANEL"), callback_data="owner_panel")
+        back = _owner_button("↩️ OWNER PANEL", "owner_panel")
         if keyboard is None:
             kwargs["reply_markup"] = InlineKeyboardMarkup([[back]])
         else:
@@ -446,7 +460,7 @@ def _premiumemoji_panel_text(enabled: bool) -> str:
 def _premiumemoji_panel_keyboard(enabled: bool) -> InlineKeyboardMarkup:
     action = "off" if enabled else "on"
     label = "🚫 Turn OFF" if enabled else "✅ Turn ON"
-    return InlineKeyboardMarkup([[InlineKeyboardButton(sc(label), callback_data=f"admin_pemoji:{action}")]])
+    return InlineKeyboardMarkup([[_owner_button(label, f"admin_pemoji:{action}")]])
 
 
 async def premium_emoji_toggle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
