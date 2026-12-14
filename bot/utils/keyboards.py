@@ -259,6 +259,18 @@ def multi_vote_mode_keyboard(session_key: str) -> InlineKeyboardMarkup:
     ])
 
 
+def self_vote_mode_keyboard(session_key: str) -> InlineKeyboardMarkup:
+    """Host explicitly chooses whether contestants may vote for themselves."""
+    return InlineKeyboardMarkup([
+        [_btn("✅ SELF VOTING · ON", encode("gw_self_vote", "on", session_key), SUCCESS)],
+        [_btn("🚫 SELF VOTING · OFF", encode("gw_self_vote", "off", session_key), PRIMARY)],
+        [
+            _btn("↩️ BACK", encode("gw_back", "self_voting", session_key), PRIMARY),
+            _btn("✖️ CANCEL", encode("gw_cancel", "self_voting", session_key), DANGER),
+        ],
+    ])
+
+
 def vote_button(
     giveaway_id: str,
     participant_id: str,
@@ -288,6 +300,13 @@ def vote_button(
         except TypeError:
             btn = InlineKeyboardButton(label, callback_data=data)
     return InlineKeyboardMarkup([[btn]])
+
+
+def vote_membership_gate_keyboard(participant_id: str, targets: list[tuple[str, str | None]]) -> InlineKeyboardMarkup:
+    """Join buttons plus a live re-check before the voter sees confirmation."""
+    rows = [[_url_btn(f"📢 Join {label}", url, SUCCESS)] for label, url in targets if url]
+    rows.append([_btn("✅ CHECK MEMBERSHIP", encode("vote_membership", participant_id), PRIMARY)])
+    return InlineKeyboardMarkup(rows)
 
 
 def vote_confirmation_keyboard(participant_id: str) -> InlineKeyboardMarkup:
