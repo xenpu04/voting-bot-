@@ -82,6 +82,8 @@ from handlers.giveaway import my_giveaways_cmd
 from handlers.giveaway_wizard import (
     start_wizard, host_channel_selected_callback,
     join_channel_same_callback, join_channel_selected_callback,
+    giveaway_setup_mode_callback, giveaway_skip_callback,
+    giveaway_back_callback, giveaway_back_join_channel_callback,
     multi_vote_setting_callback, handle_giveaway_details_text, cancel_giveaway_setup,
 )
 from handlers.participant import join_cmd, handle_free_text, resubmit_callback, check_giveaway_membership_callback
@@ -672,6 +674,10 @@ def build_application() -> Application:
     app.add_handler(CallbackQueryHandler(host_channel_selected_callback, pattern=r"^gw_host_pick(:|$)"))
     app.add_handler(CallbackQueryHandler(join_channel_same_callback, pattern=r"^gw_join_same(:|$)"))
     app.add_handler(CallbackQueryHandler(join_channel_selected_callback, pattern=r"^gw_join_pick(:|$)"))
+    app.add_handler(CallbackQueryHandler(giveaway_setup_mode_callback, pattern=r"^gw_setup_mode(:|$)"))
+    app.add_handler(CallbackQueryHandler(giveaway_skip_callback, pattern=r"^gw_skip(:|$)"))
+    app.add_handler(CallbackQueryHandler(giveaway_back_callback, pattern=r"^gw_back(:|$)"))
+    app.add_handler(CallbackQueryHandler(giveaway_back_join_channel_callback, pattern=r"^gw_back_join$"))
     app.add_handler(CallbackQueryHandler(multi_vote_setting_callback, pattern=r"^gw_multi(:|$)"))
     app.add_handler(CallbackQueryHandler(cancel_giveaway_setup, pattern=r"^gw_cancel(:|$)"))
     app.add_handler(CommandHandler("cancel", cancel_giveaway_setup))
