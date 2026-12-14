@@ -194,8 +194,8 @@ async def owner_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     await query.answer()
     await safe_edit(
         query,
-        "👑 <b>ZEVIX OWNER PANEL</b>\\n\\n"
-        "Private controls for the main Owner. Choose a section below.\\n"
+        "👑 <b>ZEVIX OWNER PANEL</b>\n\n"
+        "Private controls for the main Owner. Choose a section below.\n"
         "<i>Only your configured Telegram Owner ID can open this panel.</i>",
         parse_mode="HTML",
         reply_markup=owner_panel_keyboard(),
@@ -261,15 +261,15 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
         await _plan(panel_update, context, ["list"])
     elif action == "premium_access":
         await panel_update.message.reply_text(
-            "🎟 <b>PREMIUM ACCESS</b>\\n\\n"
-            "Grant: <code>/admin premium grant USER_ID DAYS</code>\\n"
+            "🎟 <b>PREMIUM ACCESS</b>\n\n"
+            "Grant: <code>/admin premium grant USER_ID DAYS</code>\n"
             "Revoke: <code>/admin premium revoke USER_ID</code>",
             parse_mode="HTML",
         )
     elif action == "bot_admins":
         permissions = context.bot_data["permissions"]
         lines = [
-            "👑 <b>BOT ADMINS</b>\\n",
+            "👑 <b>BOT ADMINS</b>\n",
             f"Main Owner: <code>{CONFIG.owner_id}</code> (permanent)",
         ]
         lines.extend(f"• <code>{uid}</code>" for uid in sorted(permissions.bot_admin_ids))
@@ -278,7 +278,7 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
             "Add: <code>/admin admins add USER_ID</code>",
             "Remove: <code>/admin admins remove USER_ID</code>",
         ])
-        await panel_update.message.reply_text("\\n".join(lines), parse_mode="HTML")
+        await panel_update.message.reply_text("\n".join(lines), parse_mode="HTML")
     elif action == "payment_admins":
         if not CONFIG.payments_enabled:
             await panel_update.message.reply_text(
@@ -286,8 +286,8 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
             )
         else:
             await panel_update.message.reply_text(
-                "💳 <b>PAYMENT ADMINS</b>\\n\\n"
-                "Add: <code>/admin payadmin add USER_ID</code>\\n"
+                "💳 <b>PAYMENT ADMINS</b>\n\n"
+                "Add: <code>/admin payadmin add USER_ID</code>\n"
                 "Remove: <code>/admin payadmin remove USER_ID</code>",
                 parse_mode="HTML",
             )
@@ -323,8 +323,8 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
         await _paymentqr_start(panel_update, context)
     elif action == "broadcast":
         await panel_update.message.reply_text(
-            "📢 <b>BROADCAST</b>\\n\\n"
-            "Send or forward the message you want to broadcast, then reply to that message with <code>/broadcast</code>.\\n"
+            "📢 <b>BROADCAST</b>\n\n"
+            "Send or forward the message you want to broadcast, then reply to that message with <code>/broadcast</code>.\n"
             "Only the main Owner can run broadcasts.",
             parse_mode="HTML",
         )
