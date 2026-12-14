@@ -265,11 +265,11 @@ def tg_emoji(char: str) -> str:
 # tg_emoji() would have produced, and skips text that's already been
 # tagged (e.g. a heading() icon) so nothing gets double-wrapped.
 _PROTECTED_HTML_RE = re.compile(
-    r"<tg-emoji\\b[^>]*>.*?</tg-emoji>"
-    r"|<(?:pre|code)\\b[^>]*>.*?</(?:pre|code)>"
+    r"<tg-emoji\b[^>]*>.*?</tg-emoji>"
+    r"|<(?:pre|code)\b[^>]*>.*?</(?:pre|code)>"
     r"|</?[A-Za-z][^>]*>"
-    r"|&#?\\w+;"
-    r"|https?://\\S+",
+    r"|&#?\w+;"
+    r"|https?://\S+",
     re.IGNORECASE | re.DOTALL,
 )
 # Longest-first so a variation-selector form (e.g. "⚡️", 2 code points)
