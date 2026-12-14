@@ -135,3 +135,59 @@ async def test_multi_vote_mode_is_per_campaign(records, audit):
 
     with pytest.raises(VoteError, match="already_voted"):
         await vs.cast_vote("g-off", participants["g-off"][1].id, voter_id=777)
+
+
+
+@pytest.mark.asyncio
+async def test_self_voting_can_be_enabled_per_giveaway(records, audit):
+    await records.save(
+        "GIVEAWAY",
+        {"allow_self_vote": True, "multi_vote_enabled": True, "state": "ACTIVE"},
+        record_id="g-self",
+    )
+    vs = VoteService(records, audit)
+    participant = await records.save(
+        "PARTICIPANT",
+        {"giveaway_id": "g-self", "telegram_id": 999, "votes": 0, "name": "Self"},
+        status="approved",
+    )
+
+    vote = await vs.cast_vote("g-self", participant.id, voter_id=999)
+
+    assert vote.data["voter_id"] == 999
+    assert (await records.get(participant.id)).data["votes"] == 1
+
+
+@pytest.mark.asyncio
+async def test_self_voting_stays_disabled_for_legacy_giveaways(records, audit):
+    await records.save(
+        "GIVEAWAY",
+        {"multi_vote_enabled": True, "state": "ACTIVE"},
+        record_id="g-legacy",
+    )
+    vs = VoteService(records, audit)
+    participant = await records.save(
+        "PARTICIPANT",
+        {"giveaway_id": "g-legacy", "telegram_id": 999, "votes": 0, "name": "Legacy"},
+        status="approved",
+    )
+
+    with pytest.raises(VoteError, match="self_vote"):
+        await vs.cast_vote("g-legacy", participant.id, voter_id=999)
+    assert (await records.get(participant.id)).data["votes"] == 0
+
+
+def test_voting_gate_always_includes_global_and_campaign_channels():
+    from types import SimpleNamespace
+    from config import CONFIG
+    from handlers.voting import _vote_required_channels
+
+    giveaway = SimpleNamespace(data={
+        "required_channels": ["@campaign_channel", CONFIG.required_channel, -1001234567890]
+    })
+    required = _vote_required_channels(giveaway)
+
+    assert required[0] == CONFIG.required_channel
+    assert "@campaign_channel" in required
+    assert -1001234567890 in required
+    assert len([item for item in required if str(item) == str(CONFIG.required_channel)]) == 1
