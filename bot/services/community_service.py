@@ -348,8 +348,11 @@ class CommunityService:
 
     async def create_premium_request(self, user_id: int, days: int) -> tuple[bool, str, object | None]:
         days = int(days)
-        if not 1 <= days <= MAX_PREMIUM_REQUEST_DAYS:
-            return False, f"Choose between 1 and {MAX_PREMIUM_REQUEST_DAYS} days.", None
+        settings = await self.get_reward_settings()
+        max_days = settings["premium_max_days"]
+        credits_per_day = settings["premium_credits_per_day"]
+        if not 1 <= days <= max_days:
+            return False, f"Choose between 1 and {max_days} days.", None
         async with self._lock:
             pending = [
                 row for row in await self.records.list("PREMIUM_CREDIT_REQUEST", status="pending")
@@ -357,7 +360,7 @@ class CommunityService:
             ]
             if pending:
                 return False, "You already have a request awaiting Owner review.", pending[0]
-            needed = days * CREDITS_PER_PREMIUM_DAY
+            needed = days * credits_per_day
             available = await self.balance(user_id)
             if available < needed:
                 return False, f"You need {needed} credits; your current balance is {available}.", None
