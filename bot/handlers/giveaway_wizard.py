@@ -811,7 +811,7 @@ async def join_channel_selected_callback(update: Update, context: ContextTypes.D
         query.message is None
         or query.message.chat.type != "private"
         or user is None
-        or session_key != context.user_data.get("gw_channel_session")
+        or not _channel_session_is_current(context, session_key)
     ):
         await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
         return
