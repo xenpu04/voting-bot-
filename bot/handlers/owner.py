@@ -530,15 +530,20 @@ async def _community_rewards(update, context, rest):
             settings = await service.set_reward_setting(setting, value, mission_key)
             audit = context.bot_data.get("audit_service")
             if audit is not None:
-                await audit.log(
-                    "community_reward_setting_changed",
-                    int(update.effective_user.id),
-                    details={
-                        "setting": setting,
-                        "mission_key": mission_key,
-                        "value": value,
-                    },
-                )
+                try:
+                    await audit.log(
+                        "community_reward_setting_changed",
+                        int(update.effective_user.id),
+                        details={
+                            "setting": setting,
+                            "mission_key": mission_key,
+                            "value": value,
+                        },
+                    )
+                except Exception:
+                    # The configuration is already persisted; an audit mirror
+                    # failure must not falsely report that the setting failed.
+                    pass
             await update.message.reply_text(
                 "Saved. The new reward configuration is active immediately and survives restarts.",
                 parse_mode="HTML",
@@ -583,6 +588,7 @@ async def _community_rewards(update, context, rest):
         "Mission keys: <code>first_entry</code>, <code>first_vote</code>, "
         "<code>first_giveaway</code>, <code>connect_channel</code>.",
         "Amounts must be whole numbers within safe limits. Settings are saved persistently.",
+        "Turning referrals OFF blocks new attributions; already-attributed invitations may still qualify.",
         "Changing a reward affects future claims only; existing credit transactions and submitted requests are not rewritten.",
     ])
     await update.message.reply_text("\n".join(lines), parse_mode="HTML")
