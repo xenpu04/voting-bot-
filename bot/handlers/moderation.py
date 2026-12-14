@@ -89,6 +89,13 @@ async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         contestant_service = context.bot_data.get("contestant_service")
         if contestant_service is not None:
             await contestant_service.publish_if_needed(context.bot, giveaway_id, participant_id)
+        community = context.bot_data.get("community_service")
+        if community is not None:
+            try:
+                await community.qualify_referral(int(participant.data["telegram_id"]))
+                await community.claim_mission(int(participant.data["telegram_id"]), "first_entry")
+            except Exception:
+                pass
     else:
         new_label = "❌ REJECTED"
         contestant_service = context.bot_data.get("contestant_service")
