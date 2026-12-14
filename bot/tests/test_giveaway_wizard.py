@@ -63,11 +63,21 @@ class FakeContext:
 HOST_ID = 777
 
 
+async def _select_full_setup(context):
+    update = FakeCallbackUpdate(encode("gw_setup_mode", "full"), HOST_ID)
+    await wizard.giveaway_setup_mode_callback(update, context)
+
+
 async def _send_step(context, value):
     message = FakeMessage(HOST_ID, value)
     update = FakeUpdateMsg(message, HOST_ID)
     assert await wizard.handle_giveaway_details_text(update, context)
     return message.replies[-1][0] if message.replies else ""
+
+
+async def _skip_step(context, step):
+    update = FakeCallbackUpdate(encode("gw_skip", step), HOST_ID)
+    await wizard.giveaway_skip_callback(update, context)
 
 
 @pytest.mark.asyncio
@@ -79,6 +89,8 @@ async def test_campaign_setup_validates_inputs_and_persists_end_time(records, au
     await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
     assert not await service.list_by_host(HOST_ID)
     pending = user_data["gw_pending_create"]
+    assert pending["step"] == "setup_mode"
+    await _select_full_setup(context)
     assert pending["step"] == "title"
 
     await _send_step(context, "A Community Giveaway")
@@ -117,6 +129,7 @@ async def test_campaign_setup_rejects_invalid_duration_and_winner_count(records,
     user_data = {}
     context = FakeContext({"giveaway_service": service}, user_data)
     await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    await _select_full_setup(context)
     await _send_step(context, "Title Here")
     await _send_step(context, "skip")
     await _send_step(context, "skip")
@@ -136,7 +149,7 @@ async def test_cancel_does_not_create_giveaway(records, audit):
     user_data = {}
     context = FakeContext({"giveaway_service": service}, user_data)
     await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
-    update = FakeCallbackUpdate(encode("gw_cancel"), HOST_ID)
+    update = FakeCallbackUpdate(encode("gw_cancel", "setup_mode"), HOST_ID)
     await wizard.cancel_giveaway_setup(update, context)
     assert "gw_pending_create" not in user_data
     assert await service.list_by_host(HOST_ID) == []
@@ -148,3 +161,115 @@ def test_duration_parser_bounds():
     assert wizard._duration_seconds("30m") is None
     assert wizard._duration_seconds("91d") is None
     assert wizard._duration_seconds("0h") is None
+
+
+
+@pytest.mark.asyncio
+async def test_full_setup_can_skip_optional_fields_and_manual_duration(records, audit):
+    service = GiveawayService(records, audit)
+    user_data = {}
+    context = FakeContext({"giveaway_service": service}, user_data)
+    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    await _select_full_setup(context)
+    pending = user_data["gw_pending_create"]
+
+    await _send_step(context, "Simple Giveaway")
+    assert pending["step"] == "description"
+    await _skip_step(context, "description")
+    assert pending["description"] == ""
+    assert pending["step"] == "prize"
+    await _skip_step(context, "prize")
+    assert pending["prize"] == ""
+    assert pending["step"] == "duration"
+    await _skip_step(context, "duration")
+    assert pending["end_time"] is None
+    assert pending["step"] == "min_votes"
+    await _skip_step(context, "min_votes")
+    assert pending["min_votes"] == 0
+    assert pending["step"] == "max_winners"
+    await _skip_step(context, "max_winners")
+    assert pending["max_winners"] == 1
+    assert pending["step"] == "voting"
+
+    update = FakeCallbackUpdate(encode("gw_multi", "on"), HOST_ID)
+    await wizard.multi_vote_setting_callback(update, context)
+    created = await service.list_by_host(HOST_ID)
+    assert len(created) == 1
+    assert created[0].data["title"] == "Simple Giveaway"
+    assert created[0].data["description"] == ""
+    assert created[0].data["prize"] == ""
+    assert created[0].data["end_time"] is None
+    assert created[0].data["min_votes"] == 0
+    assert created[0].data["max_winners"] == 1
+    assert created[0].data["multi_vote_enabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_quick_link_creates_manual_giveaway_without_details(records, audit):
+    service = GiveawayService(records, audit)
+    user_data = {}
+    context = FakeContext({"giveaway_service": service}, user_data)
+    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+
+    update = FakeCallbackUpdate(encode("gw_setup_mode", "quick"), HOST_ID)
+    await wizard.giveaway_setup_mode_callback(update, context)
+
+    created = await service.list_by_host(HOST_ID)
+    assert len(created) == 1
+    rec = created[0]
+    assert rec.data["title"] == "Host's Giveaway"
+    assert rec.data["description"] == ""
+    assert rec.data["prize"] == ""
+    assert rec.data["end_time"] is None
+    assert rec.data["min_votes"] == 0
+    assert rec.data["max_winners"] == 1
+    assert rec.data["multi_vote_enabled"] is True
+    assert "gw_pending_create" not in user_data
+
+    reply_text = update.callback_query.message.replies[-1][0]
+    assert f"https://t.me/TestVoteBot?start={rec.id}" in reply_text
+    assert "Manual" in reply_text
+
+
+@pytest.mark.asyncio
+async def test_back_preserves_previous_values_and_old_skip_button_is_ignored(records, audit):
+    service = GiveawayService(records, audit)
+    user_data = {}
+    context = FakeContext({"giveaway_service": service}, user_data)
+    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    await _select_full_setup(context)
+
+    await _send_step(context, "Back Test Giveaway")
+    await _send_step(context, "Original description")
+    pending = user_data["gw_pending_create"]
+    assert pending["step"] == "prize"
+    assert pending["description"] == "Original description"
+
+    stale = FakeCallbackUpdate(encode("gw_skip", "description"), HOST_ID)
+    await wizard.giveaway_skip_callback(stale, context)
+    assert pending["step"] == "prize"
+    assert pending["description"] == "Original description"
+    assert any(alert for _, alert in stale.callback_query.answers)
+
+    back = FakeCallbackUpdate(encode("gw_back", "prize"), HOST_ID)
+    await wizard.giveaway_back_callback(back, context)
+    assert pending["step"] == "description"
+    assert pending["description"] == "Original description"
+
+    await _send_step(context, "Updated description")
+    assert pending["step"] == "prize"
+    assert pending["description"] == "Updated description"
+
+
+@pytest.mark.asyncio
+async def test_giveaway_creation_key_prevents_duplicate_records(records, audit):
+    service = GiveawayService(records, audit)
+    config = {
+        "title": "Idempotent Giveaway",
+        "end_time": None,
+        "creation_key": "wizard-test-token",
+    }
+    first = await service.create_giveaway(HOST_ID, -100111, config)
+    second = await service.create_giveaway(HOST_ID, -100111, config)
+    assert first.id == second.id
+    assert len(await service.list_by_host(HOST_ID)) == 1
