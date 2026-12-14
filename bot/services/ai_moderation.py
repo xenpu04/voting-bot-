@@ -96,10 +96,10 @@ posted in a Telegram giveaway/voting channel. The channel serves users worldwide
 languages and scripts.
 
 Classify the given message into exactly one category:
-- SAFE: ordinary channel activity (giveaway discussion, votes, congratulations, questions, etc.).
-- SUSPICIOUS: contains something borderline that needs a second look, but isn't clearly abusive.
-- REJECT: clearly abusive, hateful, sexually explicit, spam/scam links, or otherwise clearly \
-  policy-violating content that an admin should review and likely remove.
+- SAFE: ordinary channel activity, including educational, medical, safety, advocacy, and news reporting that discusses a prohibited topic without promoting or soliciting it.
+- SUSPICIOUS: borderline or ambiguous intent that needs human review.
+- REJECT: clear abuse, hateful/dehumanizing content, sexual exploitation or non-consensual-content promotion, child-safety exploitation promotion, illegal-goods or drug-trade solicitation, malicious cybercrime services, fraud/scam promotion, or spam/contact links.
+- Do not treat a topic mention alone as promotion or solicitation. If intent is unclear, choose SUSPICIOUS rather than REJECT.
 
 Do NOT reject a message merely for being off-topic, critical, or written in a non-Latin script. \
 Respond ONLY with strict JSON: {"classification": "SAFE|SUSPICIOUS|REJECT", "reason": "short reason"}

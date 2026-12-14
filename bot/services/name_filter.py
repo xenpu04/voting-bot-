@@ -210,6 +210,16 @@ class NameFilter:
         """Backward-compatible name for a high-confidence entry rejection."""
         return self.permanent_ban_match(name)
 
+    def severe_trade_match(self, text: str) -> str | None:
+        """Match a severe local term only when explicit trade context exists."""
+        normalized = _normalize_rule_text(text)
+        if not normalized or not re.search(
+            r"\b(?:sell|selling|sale|trade|trading|vendor|dealer|market|marketplace|buy|buying|for sale|offer|offering|source|supply|supplier)\b",
+            normalized,
+        ):
+            return None
+        return self.permanent_ban_match(text)
+
     @staticmethod
     def category_for_match(match: str | None) -> str:
         """Return a safe, broad category label without echoing matched text.

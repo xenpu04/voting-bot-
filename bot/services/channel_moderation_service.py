@@ -142,8 +142,8 @@ class ChannelModerationService:
         if self.name_filter.is_blocked(text):
             return Classification.REJECT, "Blocked term detected"
         severe_match = (
-            self.name_filter.severe_name_match(text)
-            if hasattr(self.name_filter, "severe_name_match") else None
+            self.name_filter.severe_trade_match(text)
+            if hasattr(self.name_filter, "severe_trade_match") else None
         )
         if severe_match:
             category = self.name_filter.category_for_match(severe_match)

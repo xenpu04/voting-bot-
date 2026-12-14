@@ -151,7 +151,7 @@ async def test_profile_identity_context_catches_commercialised_child_safety_acro
         "giveaway-profile-context",
         445566,
         "Aarav",
-        identity_text="\\n".join(["Aarav", "@sample", "CP SELL"]),
+        identity_text="\n".join(["Profile name: Aarav", "Username: sample", "Submitted entry name: CP SELL"]),
     )
     assert status == "severe_rejected"
     assert flagged.status == "rejected"
@@ -175,3 +175,27 @@ async def test_standalone_ambiguous_acronym_is_not_severely_rejected(records, au
     )
     assert status == "approved"
     assert entry.status == "approved"
+
+
+
+@pytest.mark.asyncio
+async def test_normal_telegram_username_is_not_treated_as_contact_information(records, audit, tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("", encoding="utf-8")
+    pipeline = ModerationPipeline(NameFilter(str(ordinary), str(severe)), SafeAi())
+    participants = ParticipantService(records, audit, pipeline)
+
+    entry, status = await participants.register(
+        "giveaway-profile-username",
+        445568,
+        "Aarav",
+        identity_text="\n".join([
+            "Profile name: Aarav Kumar",
+            "Username: aarav_kumar123",
+            "Submitted entry name: Aarav",
+        ]),
+    )
+    assert status == "approved"
+    assert entry.data["name"] == "Aarav"

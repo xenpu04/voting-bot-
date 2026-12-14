@@ -236,9 +236,9 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     telegram_user = update.effective_user
     identity_parts = [
-        getattr(telegram_user, "full_name", "") or "",
-        f"@{telegram_user.username}" if getattr(telegram_user, "username", None) else "",
-        name,
+        f"Profile name: {getattr(telegram_user, 'full_name', '') or ''}",
+        f"Username: {telegram_user.username}" if getattr(telegram_user, "username", None) else "",
+        f"Submitted entry name: {name}",
     ]
     identity_text = "\n".join(part for part in identity_parts if part)
     rec, status = await participant_service.register(
