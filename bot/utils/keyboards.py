@@ -223,37 +223,38 @@ def back_home() -> InlineKeyboardMarkup:
 
 
 
-def giveaway_setup_mode_keyboard() -> InlineKeyboardMarkup:
+def giveaway_setup_mode_keyboard(session_key: str) -> InlineKeyboardMarkup:
     """Choose full details or a fast, manually-ended share-link giveaway."""
     return InlineKeyboardMarkup([
-        [_btn("🧾 FULL SETUP", encode("gw_setup_mode", "full"), SUCCESS)],
-        [_btn("⚡ QUICK LINK · MANUAL END", encode("gw_setup_mode", "quick"), PRIMARY)],
-        [_btn("↩️ BACK TO CHANNELS", encode("gw_back", "setup_mode"), PRIMARY)],
-        [_btn("✖️ CANCEL SETUP", encode("gw_cancel", "setup_mode"), DANGER)],
+        [_btn("🧾 FULL SETUP", encode("gw_setup_mode", "full", session_key), SUCCESS)],
+        [_btn("⚡ QUICK LINK · MANUAL END", encode("gw_setup_mode", "quick", session_key), PRIMARY)],
+        [_btn("↩️ BACK TO CHANNELS", encode("gw_back", "setup_mode", session_key), PRIMARY)],
+        [_btn("✖️ CANCEL SETUP", encode("gw_cancel", "setup_mode", session_key), DANGER)],
     ])
 
 
-def giveaway_step_keyboard(step: str) -> InlineKeyboardMarkup:
-    """Optional fields can be skipped; every step can go back or cancel."""
+def giveaway_step_keyboard(step: str, session_key: str) -> InlineKeyboardMarkup:
+    """Optional fields can be skipped; every step can go back or cancel.
+    The session key makes buttons from an earlier wizard run harmless."""
     optional = {"description", "prize", "duration", "min_votes", "max_winners"}
     rows = []
     if step in optional:
-        rows.append([_btn("⏭ SKIP THIS STEP", encode("gw_skip", step), SUCCESS)])
+        rows.append([_btn("⏭ SKIP THIS STEP", encode("gw_skip", step, session_key), SUCCESS)])
     rows.append([
-        _btn("↩️ BACK", encode("gw_back", step), PRIMARY),
-        _btn("✖️ CANCEL", encode("gw_cancel", step), DANGER),
+        _btn("↩️ BACK", encode("gw_back", step, session_key), PRIMARY),
+        _btn("✖️ CANCEL", encode("gw_cancel", step, session_key), DANGER),
     ])
     return InlineKeyboardMarkup(rows)
 
 
-def multi_vote_mode_keyboard() -> InlineKeyboardMarkup:
+def multi_vote_mode_keyboard(session_key: str) -> InlineKeyboardMarkup:
     """Host chooses the voting rule for this giveaway, with a back path."""
     return InlineKeyboardMarkup([
-        [_btn("🔁 MULTI VOTING · ON", encode("gw_multi", "on"), SUCCESS)],
-        [_btn("1️⃣ ONE VOTE TOTAL · OFF", encode("gw_multi", "off"), PRIMARY)],
+        [_btn("🔁 MULTI VOTING · ON", encode("gw_multi", "on", session_key), SUCCESS)],
+        [_btn("1️⃣ ONE VOTE TOTAL · OFF", encode("gw_multi", "off", session_key), PRIMARY)],
         [
-            _btn("↩️ BACK", encode("gw_back", "voting"), PRIMARY),
-            _btn("✖️ CANCEL", encode("gw_cancel", "voting"), DANGER),
+            _btn("↩️ BACK", encode("gw_back", "voting", session_key), PRIMARY),
+            _btn("✖️ CANCEL", encode("gw_cancel", "voting", session_key), DANGER),
         ],
     ])
 
