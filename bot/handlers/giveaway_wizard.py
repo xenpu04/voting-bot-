@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import re
+import secrets
 import time
 import uuid
 
@@ -436,7 +437,7 @@ async def giveaway_back_callback(update: Update, context: ContextTypes.DEFAULT_T
         channels = await channel_service.list_for_owner(update.effective_user.id)
         active = await channel_service.get_active_channel(update.effective_user.id)
         context.user_data.pop("gw_pending_create", None)
-        channel_session = uuid.uuid4().hex
+        channel_session = secrets.token_hex(6)
         context.user_data["gw_channel_session"] = channel_session
         context.user_data["gw_channel_session_created_at"] = time.time()
         await query.answer()
@@ -711,7 +712,7 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     active = await channel_service.get_active_channel(user.id)
     active_id = active.id if active else None
-    channel_session = uuid.uuid4().hex
+    channel_session = secrets.token_hex(6)
     context.user_data["gw_channel_session"] = channel_session
     context.user_data["gw_channel_session_created_at"] = time.time()
     await _reply(
