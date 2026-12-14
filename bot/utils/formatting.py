@@ -144,18 +144,18 @@ def heading(icon: str, text: str, sub: str | None = None) -> str:
 
 
 def home_menu_text(username: str) -> str:
-    """Original ZEVIX welcome copy; the shared typography layer styles it."""
+    """Original ZEVIX welcome copy; shared typography and mapped emoji apply globally."""
     name = esc(username) if username else "there"
     return (
-        f"✧ <b>{sc('ZEVIX VOTING')}</b> ✧\n\n"
-        f"╭─── {sc('YOUR GIVEAWAY SPACE')} ───╮\n"
-        f"◈ {sc('Create and manage giveaways')}\n"
-        f"⟡ {sc('Bring your channels together')}\n"
-        f"⌁ {sc('Review entries and follow live votes')}\n"
-        f"♛ {sc('Keep every tool within reach')}\n"
+        f"✨ <b>{sc('ZEVIX VOTING')}</b> ✨\n\n"
+        f"╭─── 🗳 <b>{sc('YOUR GIVEAWAY SPACE')}</b> ───╮\n"
+        f"🎁 {sc('Create and manage giveaways')}\n"
+        f"🔗 {sc('Bring your channels together')}\n"
+        f"📊 {sc('Review entries and follow live votes')}\n"
+        f"⚙️ {sc('Keep every tool within reach')}\n"
         f"╰────────────────────────────╯\n\n"
-        f"{sc('Welcome')}, <b>{name}</b>.\n"
-        f"{sc('Choose a section below and make your next move.')}\n\n"
+        f"👋 {sc('Welcome')}, <b>{name}</b>.\n"
+        f"👇 {sc('Choose a section below and make your next move.')}\n\n"
         f"⏤͟͞{sc('Developed by')} "
         '<a href="https://t.me/ur_GOJodaddy">− 𝐀𝐑𝐓𝐇𝐔𝐑 ♛</a>'
     )
