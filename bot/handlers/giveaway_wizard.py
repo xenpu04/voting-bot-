@@ -132,9 +132,9 @@ async def _send_current_step(update: Update, pending: dict) -> None:
     """Display the current details step (or voting selector) with navigation."""
     step = pending.get("step")
     if step == "voting":
-        text, markup = _voting_prompt(), multi_vote_mode_keyboard()
+        text, markup = _voting_prompt(), multi_vote_mode_keyboard(pending["creation_key"])
     else:
-        text, markup = _details_prompt(step), giveaway_step_keyboard(step)
+        text, markup = _details_prompt(step), giveaway_step_keyboard(step, pending["creation_key"])
     if update.callback_query:
         await update.callback_query.answer()
         await update.callback_query.message.reply_text(
@@ -158,13 +158,14 @@ async def _finish_creation(
     clear_awaiting_states(context.user_data)
     context.user_data.pop("gw_pending_create", None)
     context.user_data.pop("gw_pending_host_channel_id", None)
+    creation_key = uuid.uuid4().hex
     context.user_data["gw_pending_create"] = {
         "host_id": int(user.id),
         "channel_id": channel_id,
         "channel_record_id": str(channel_record_id) if channel_record_id else None,
         "required_channels": list(required_channels),
         "created_at": time.time(),
-        "creation_key": uuid.uuid4().hex,
+        "creation_key": creation_key,
         "step": "setup_mode",
         "title": "",
         "description": "",
@@ -173,7 +174,7 @@ async def _finish_creation(
         "min_votes": 0,
         "max_winners": 1,
     }
-    await _reply(update, _setup_mode_prompt(), giveaway_setup_mode_keyboard())
+    await _reply(update, _setup_mode_prompt(), giveaway_setup_mode_keyboard(creation_key))
 
 
 def _duration_seconds(raw: str) -> int | None:
@@ -210,8 +211,13 @@ def _skip_step(pending: dict) -> bool:
     return True
 
 
-def _get_pending_for_callback(update: Update, context: ContextTypes.DEFAULT_TYPE, expected_step: str | None):
-    """Validate owner, private chat, active step and the 30-minute session TTL."""
+def _get_pending_for_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    expected_step: str | None,
+    expected_token: str | None = None,
+):
+    """Validate host, private chat, active step, session and 30-minute TTL."""
     import time as _time
 
     query = update.callback_query
@@ -227,6 +233,8 @@ def _get_pending_for_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         context.user_data.pop("gw_pending_create", None)
         context.user_data.pop("gw_pending_host_channel_id", None)
         return None, "Setup expired. Please start again."
+    if expected_token and pending.get("creation_key") != expected_token:
+        return None, "That button belongs to an earlier giveaway setup."
     if expected_step is not None and pending.get("step") != expected_step:
         return None, "That button belongs to an earlier step. Use the latest setup message."
     return pending, None
@@ -237,7 +245,8 @@ async def giveaway_setup_mode_callback(update: Update, context: ContextTypes.DEF
     query = update.callback_query
     _, args = decode(query.data)
     mode = (args[0] if args else "").lower()
-    pending, error = _get_pending_for_callback(update, context, "setup_mode")
+    session_key = args[1] if len(args) > 1 else None
+    pending, error = _get_pending_for_callback(update, context, "setup_mode", session_key)
     if pending is None:
         await query.answer(error or "Setup unavailable.", show_alert=True)
         return
@@ -356,7 +365,8 @@ async def giveaway_skip_callback(update: Update, context: ContextTypes.DEFAULT_T
     query = update.callback_query
     _, args = decode(query.data)
     expected_step = args[0] if args else None
-    pending, error = _get_pending_for_callback(update, context, expected_step)
+    session_key = args[1] if len(args) > 1 else None
+    pending, error = _get_pending_for_callback(update, context, expected_step, session_key)
     if pending is None:
         await query.answer(error or "Setup unavailable.", show_alert=True)
         return
@@ -371,7 +381,8 @@ async def giveaway_back_callback(update: Update, context: ContextTypes.DEFAULT_T
     query = update.callback_query
     _, args = decode(query.data)
     expected_step = args[0] if args else None
-    pending, error = _get_pending_for_callback(update, context, expected_step)
+    session_key = args[1] if len(args) > 1 else None
+    pending, error = _get_pending_for_callback(update, context, expected_step, session_key)
     if pending is None:
         await query.answer(error or "Setup unavailable.", show_alert=True)
         return
@@ -404,7 +415,7 @@ async def giveaway_back_callback(update: Update, context: ContextTypes.DEFAULT_T
         await query.answer()
         await query.message.reply_text(
             _setup_mode_prompt(), parse_mode="HTML",
-            reply_markup=giveaway_setup_mode_keyboard(),
+            reply_markup=giveaway_setup_mode_keyboard(pending["creation_key"]),
         )
         return
 
@@ -450,7 +461,11 @@ async def cancel_giveaway_setup(update: Update, context: ContextTypes.DEFAULT_TY
         query = update.callback_query
         _, args = decode(query.data)
         expected_step = args[0] if args else None
+        session_key = args[1] if len(args) > 1 else None
         pending = context.user_data.get("gw_pending_create")
+        if session_key and (pending is None or pending.get("creation_key") != session_key):
+            await query.answer("That Cancel button belongs to an earlier setup.", show_alert=True)
+            return
         if expected_step and pending and pending.get("step") != expected_step:
             await query.answer("That Cancel button belongs to an earlier step.", show_alert=True)
             return
@@ -577,7 +592,8 @@ async def multi_vote_setting_callback(update: Update, context: ContextTypes.DEFA
     query = update.callback_query
     _, args = decode(query.data)
     mode = args[0].lower() if args else ""
-    pending, error = _get_pending_for_callback(update, context, "voting")
+    session_key = args[1] if len(args) > 1 else None
+    pending, error = _get_pending_for_callback(update, context, "voting", session_key)
     if pending is None:
         await query.answer(error or "Setup unavailable.", show_alert=True)
         return
