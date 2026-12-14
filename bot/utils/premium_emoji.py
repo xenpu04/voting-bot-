@@ -264,7 +264,14 @@ def tg_emoji(char: str) -> str:
 # sitting in a piece of HTML text into the same <tg-emoji> tag
 # tg_emoji() would have produced, and skips text that's already been
 # tagged (e.g. a heading() icon) so nothing gets double-wrapped.
-_TG_EMOJI_TAG_RE = re.compile(r"<tg-emoji[^>]*>.*?</tg-emoji>", re.DOTALL)
+_PROTECTED_HTML_RE = re.compile(
+    r"<tg-emoji\\b[^>]*>.*?</tg-emoji>"
+    r"|<(?:pre|code)\\b[^>]*>.*?</(?:pre|code)>"
+    r"|</?[A-Za-z][^>]*>"
+    r"|&#?\\w+;"
+    r"|https?://\\S+",
+    re.IGNORECASE | re.DOTALL,
+)
 # Longest-first so a variation-selector form (e.g. "⚡️", 2 code points)
 # is tried before its shorter base form (e.g. "⚡") — see _LOOKUP_IDS.
 _EMOJI_KEYS = sorted(_LOOKUP_IDS.keys(), key=len, reverse=True)
@@ -291,7 +298,7 @@ def emojify_html(text: str | None) -> str | None:
         protected.append(m.group(0))
         return f"\x00{len(protected) - 1}\x00"
 
-    stashed = _TG_EMOJI_TAG_RE.sub(_stash, text)
+    stashed = _PROTECTED_HTML_RE.sub(_stash, text)
 
     def _wrap(m: "re.Match[str]") -> str:
         char = m.group(0)
