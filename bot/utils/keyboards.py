@@ -119,6 +119,8 @@ def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> Inlin
         rows.append([_mini_app_button("OPEN CREATOR STUDIO", webapp_url, "overview")])
     rows.extend([
         [_btn("DAILY REWARDS", encode("community", "daily")), _btn("MISSIONS", encode("community", "missions"))],
+        [_btn("EARN PREM CREDIT", encode("community", "missions")),
+         _mini_app_button("REQUEST", webapp_url, "support") if has_app else _btn("REQUEST", encode("community", "miniapp_unavailable"))],
         [_btn("REFER & EARN", encode("community", "referral")), _btn("REFERRAL TOP", encode("community", "referral_top"))],
         [promo, history],
         [_btn("WALLET", encode("community", "wallet")), _btn("PREMIUM CREDIT REQUEST", encode("community", "request"))],

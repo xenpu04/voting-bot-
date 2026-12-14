@@ -56,6 +56,8 @@ def test_full_keyboard_builds_without_crashing_on_old_library(monkeypatch):
     from utils.small_caps import sc
     assert any(sc("daily rewards").casefold() in label for label in labels)
     assert any(sc("missions").casefold() in label for label in labels)
+    assert any(sc("earn prem credit").casefold() in label for label in labels)
+    assert any(sc("request").casefold() in label for label in labels)
     assert any(sc("wallet").casefold() in label for label in labels)
     assert any(sc("giveaways").casefold() in label for label in labels)
 
