@@ -99,14 +99,22 @@ class CommunityService:
 
     async def qualify_referral(self, referred_user_id: int) -> bool:
         referral = await self.records.find_one("REFERRAL", referred_user_id=int(referred_user_id))
-        if referral is None or referral.status != "pending":
+        if referral is None:
             return False
-        qualified = await self.records.try_transition(
-            referral.id, "pending", "qualified",
-            data={"qualified_at": time.time()},
-        )
-        if qualified is None:
+        if referral.status == "pending":
+            qualified = await self.records.try_transition(
+                referral.id, "pending", "qualified",
+                data={"qualified_at": time.time()},
+            )
+            if qualified is None:
+                # Another concurrent approval may have qualified it first.
+                referral = await self.records.get(referral.id)
+                if referral is None or referral.status != "qualified":
+                    return False
+        elif referral.status != "qualified":
             return False
+        # Idempotently finish a reward write if an earlier storage error
+        # happened after the referral status transition.
         await self._post_credit(
             int(referral.data["referrer_id"]), REFERRAL_REWARD,
             f"referral:{int(referred_user_id)}",

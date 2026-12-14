@@ -240,7 +240,7 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"@{telegram_user.username}" if getattr(telegram_user, "username", None) else "",
         name,
     ]
-    identity_text = "\\n".join(part for part in identity_parts if part)
+    identity_text = "\n".join(part for part in identity_parts if part)
     rec, status = await participant_service.register(
         giveaway_id, telegram_user.id, name, identity_text=identity_text
     )
