@@ -18,7 +18,9 @@
     language: "en",
     supportedLanguages: [],
     sourceTexts: null,
-    applyingLanguage: false
+    applyingLanguage: false,
+    currentPage: "overview",
+    pageHistory: []
   };
 
   const ICONS = {
@@ -111,13 +113,21 @@
   function emptyState(title,body,iconName="layers") {
     return `<div class="empty-state">${icon(iconName,26)}<h3>${escapeHtml(title)}</h3><p>${escapeHtml(body)}</p></div>`;
   }
-  function showPage(page) {
+  function showPage(page, options={}) {
+    const allowed = new Set(["overview","discover","campaigns","bot","channels","activity","features","premium","support","promo","owner","profile"]);
+    if(!allowed.has(page)) page="overview";
     if(page==="owner"&&!state.owner){toast("Master Owner access required.","error");return;}
+    if(options.remember!==false && state.currentPage!==page) state.pageHistory.push(state.currentPage||"overview");
+    state.currentPage=page;
     document.querySelectorAll(".page").forEach(el=>el.classList.toggle("active",el.id===`page-${page}`));
     document.querySelectorAll(".nav-item").forEach(el=>el.classList.toggle("active",el.dataset.page===page));
     const labels={overview:"Overview",discover:"Discover",campaigns:"Campaigns",bot:"Bot manager",channels:"Channels",activity:"My activity",features:"Features",premium:"Premium",support:"Support","promo":"Promo code",owner:"Master console",profile:"My profile"};
     setText("pageCrumb",labels[page]||"Overview");
+    const backButton=$("backButton");
+    if(backButton) backButton.classList.toggle("hidden",page==="overview");
     $("sidebar").classList.remove("open");
+    if(page==="overview")loadOverview();
+    if(page==="discover")loadDiscover();
     if(page==="campaigns")loadCampaigns();
     if(page==="bot")loadActiveBot();
     if(page==="channels")loadChannels();
@@ -132,6 +142,10 @@
     document.querySelectorAll("[data-page]").forEach(btn=>btn.addEventListener("click",()=>showPage(btn.dataset.page)));
     $("menuButton").addEventListener("click",()=>$("sidebar").classList.toggle("open"));
     $("profileButton").addEventListener("click",()=>showPage("profile"));
+    $("backButton").addEventListener("click",()=>{
+      const previous=state.pageHistory.pop()||"overview";
+      showPage(previous,{remember:false});
+    });
     document.querySelectorAll("[data-open-bot]").forEach(btn=>btn.addEventListener("click",openBot));
     document.addEventListener("click",async e=>{
       const visibility=e.target.closest("[data-discover-toggle]");
@@ -649,19 +663,16 @@
     $("languageSelect").addEventListener("change",event=>changeLanguage(event.target.value));
     state.tg=window.Telegram?.WebApp||null;
     state.initData=typeof state.tg?.initData==="string"?state.tg.initData:"";
-    if(state.tg){try{state.tg.ready();state.tg.expand();state.tg.setHeaderColor?.("#101613");state.tg.setBackgroundColor?.("#101613");}catch(_){}}
+    if(state.tg){try{state.tg.ready();state.tg.expand();state.tg.setHeaderColor?.("#11101a");state.tg.setBackgroundColor?.("#11101a");}catch(_){}}
+    const allowedPages=new Set(["overview","discover","campaigns","bot","channels","activity","features","premium","support","promo","owner","profile"]);
+    const requestedPage=new URLSearchParams(window.location.search).get("page");
+    const initialPage=allowedPages.has(requestedPage)?requestedPage:"overview";
     await loadConfig();
-    try { await fetchSupportedLanguages(); } catch (_) { $("languageSelect").disabled=true; }
-    loadDiscover();
-    const savedLanguage=(()=>{try{return localStorage.getItem("zevix_creator_language");}catch(_){return null;}})();
-    if(savedLanguage&&savedLanguage!=="en"&&state.supportedLanguages.some(item=>item.code===savedLanguage)){
-      state.language=savedLanguage;$("languageSelect").value=savedLanguage;
-      try{await translateStaticInterface(savedLanguage);}catch(_){state.language="en";$("languageSelect").value="en";}
-    }
+    // Optional language discovery must never delay the primary interface.
+    fetchSupportedLanguages().catch(()=>{$("languageSelect").disabled=true;});
     const ok=await loadIdentity();
     if(ok){
-      await Promise.allSettled([loadOverview(),loadCampaigns(),loadChannels(),loadActivity(true),loadFeatures(),loadSupport()]);
-      if(state.owner)await Promise.allSettled([loadOwnerOverview(),loadOwnerChats(),loadOwnerChannels(),loadOwnerSupport(),loadAudit()]);
+      showPage(initialPage,{remember:false});
     } else {
       ["metricGiveaways","metricParticipants","metricChannels","metricPlan","activityEntries","activityWins","activityNotWon","activityVotes"].forEach(id=>setText(id,"—"));
       $("overviewCampaigns").innerHTML=emptyState("Creator profile not detected","Open ZEVIX Creator from the Telegram bot menu to load your account.","layers");
