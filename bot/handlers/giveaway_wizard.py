@@ -260,6 +260,7 @@ async def giveaway_setup_mode_callback(update: Update, context: ContextTypes.DEF
         "min_votes": 0,
         "max_winners": 1,
         "manual_mode": True,
+        "creation_mode": "quick",
         "step": "creating",
     })
     await _create_giveaway_from_pending(update, context, multi_vote_enabled=True)
@@ -514,7 +515,7 @@ async def _create_giveaway_from_pending(
         # Keep the same creation key and filled-in values. A retry cannot
         # create a duplicate even when storage succeeded before an audit
         # or network-side operation failed.
-        pending["step"] = "creating"
+        pending["step"] = "setup_mode" if pending.get("creation_mode") == "quick" else "voting"
         logger.exception("Giveaway creation failed for host %s", user.id)
         await query.answer("Creation failed. Your setup is saved; tap the option again to retry.", show_alert=True)
         return
@@ -583,6 +584,7 @@ async def multi_vote_setting_callback(update: Update, context: ContextTypes.DEFA
     if mode not in {"on", "off"}:
         await query.answer("Invalid voting mode.", show_alert=True)
         return
+    pending["creation_mode"] = "full"
     pending["step"] = "creating"
     await _create_giveaway_from_pending(update, context, multi_vote_enabled=(mode == "on"))
 
