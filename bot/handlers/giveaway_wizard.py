@@ -34,7 +34,7 @@ from utils.keyboards import (
     share_giveaway_keyboard, add_channel_keyboard, channel_error_keyboard,
     host_channel_picker_keyboard, join_channel_picker_keyboard,
     multi_vote_mode_keyboard, giveaway_setup_mode_keyboard,
-    giveaway_step_keyboard, back_home,
+    giveaway_step_keyboard, back_home, self_vote_mode_keyboard,
 )
 
 logger = logging.getLogger("giveaway_wizard")
@@ -47,6 +47,7 @@ _PREVIOUS_STEP = {
     "min_votes": "duration",
     "max_winners": "min_votes",
     "voting": "max_winners",
+    "self_voting": "voting",
 }
 
 
@@ -122,9 +123,17 @@ def _details_prompt(step: str) -> str:
 def _voting_prompt() -> str:
     return (
         f"{heading('⚙️', 'VOTING RULE')}\n\n"
-        "Choose the voting rule for this giveaway. Participants cannot change it.\n\n"
-        "<b>Multi ON:</b> one vote per contestant per account.\n"
-        "<b>Multi OFF:</b> one total vote per account."
+        "Choose how many contestants each Telegram account may vote for.\n\n"
+        "<b>Multi ON:</b> one vote for each contestant.\n"
+        "<b>Multi OFF:</b> one vote total across this giveaway."
+    )
+
+
+def _self_voting_prompt() -> str:
+    return (
+        f"{heading('🗳', 'SELF VOTING')}\n\n"
+        "May a contestant cast one vote for their own entry?\n\n"
+        "This setting is separate from the multi-vote limit and applies only to this giveaway."
     )
 
 
@@ -133,6 +142,8 @@ async def _send_current_step(update: Update, pending: dict) -> None:
     step = pending.get("step")
     if step == "voting":
         text, markup = _voting_prompt(), multi_vote_mode_keyboard(pending["creation_key"])
+    elif step == "self_voting":
+        text, markup = _self_voting_prompt(), self_vote_mode_keyboard(pending["creation_key"])
     else:
         text, markup = _details_prompt(step), giveaway_step_keyboard(step, pending["creation_key"])
     if update.callback_query:
@@ -270,6 +281,8 @@ async def giveaway_setup_mode_callback(update: Update, context: ContextTypes.DEF
         "end_time": None,
         "min_votes": 0,
         "max_winners": 1,
+        "allow_self_vote": True,
+        "multi_vote_enabled": True,
         "manual_mode": True,
         "creation_mode": "quick",
         "step": "creating",
@@ -528,6 +541,7 @@ async def _create_giveaway_from_pending(
                 "max_winners": int(pending.get("max_winners", 1)),
                 "required_channels": pending["required_channels"],
                 "multi_vote_enabled": bool(multi_vote_enabled),
+                "allow_self_vote": bool(pending.get("allow_self_vote", False)),
                 "review_chat_id": user.id,
                 "creation_key": pending["creation_key"],
             },
@@ -606,9 +620,31 @@ async def multi_vote_setting_callback(update: Update, context: ContextTypes.DEFA
     if mode not in {"on", "off"}:
         await query.answer("Invalid voting mode.", show_alert=True)
         return
+    pending["multi_vote_enabled"] = mode == "on"
+    pending["step"] = "self_voting"
+    await _send_current_step(update, pending)
+
+
+async def self_vote_setting_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Save the self-vote choice and finish Full Setup."""
+    query = update.callback_query
+    _, args = decode(query.data)
+    mode = args[0].lower() if args else ""
+    session_key = args[1] if len(args) > 1 else None
+    pending, error = _get_pending_for_callback(update, context, "self_voting", session_key)
+    if pending is None:
+        await query.answer(error or "Setup unavailable.", show_alert=True)
+        return
+    if mode not in {"on", "off"}:
+        await query.answer("Invalid self-voting option.", show_alert=True)
+        return
+    pending["allow_self_vote"] = mode == "on"
     pending["creation_mode"] = "full"
     pending["step"] = "creating"
-    await _create_giveaway_from_pending(update, context, multi_vote_enabled=(mode == "on"))
+    await _create_giveaway_from_pending(
+        update, context,
+        multi_vote_enabled=bool(pending.get("multi_vote_enabled", True)),
+    )
 
 
 async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
