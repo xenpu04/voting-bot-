@@ -6,6 +6,8 @@ never username/display-name/claims.
 """
 from __future__ import annotations
 import asyncio
+import tempfile
+from pathlib import Path
 from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import ContextTypes
 from telegram.error import Forbidden, BadRequest, RetryAfter, TelegramError
@@ -59,6 +61,124 @@ HELP = (
     "<code>/broadcast</code> — reply to any message with this to DM-copy "
     "it to everyone who has ever started the bot\n"
 )
+
+
+async def restore_backup_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Owner-only import of an encrypted snapshot forwarded from the configured storage chat.
+
+    Telegram's Bot API does not expose historical chat messages. The owner
+    explicitly forwards the selected .fernet document after arming restore
+    with /admin backup restore.
+    """
+    message = update.effective_message
+    user = update.effective_user
+    if message is None or user is None or message.document is None:
+        return
+
+    permissions: Permissions | None = context.bot_data.get("permissions")
+    if permissions is None or not permissions.is_owner(user.id):
+        return
+    if message.chat.type != "private":
+        return
+    if not context.user_data.get("awaiting_backup_restore"):
+        return
+
+    document = message.document
+    filename = (document.file_name or "").strip()
+    if not (filename.startswith("zevix_snapshot_") and filename.lower().endswith(".fernet")):
+        await message.reply_text(
+            "❌ Please forward a ZEVIX encrypted snapshot file "
+            "(zevix_snapshot_*.fernet) from the configured storage channel."
+        )
+        return
+
+    max_download_bytes = 20 * 1024 * 1024
+    if document.file_size is not None and document.file_size > max_download_bytes:
+        await message.reply_text(
+            "❌ This backup is larger than Telegram Bot API's 20 MB download limit. "
+            "This file cannot be imported through the bot."
+        )
+        return
+
+    origin = message.forward_origin
+    source_chat = getattr(origin, "chat", None) if origin is not None else None
+    if source_chat is None or int(source_chat.id) != int(CONFIG.storage_chat_id):
+        await message.reply_text(
+            "❌ The file must be forwarded directly from the configured private storage channel."
+        )
+        return
+
+    backup = context.bot_data.get("backup_service")
+    records = context.bot_data.get("records")
+    storage = getattr(records, "storage", None)
+    if backup is None or not backup.enabled:
+        await message.reply_text("❌ Encrypted backup restore is unavailable. Check BACKUP_ENCRYPTION_KEY.")
+        return
+    if storage is None:
+        await message.reply_text("❌ Storage is not initialized; no data was changed.")
+        return
+
+    backup_dir = Path(backup.backup_dir)
+    incoming_dir = backup_dir / "incoming"
+    incoming_dir.mkdir(parents=True, exist_ok=True)
+    temp_path = None
+    writer_stopped = False
+    try:
+        telegram_file = await context.bot.get_file(document.file_id)
+        remote_size = getattr(telegram_file, "file_size", None)
+        if remote_size is not None and remote_size > max_download_bytes:
+            await message.reply_text(
+                "❌ This backup is larger than Telegram Bot API's 20 MB download limit."
+            )
+            return
+
+        with tempfile.NamedTemporaryFile(
+            prefix="restore-", suffix=".fernet", dir=incoming_dir, delete=False
+        ) as handle:
+            temp_path = handle.name
+
+        await telegram_file.download_to_drive(custom_path=temp_path)
+
+        # Drain pending storage writes and pause the writer before replacing
+        # the checkpoint. restore_backup() also preserves the old snapshot.
+        await storage.stop()
+        writer_stopped = True
+        backup.restore_backup(temp_path, overwrite=True)
+        load_result = await storage.rebuild_indexes()
+
+        audit = context.bot_data.get("audit_service")
+        if audit is not None:
+            await audit.log(
+                "backup_restored",
+                user.id,
+                details={
+                    "source": "owner_forwarded_storage_backup",
+                    "filename": filename,
+                    "records_restored": int(load_result.get("loaded", 0)),
+                },
+            )
+
+        context.user_data.pop("awaiting_backup_restore", None)
+        await message.reply_text(
+            "✅ Encrypted backup restored successfully.\n"
+            f"Records loaded: {int(load_result.get('loaded', 0))}\n"
+            f"Corrupt records skipped: {int(load_result.get('corrupt', 0))}\n"
+            "The previous Railway snapshot was preserved before replacement."
+        )
+    except Exception as exc:
+        await message.reply_text(
+            "❌ Backup restore failed: "
+            f"{esc(type(exc).__name__)}. Check that BACKUP_ENCRYPTION_KEY matches "
+            "the key used when this backup was created. The old snapshot was preserved."
+        )
+    finally:
+        if writer_stopped:
+            storage.start()
+        if temp_path:
+            try:
+                Path(temp_path).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -669,6 +789,27 @@ async def _backup_dashboard(update, context, rest):
     if backup is None:
         await update.message.reply_text("Encrypted backup service is not initialized.")
         return
+    if rest and rest[0].lower() == "restore":
+        permissions: Permissions = context.bot_data["permissions"]
+        if not permissions.is_owner(update.effective_user.id):
+            await update.message.reply_text("❌ Only the main Owner can restore a backup.")
+            return
+        if update.effective_chat.type != "private":
+            await update.message.reply_text("❌ Start this restore process in the bot's private chat.")
+            return
+        if not backup.enabled:
+            await update.message.reply_text("❌ Restore is unavailable until BACKUP_ENCRYPTION_KEY is configured.")
+            return
+        context.user_data["awaiting_backup_restore"] = True
+        await update.message.reply_text(
+            "🔐 <b>BACKUP RESTORE ARMED</b>\n\n"
+            "Now forward the latest <code>zevix_snapshot_*.fernet</code> file "
+            "from the configured private storage channel to this bot.\n\n"
+            "Only the main Owner can complete this action. The current snapshot "
+            "will be preserved before the imported snapshot replaces it.",
+            parse_mode="HTML",
+        )
+        return
     status = backup.status()
     if rest and rest[0].lower() == "now":
         if not backup.enabled:
@@ -700,6 +841,7 @@ async def _backup_dashboard(update, context, rest):
         f"Latest: {esc(status['latest_backup'] or 'none')}\n"
         f"Directory: <code>{esc(status['backup_dir'])}</code>\n\n"
         "Create one now: <code>/admin backup now</code>\n"
+        "Restore from the storage channel: <code>/admin backup restore</code> (main Owner only).\n"
         "The encrypted copy is also uploaded to the private storage chat when Telegram accepts it.",
         parse_mode="HTML",
     )
