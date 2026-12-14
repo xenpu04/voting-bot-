@@ -54,12 +54,12 @@ def test_full_keyboard_builds_without_crashing_on_old_library(monkeypatch):
     labels = [btn.text.casefold() for row in kb.inline_keyboard for btn in row]
     assert "owner_panel" not in callbacks
     from utils.small_caps import sc
-    assert any(sc("daily rewards").casefold() in label for label in labels)
-    assert any(sc("missions").casefold() in label for label in labels)
-    assert any(sc("earn prem credit").casefold() in label for label in labels)
-    assert any(sc("request").casefold() in label for label in labels)
-    assert any(sc("wallet").casefold() in label for label in labels)
-    assert any(sc("giveaways").casefold() in label for label in labels)
+    assert any(sc("DAILY REWARDS").casefold() in label for label in labels)
+    assert any(sc("MISSIONS").casefold() in label for label in labels)
+    assert any(sc("EARN PREM CREDIT").casefold() in label for label in labels)
+    assert any(sc("REQUEST").casefold() in label for label in labels)
+    assert any(sc("WALLET").casefold() in label for label in labels)
+    assert any(sc("GIVEAWAYS").casefold() in label for label in labels)
 
     owner_kb = keyboards.home_menu(is_owner=True)
     assert any(getattr(btn, "callback_data", None) == "owner_panel" for row in owner_kb.inline_keyboard for btn in row)
@@ -93,7 +93,7 @@ def test_home_menu_without_webapp_has_one_safe_fallback_button():
     kb = keyboards.home_menu()
     all_buttons = [button for row in kb.inline_keyboard for button in row]
     from utils.small_caps import sc
-    open_buttons = [button for button in all_buttons if button.text.casefold().endswith(sc("open mini app").casefold())]
+    open_buttons = [button for button in all_buttons if button.text.casefold().endswith(sc("OPEN MINI APP").casefold())]
     assert len(open_buttons) == 1
     assert open_buttons[0].callback_data == encode("community", "miniapp_unavailable")
 
