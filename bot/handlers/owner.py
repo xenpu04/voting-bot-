@@ -24,7 +24,10 @@ from utils.formatting import (
     fmt_time, esc, user_voting_details_text, user_not_found_text,
     invalid_user_id_text, USER_LOOKUP_PAGE_SIZE,
 )
-from utils.keyboards import user_voting_details_keyboard, user_lookup_start_keyboard, review_buttons
+from utils.keyboards import (
+    user_voting_details_keyboard, user_lookup_start_keyboard, review_buttons,
+    owner_panel_keyboard,
+)
 from utils.helpers import clear_awaiting_states
 from utils import premium_emoji
 
@@ -179,6 +182,154 @@ async def restore_backup_document(update: Update, context: ContextTypes.DEFAULT_
                 Path(temp_path).unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+
+async def owner_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show the private control panel to the configured main Owner only."""
+    query = update.callback_query
+    if query.message is None or query.message.chat.type != "private" or update.effective_user.id != CONFIG.owner_id:
+        await query.answer("❌ Owner access only.", show_alert=True)
+        return
+    await query.answer()
+    await safe_edit(
+        query,
+        "👑 <b>ZEVIX OWNER PANEL</b>\\n\\n"
+        "Private controls for the main Owner. Choose a section below.\\n"
+        "<i>Only your configured Telegram Owner ID can open this panel.</i>",
+        parse_mode="HTML",
+        reply_markup=owner_panel_keyboard(),
+    )
+
+
+class _OwnerPanelReply:
+    """Adapt existing message-based admin screens to callback panel clicks."""
+    def __init__(self, query, bot):
+        self.query = query
+        self.bot = bot
+        self.edited = False
+
+    async def reply_text(self, text, *args, **kwargs):
+        if self.edited:
+            return await self.bot.send_message(
+                chat_id=self.query.message.chat_id, text=text, *args, **kwargs
+            )
+        self.edited = True
+        keyboard = kwargs.get("reply_markup")
+        back = InlineKeyboardButton("↩️ Owner Panel", callback_data="owner_panel")
+        if keyboard is None:
+            kwargs["reply_markup"] = InlineKeyboardMarkup([[back]])
+        else:
+            rows = [list(row) for row in keyboard.inline_keyboard]
+            rows.append([back])
+            kwargs["reply_markup"] = InlineKeyboardMarkup(rows)
+        return await self.query.edit_message_text(text=text, *args, **kwargs)
+
+
+async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Run existing admin dashboards through owner-only inline shortcuts."""
+    query = update.callback_query
+    if query.message is None or query.message.chat.type != "private" or update.effective_user.id != CONFIG.owner_id:
+        await query.answer("❌ Owner access only.", show_alert=True)
+        return
+    await query.answer()
+    action = (query.data or "").partition(":")[2]
+    if not action:
+        await owner_panel_callback(update, context)
+        return
+
+    from types import SimpleNamespace
+    panel_update = SimpleNamespace(
+        message=_OwnerPanelReply(query, context.bot),
+        effective_user=update.effective_user,
+        effective_chat=query.message.chat,
+    )
+
+    if action == "overview":
+        await _overview(panel_update, context)
+    elif action == "storage":
+        await _storage(panel_update, context)
+    elif action == "ai":
+        await _ai(panel_update, context)
+    elif action == "filter":
+        await _filter(panel_update, context, ["view"])
+    elif action == "moderation":
+        await _moderation(panel_update, context, [])
+    elif action == "premiumemoji":
+        await _premiumemoji(panel_update, context, [])
+    elif action == "plans":
+        await _plan(panel_update, context, ["list"])
+    elif action == "premium_access":
+        await panel_update.message.reply_text(
+            "🎟 <b>PREMIUM ACCESS</b>\\n\\n"
+            "Grant: <code>/admin premium grant USER_ID DAYS</code>\\n"
+            "Revoke: <code>/admin premium revoke USER_ID</code>",
+            parse_mode="HTML",
+        )
+    elif action == "bot_admins":
+        permissions = context.bot_data["permissions"]
+        lines = [
+            "👑 <b>BOT ADMINS</b>\\n",
+            f"Main Owner: <code>{CONFIG.owner_id}</code> (permanent)",
+        ]
+        lines.extend(f"• <code>{uid}</code>" for uid in sorted(permissions.bot_admin_ids))
+        lines.extend([
+            "",
+            "Add: <code>/admin admins add USER_ID</code>",
+            "Remove: <code>/admin admins remove USER_ID</code>",
+        ])
+        await panel_update.message.reply_text("\\n".join(lines), parse_mode="HTML")
+    elif action == "payment_admins":
+        if not CONFIG.payments_enabled:
+            await panel_update.message.reply_text(
+                "💳 Payment Admin controls are unavailable because payments are OFF."
+            )
+        else:
+            await panel_update.message.reply_text(
+                "💳 <b>PAYMENT ADMINS</b>\\n\\n"
+                "Add: <code>/admin payadmin add USER_ID</code>\\n"
+                "Remove: <code>/admin payadmin remove USER_ID</code>",
+                parse_mode="HTML",
+            )
+    elif action == "transactions":
+        await _transactions(panel_update, context, [])
+    elif action == "voters":
+        await _voters(panel_update, context, [])
+    elif action == "audit":
+        await _audit(panel_update, context)
+    elif action == "security":
+        await _security_audit(panel_update, context)
+    elif action == "review":
+        await _moderation_review_dashboard(panel_update, context)
+    elif action == "analytics":
+        await _analytics_dashboard(panel_update, context, [])
+    elif action == "health":
+        await _health_dashboard(panel_update, context)
+    elif action == "backup":
+        await _backup_dashboard(panel_update, context, [])
+    elif action == "backup_now":
+        await _backup_dashboard(panel_update, context, ["now"])
+    elif action == "backup_restore":
+        await _backup_dashboard(panel_update, context, ["restore"])
+    elif action == "maintenance":
+        await _maintenance_toggle(panel_update, context, [])
+    elif action == "maintenance_on":
+        await _maintenance_toggle(panel_update, context, ["on"])
+    elif action == "maintenance_off":
+        await _maintenance_toggle(panel_update, context, ["off"])
+    elif action == "banner":
+        await _banner_start(panel_update, context)
+    elif action == "paymentqr":
+        await _paymentqr_start(panel_update, context)
+    elif action == "broadcast":
+        await panel_update.message.reply_text(
+            "📢 <b>BROADCAST</b>\\n\\n"
+            "Send or forward the message you want to broadcast, then reply to that message with <code>/broadcast</code>.\\n"
+            "Only the main Owner can run broadcasts.",
+            parse_mode="HTML",
+        )
+    else:
+        await panel_update.message.reply_text("Unknown Owner Panel section.")
 
 
 async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):

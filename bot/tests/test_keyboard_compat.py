@@ -50,6 +50,13 @@ def test_full_keyboard_builds_without_crashing_on_old_library(monkeypatch):
     monkeypatch.setattr(keyboards, "InlineKeyboardButton", OldInlineKeyboardButton)
     kb = keyboards.home_menu()  # must not raise
     assert len(kb.inline_keyboard) == 2
+    assert not any(btn.callback_data == "owner_panel" for row in kb.inline_keyboard for btn in row)
+
+    owner_kb = keyboards.home_menu(is_owner=True)
+    assert any(btn.callback_data == "owner_panel" for row in owner_kb.inline_keyboard for btn in row)
+
+    banner_owner_kb = keyboards.welcome_banner_menu(is_owner=True)
+    assert any(btn.callback_data == "owner_panel" for row in banner_owner_kb.inline_keyboard for btn in row)
 
     kb2 = keyboards.host_dashboard("giveaway_abc123456789")  # must not raise
     assert len(kb2.inline_keyboard) == 6

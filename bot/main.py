@@ -106,6 +106,7 @@ from handlers.owner import (
     admin_cmd, broadcast_cmd, handle_banner_photo, handle_payment_qr_photo,
     handle_user_vote_lookup_text, voter_lookup_start_callback, voter_lookup_page_callback,
     premium_emoji_toggle_callback, restore_backup_document,
+    owner_panel_callback, owner_panel_action_callback,
 )
 from handlers.admin import payments_cmd
 from handlers.image_protection import submitphoto_cmd, handle_photo_message
@@ -642,6 +643,8 @@ def build_application() -> Application:
     app.add_handler(ChatMemberHandler(track_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
 
     # Callback queries (button presses) — routed by action prefix
+    app.add_handler(CallbackQueryHandler(owner_panel_callback, pattern=r"^owner_panel$"))
+    app.add_handler(CallbackQueryHandler(owner_panel_action_callback, pattern=r"^owner_panel:"))
     app.add_handler(CallbackQueryHandler(home_callback, pattern=r"^home(:|$)"))
     app.add_handler(CallbackQueryHandler(giveaways_menu_callback, pattern=r"^giveaways(:|$)"))
     app.add_handler(CallbackQueryHandler(profile_menu_callback, pattern=r"^profile(:|$)"))

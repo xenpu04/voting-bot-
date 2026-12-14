@@ -94,15 +94,16 @@ def _url_btn(label: str, url: str, style: str | None = None) -> InlineKeyboardBu
             return InlineKeyboardButton(text, url=url)
 
 
-def home_menu(webapp_url: str | None = None) -> InlineKeyboardMarkup:
-    """Redesigned home: money-makers (Giveaways + Premium) on top, account
-    utilities (Profile + Channels) below. Same callbacks as before."""
+def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> InlineKeyboardMarkup:
+    """Home menu. The Owner Panel entry is only supplied for the configured main owner."""
     rows = [
         [_btn("🎁 Giveaways", encode("giveaways"), SUCCESS),
          _btn("💎 Go Premium", encode("premium"), SUCCESS)],
         [_btn("👤 My Profile", encode("profile"), PRIMARY),
          _btn("🔗 Channels", encode("channels"), PRIMARY)],
     ]
+    if is_owner:
+        rows.append([_btn("👑 Owner Panel", "owner_panel", PRIMARY)])
     if webapp_url and webapp_url.startswith("https://"):
         rows.append([InlineKeyboardButton("◈ Creator Studio", web_app=WebAppInfo(url=webapp_url))])
     return InlineKeyboardMarkup(rows)
@@ -122,15 +123,52 @@ def giveaway_announcement_keyboard(join_url: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[_url_btn("🗳 Enter & Vote", join_url, SUCCESS)]])
 
 
-def welcome_banner_menu(webapp_url: str | None = None) -> InlineKeyboardMarkup:
+def welcome_banner_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> InlineKeyboardMarkup:
     """Banner layout: hero action on top, two quick actions below."""
     rows = [
         [_btn("🚀 Open Menu", encode("home"), SUCCESS)],
         [_btn("🎁 New Giveaway", encode("gw_create"), PRIMARY),
          _btn("🗂 My Giveaways", encode("gw_manage"), PRIMARY)],
     ]
+    if is_owner:
+        rows.append([_btn("👑 Owner Panel", "owner_panel", PRIMARY)])
     if webapp_url and webapp_url.startswith("https://"):
         rows.append([InlineKeyboardButton("◈ Creator Studio", web_app=WebAppInfo(url=webapp_url))])
+    return InlineKeyboardMarkup(rows)
+
+
+
+def owner_panel_keyboard() -> InlineKeyboardMarkup:
+    """Owner-only shortcuts for the configured main administrator."""
+    rows = [
+        [_btn("📊 Overview", "owner_panel:overview", PRIMARY),
+         _btn("🗄 Storage", "owner_panel:storage", PRIMARY)],
+        [_btn("🤖 AI System", "owner_panel:ai", PRIMARY),
+         _btn("📝 Filter Terms", "owner_panel:filter", PRIMARY)],
+        [_btn("🛡 Channel Moderation", "owner_panel:moderation", PRIMARY),
+         _btn("🌟 Premium Emoji", "owner_panel:premiumemoji", PRIMARY)],
+        [_btn("💎 Premium Plans", "owner_panel:plans", PRIMARY),
+         _btn("🎟 Premium Access", "owner_panel:premium_access", PRIMARY)],
+        [_btn("👑 Bot Admins", "owner_panel:bot_admins", PRIMARY),
+         _btn("💳 Payment Admins", "owner_panel:payment_admins", PRIMARY)],
+        [_btn("💰 Transactions", "owner_panel:transactions", PRIMARY),
+         _btn("🔎 Voter Lookup", "owner_panel:voters", PRIMARY)],
+        [_btn("📜 Audit Log", "owner_panel:audit", PRIMARY),
+         _btn("🔐 Security Log", "owner_panel:security", PRIMARY)],
+        [_btn("🛡 Review Queue", "owner_panel:review", PRIMARY),
+         _btn("📈 Analytics", "owner_panel:analytics", PRIMARY)],
+        [_btn("🖥 System Health", "owner_panel:health", PRIMARY),
+         _btn("🔐 Backup Status", "owner_panel:backup", PRIMARY)],
+        [_btn("🛠 Maintenance", "owner_panel:maintenance", PRIMARY),
+         _btn("📢 Broadcast", "owner_panel:broadcast", PRIMARY)],
+        [_btn("🖼 Welcome Banner", "owner_panel:banner", PRIMARY),
+         _btn("🧾 Payment QR", "owner_panel:paymentqr", PRIMARY)],
+        [_btn("💾 Create Backup", "owner_panel:backup_now", PRIMARY),
+         _btn("📥 Restore Backup", "owner_panel:backup_restore", PRIMARY)],
+        [_btn("⏸ Maintenance ON", "owner_panel:maintenance_on", PRIMARY),
+         _btn("▶️ Maintenance OFF", "owner_panel:maintenance_off", PRIMARY)],
+        [_btn("🏠 Back to Menu", encode("home"), PRIMARY)],
+    ]
     return InlineKeyboardMarkup(rows)
 
 

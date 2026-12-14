@@ -38,11 +38,18 @@ async def _send_home(update, user, *, banner_file_id: str | None = None):
     if banner_file_id:
         await update.message.reply_photo(
             photo=banner_file_id, caption=text,
-            parse_mode="HTML", reply_markup=welcome_banner_menu(CONFIG.creator_webapp_url),
+            parse_mode="HTML", reply_markup=welcome_banner_menu(
+                CONFIG.creator_webapp_url,
+                is_owner=(user.id == CONFIG.owner_id and update.effective_chat.type == "private"),
+            ),
         )
     else:
         await update.message.reply_text(
-            text, parse_mode="HTML", reply_markup=home_menu(CONFIG.creator_webapp_url),
+            text, parse_mode="HTML",
+            reply_markup=home_menu(
+                CONFIG.creator_webapp_url,
+                is_owner=(user.id == CONFIG.owner_id and update.effective_chat.type == "private"),
+            ),
         )
 
 
@@ -113,7 +120,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Real, live Telegram verification — never assume a click means the
     # user actually joined.
-    membership_status = await _membership_status(context, user.id)
+    membership_status = "member" if user.id == CONFIG.owner_id else await _membership_status(context, user.id)
     if membership_status != "member":
         # Preserve a deep-link giveaway id (if any) so that once membership
         # is verified, the user lands in the giveaway they actually opened.
@@ -188,7 +195,7 @@ async def check_membership_callback(update: Update, context: ContextTypes.DEFAUL
     except BadRequest:
         pass
 
-    membership_status = await _membership_status(context, user.id)
+    membership_status = "member" if user.id == CONFIG.owner_id else await _membership_status(context, user.id)
     if membership_status != "member":
         unknown = membership_status == "unknown"
         await safe_edit(
@@ -208,7 +215,10 @@ async def check_membership_callback(update: Update, context: ContextTypes.DEFAUL
         query,
         "✅ Membership verified.\n\n" + home_menu_text(user.first_name or user.username or "there"),
         parse_mode="HTML",
-        reply_markup=home_menu(CONFIG.creator_webapp_url),
+        reply_markup=home_menu(
+            CONFIG.creator_webapp_url,
+            is_owner=(user.id == CONFIG.owner_id and query.message.chat.type == "private"),
+        ),
     )
 
 
@@ -219,7 +229,10 @@ async def home_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await safe_edit(query, 
         home_menu_text(user.first_name or user.username or "there"),
         parse_mode="HTML",
-        reply_markup=home_menu(CONFIG.creator_webapp_url),
+        reply_markup=home_menu(
+            CONFIG.creator_webapp_url,
+            is_owner=(user.id == CONFIG.owner_id and query.message.chat.type == "private"),
+        ),
     )
 
 
