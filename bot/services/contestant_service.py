@@ -117,10 +117,32 @@ class ContestantService:
         if not created:
             return False
 
+        channel_title = None
+        channel_url = None
+        try:
+            channel = await bot.get_chat(giveaway.data["channel_id"])
+            channel_title = getattr(channel, "title", None) or getattr(channel, "username", None)
+            username = getattr(channel, "username", None)
+            if username:
+                channel_url = f"https://t.me/{username}"
+            else:
+                invite_link = getattr(channel, "invite_link", None)
+                if invite_link and str(invite_link).startswith("https://t.me/"):
+                    channel_url = str(invite_link)
+        except Exception:
+            # The giveaway still works when Telegram cannot expose channel metadata.
+            logger.debug("Channel link unavailable for giveaway %s", giveaway_id)
+
         try:
             msg = await bot.send_message(
                 chat_id=giveaway.data["channel_id"],
-                text=participant_card(participant.data["name"], participant.data["telegram_id"], participant.data.get("votes", 0)),
+                text=participant_card(
+                    participant.data["name"],
+                    participant.data["telegram_id"],
+                    participant.data.get("votes", 0),
+                    channel_url=channel_url,
+                    channel_title=channel_title,
+                ),
                 parse_mode="HTML",
                 reply_markup=vote_button(giveaway_id, participant_id, participant.data.get("votes", 0), getattr(bot, "username", None)),
             )
@@ -140,6 +162,8 @@ class ContestantService:
             data={
                 "published": True,
                 "channel_id": giveaway.data["channel_id"],
+                "channel_title": channel_title or "",
+                "channel_url": channel_url or "",
                 "message_id": msg.message_id,
             },
         )
@@ -233,7 +257,14 @@ class ContestantService:
         name = participant.data.get("name", "")
         telegram_id = participant.data.get("telegram_id")
 
-        text = participant_card(name, telegram_id, votes, disqualified=disqualified)
+        text = participant_card(
+            name,
+            telegram_id,
+            votes,
+            disqualified=disqualified,
+            channel_url=participant.data.get("channel_url") or None,
+            channel_title=participant.data.get("channel_title") or None,
+        )
         markup = (
             disqualified_vote_button(giveaway_id, participant_id)
             if disqualified
