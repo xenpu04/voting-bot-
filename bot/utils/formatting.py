@@ -144,19 +144,23 @@ def heading(icon: str, text: str, sub: str | None = None) -> str:
 
 
 def home_menu_text(username: str) -> str:
+    """Premium /start welcome copy with a restrained, consistent font mix."""
     name = esc(username) if username else "there"
     return (
-        f"<b>{sc('ZEVIX VOTING PLATFORM')}</b>\n"
-        f"<i>{sc('Verified giveaways · fair voting · creator tools')}</i>\n"
-        f"{DIVIDER}\n\n"
-        f"<blockquote>"
-        f"{sc('Create and manage giveaways')}\n"
-        f"{sc('Verified entries and fair voting')}\n"
-        f"{sc('Personal activity and leaderboards')}\n"
-        f"{sc('Rewards, missions and creator studio')}"
-        f"</blockquote>\n\n"
-        f"{sc('WELCOME')}, <b>{name}</b>\n"
-        f"{sc('Choose a section below.')}"
+        "✨ <b>𝐖єʟᴄσϻє 𝐓σ 𝐏ʀєϻɪυϻ 𝐕σᴛє</b> ✨\n\n"
+        "╭━━━ 🗳️ <b>𝐘συʀ 𝐒ϻαʀᴛ 𝐕σᴛɪηɢ 𝐏ʟαᴛғσʀϻ</b> ━━━╮\n\n"
+        "📊 𝐂ʀєαᴛє 𝐏σʟʟѕ • 𝐋αυηᴄн 𝐂αϻᴘαɪɢηѕ\n"
+        "⚡ 𝐅αѕᴛ 𝐕σᴛɪηɢ • 𝐒ϻσσᴛн 𝐏єʀғσʀϻαηᴄє\n"
+        "🔐 𝐒ϻαʀᴛ 𝐂σηᴛʀσʟѕ • 𝐓ʀαηѕᴘαʀєηᴛ 𝐑єѕυʟᴛѕ\n"
+        "🏆 𝐋ɪᴠє 𝐒ᴛαᴛѕ • 𝐑αηᴋɪηɢѕ • 𝐈ηѕɪɢнᴛѕ\n"
+        "⚙️ 𝐏σωєʀғυʟ 𝐓σσʟѕ • 𝐒ɪϻᴘʟє 𝐂σηᴛʀσʟѕ\n\n"
+        "╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        "💫 <i>𝐄ᴠєʀʏ 𝐕σᴛє 𝐌αᴛᴛєʀѕ. 𝐄ᴠєʀʏ 𝐕σɪᴄє 𝐂συηᴛѕ.</i>\n\n"
+        "🚀 𝐒ϻαʀᴛєʀ 𝐏σʟʟѕ. 𝐁єᴛᴛєʀ 𝐄ηɢαɢєϻєηᴛ.\n\n"
+        f"👋 𝐖єʟᴄσϻє, <b>{name}</b>!\n"
+        "👇 𝐂нσσѕє 𝐘συʀ 𝐎ᴘᴛɪση 𝐀ηᴅ 𝐆єᴛ 𝐒ᴛαʀᴛєᴅ!\n\n"
+        "⏤͟͞𝐃єᴠєʟσᴘєᴅ 𝐁ʏ "
+        '<a href="https://t.me/FLEXSAMAY">𝐒αм𝐀у</a>'
     )
 
 

@@ -72,17 +72,36 @@ def test_full_keyboard_builds_without_crashing_on_old_library(monkeypatch):
 
 
 
-def test_home_menu_places_mini_app_shortcuts_in_a_single_column():
-    from utils.small_caps import sc
+def test_home_menu_has_one_open_mini_app_entrypoint():
+    from utils.premium_style import premium_font
     kb = keyboards.home_menu("https://example.com/creator")
-    labels = [[button.text.casefold() for button in row] for row in kb.inline_keyboard]
-    mini_names = [
-        sc("creator studio").casefold(), sc("events").casefold(), sc("plans").casefold(),
-        sc("profile").casefold(), sc("promo code").casefold(), sc("my history").casefold(),
-        sc("request").casefold(), sc("features").casefold(),
-    ]
-    start = next(i for i, row in enumerate(labels) if row[0] == mini_names[0])
-    block = kb.inline_keyboard[start:start + len(mini_names)]
-    assert len(block) == len(mini_names)
-    assert all(len(row) == 1 for row in block)
-    assert [row[0].text.casefold() for row in block] == mini_names
+    all_buttons = [button for row in kb.inline_keyboard for button in row]
+    app_buttons = [button for button in all_buttons if getattr(button, "web_app", None)]
+
+    assert len(app_buttons) == 1
+    assert app_buttons[0].text == premium_font("OPEN MINI APP")
+    assert app_buttons[0].web_app.url == "https://example.com/creator"
+    labels = [button.text.casefold() for button in all_buttons]
+    assert not any(
+        any(label in text for text in labels)
+        for label in ("creator studio", "promo code", "my history", "events", "features")
+    )
+
+
+def test_home_menu_without_webapp_has_one_safe_fallback_button():
+    from security.callbacks import encode
+    kb = keyboards.home_menu()
+    all_buttons = [button for row in kb.inline_keyboard for button in row]
+    from utils.small_caps import sc
+    open_buttons = [button for button in all_buttons if sc("open mini app").casefold() == button.text.casefold()]
+    assert len(open_buttons) == 1
+    assert open_buttons[0].callback_data == encode("community", "miniapp_unavailable")
+
+
+def test_start_welcome_copy_uses_premium_typography_and_creator_credit():
+    from utils.formatting import home_menu_text
+    text = home_menu_text("Aarav")
+    assert "𝐖єʟᴄσϻє 𝐓σ 𝐏ʀєϻɪυϻ 𝐕σᴛє" in text
+    assert "𝐘συʀ 𝐒ϻαʀᴛ 𝐕σᴛɪηɢ 𝐏ʟαᴛғσʀϻ" in text
+    assert '<a href="https://t.me/FLEXSAMAY">𝐒αм𝐀у</a>' in text
+    assert "Aarav" in text
