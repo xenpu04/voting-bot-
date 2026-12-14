@@ -72,16 +72,11 @@ def _normalize_rule_text(text: str) -> str:
     """Canonical, name-preserving normalization for deterministic matching."""
     text = _normalize(text)
     decomposed = unicodedata.normalize("NFKD", text)
-    preserved_mark_scripts = (
-        "DEVANAGARI", "BENGALI", "GURMUKHI", "GUJARATI", "ORIYA", "TAMIL",
-        "TELUGU", "KANNADA", "MALAYALAM", "SINHALA", "THAI", "LAO",
-        "TIBETAN", "MYANMAR", "KHMER", "CYRILLIC", "GREEK", "HEBREW",
-    )
     kept: list[str] = []
     for ch in decomposed:
         if unicodedata.category(ch) == "Mn":
             name = unicodedata.name(ch, "")
-            if not any(script in name for script in preserved_mark_scripts):
+            if "LATIN" in name:
                 continue
         kept.append(ch)
     text = "".join(kept).replace("ـ", "")
@@ -162,73 +157,6 @@ class NameFilter:
     def contains_link_or_contact(self, name: str) -> bool:
         """Return True for URLs, defanged URLs, email addresses or @handles."""
         return _looks_like_link_or_contact(name)
-
-    @staticmethod
-    def _identity_fields(text: str) -> list[str]:
-        fields = []
-        for line in str(text or "").splitlines():
-            value = re.sub(
-                r"(?i)^(?:profile name|username|submitted entry name)\\s*:\\s*",
-                "",
-                line.strip(),
-                count=1,
-            ).strip()
-            if value:
-                fields.append(value)
-        return fields or ([str(text or "").strip()] if str(text or "").strip() else [])
-
-    @staticmethod
-    def _variants(text: str) -> list[str]:
-        base = _normalize_rule_text(text)
-        variants = [base] if base else []
-        for value in (
-            base.translate(_CONFUSABLES),
-            base.translate(_LEET),
-            re.sub(r"([a-z])\\1+", r"\\1", base),
-        ):
-            value = _normalize_rule_text(value)
-            if value and value not in variants:
-                variants.append(value)
-        return variants
-
-    @staticmethod
-    def _explicit_trade_context(text: str) -> bool:
-        trade = re.compile(
-            r"(?i)\\b(?:sell(?:er|ing)?|buy(?:er|ing)?|vendor|dealer|marketplace|"
-            r"for sale|traffick(?:er|ing)?|distribution|distributor|supplier|"
-            r"available now|order now|dm to order)\\b"
-        )
-        # Context must occur in the same identity field. Separate fields
-        # cannot be combined to manufacture promotional intent.
-        return any(trade.search(field) for field in NameFilter._identity_fields(text))
-
-    @staticmethod
-    def _phrase_matches(phrase: str, variants: list[str]) -> bool:
-        if not phrase:
-            return False
-        for value in variants:
-            padded = f" {value} "
-            tokens = value.split()
-            compacted = []
-            run = []
-            for token in tokens + [""]:
-                if len(token) == 1:
-                    run.append(token)
-                    continue
-                if len(run) >= 2:
-                    compacted.append("".join(run))
-                elif run:
-                    compacted.extend(run)
-                run = []
-                if token:
-                    compacted.append(token)
-            compacted_name = f" {' '.join(compacted)} "
-            if f" {phrase} " in padded or f" {phrase} " in compacted_name:
-                return True
-            if any("\\u3400" <= ch <= "\\u9fff" or "\\u3040" <= ch <= "\\u30ff" or "\\uac00" <= ch <= "\\ud7af" for ch in phrase):
-                if phrase in value:
-                    return True
-        return False
 
     @staticmethod
     def _identity_fields(text: str) -> list[str]:
