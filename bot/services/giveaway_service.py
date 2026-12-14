@@ -55,7 +55,18 @@ class GiveawayService:
             "tie_rule": config.get("tie_rule", "all"),
             "state": "ACTIVE",  # ACTIVE -> ENDED
         }
-        rec = await self.records.save("GIVEAWAY", data, status="ACTIVE")
+        creation_key = str(config.get("creation_key") or "").strip()
+        if creation_key:
+            # A setup retry after a transient storage/audit error must not
+            # create a second giveaway from the same wizard session.
+            data["creation_key"] = creation_key
+            rec, created = await self.records.save_if_unique(
+                "GIVEAWAY", {"creation_key": creation_key}, data, status="ACTIVE"
+            )
+            if not created:
+                return rec
+        else:
+            rec = await self.records.save("GIVEAWAY", data, status="ACTIVE")
         await self.audit.log("giveaway_created", host_id, giveaway_id=rec.id, details={"title": data["title"]})
         return rec
 
