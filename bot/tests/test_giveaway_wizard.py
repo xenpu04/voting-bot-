@@ -82,6 +82,12 @@ async def _skip_step(context, step):
     await wizard.giveaway_skip_callback(update, context)
 
 
+async def _select_self_vote(context, mode):
+    token = context.user_data["gw_pending_create"]["creation_key"]
+    update = FakeCallbackUpdate(encode("gw_self_vote", mode, token), HOST_ID)
+    await wizard.self_vote_setting_callback(update, context)
+
+
 @pytest.mark.asyncio
 async def test_campaign_setup_validates_inputs_and_persists_end_time(records, audit):
     service = GiveawayService(records, audit)
@@ -113,6 +119,8 @@ async def test_campaign_setup_validates_inputs_and_persists_end_time(records, au
     token = user_data["gw_pending_create"]["creation_key"]
     update = FakeCallbackUpdate(encode("gw_multi", "off", token), HOST_ID)
     await wizard.multi_vote_setting_callback(update, context)
+    assert pending["step"] == "self_voting"
+    await _select_self_vote(context, "off")
     records_created = await service.list_by_host(HOST_ID)
     assert len(records_created) == 1
     data = records_created[0].data
@@ -198,6 +206,8 @@ async def test_full_setup_can_skip_optional_fields_and_manual_duration(records, 
     token = user_data["gw_pending_create"]["creation_key"]
     update = FakeCallbackUpdate(encode("gw_multi", "on", token), HOST_ID)
     await wizard.multi_vote_setting_callback(update, context)
+    assert pending["step"] == "self_voting"
+    await _select_self_vote(context, "on")
     created = await service.list_by_host(HOST_ID)
     assert len(created) == 1
     assert created[0].data["title"] == "Simple Giveaway"
@@ -207,6 +217,7 @@ async def test_full_setup_can_skip_optional_fields_and_manual_duration(records, 
     assert created[0].data["min_votes"] == 0
     assert created[0].data["max_winners"] == 1
     assert created[0].data["multi_vote_enabled"] is True
+    assert created[0].data["allow_self_vote"] is True
 
 
 @pytest.mark.asyncio
@@ -230,6 +241,7 @@ async def test_quick_link_creates_manual_giveaway_without_details(records, audit
     assert rec.data["min_votes"] == 0
     assert rec.data["max_winners"] == 1
     assert rec.data["multi_vote_enabled"] is True
+    assert rec.data["allow_self_vote"] is True
     assert "gw_pending_create" not in user_data
 
     reply_text = update.callback_query.message.replies[-1][0]
