@@ -7,6 +7,7 @@ never username/display-name/claims.
 from __future__ import annotations
 import asyncio
 import tempfile
+from pathlib import Path
 from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import ContextTypes
 from telegram.error import Forbidden, BadRequest, RetryAfter, TelegramError
