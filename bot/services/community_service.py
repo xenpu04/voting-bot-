@@ -40,6 +40,142 @@ class CommunityService:
     def _today(self) -> str:
         return datetime.now(self.timezone).date().isoformat()
 
+    @staticmethod
+    def _default_reward_settings() -> dict:
+        return {
+            "daily_reward": DAILY_REWARD,
+            "daily_enabled": True,
+            "referral_reward": REFERRAL_REWARD,
+            "referral_enabled": True,
+            "premium_credits_per_day": CREDITS_PER_PREMIUM_DAY,
+            "premium_max_days": MAX_PREMIUM_REQUEST_DAYS,
+            "missions": {
+                key: {"reward": reward, "label": label, "enabled": True}
+                for key, (reward, label) in MISSION_REWARDS.items()
+            },
+        }
+
+    async def _read_reward_settings(self) -> dict:
+        """Read owner-managed settings; malformed values fall back safely."""
+        record = await self.records.find_one("CONFIG", key="community_rewards")
+        raw = record.data.get("settings", {}) if record else {}
+        if not isinstance(raw, dict):
+            raw = {}
+        settings = self._default_reward_settings()
+
+        def bounded(value, default, minimum=1, maximum=10000):
+            try:
+                return max(minimum, min(maximum, int(value)))
+            except (TypeError, ValueError, OverflowError):
+                return default
+
+        def as_bool(value, default):
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, str):
+                lowered = value.strip().lower()
+                if lowered in {"1", "true", "yes", "on"}:
+                    return True
+                if lowered in {"0", "false", "no", "off"}:
+                    return False
+            return default
+
+        for key in ("daily_reward", "referral_reward"):
+            settings[key] = bounded(raw.get(key, settings[key]), settings[key])
+        for key in ("daily_enabled", "referral_enabled"):
+            settings[key] = as_bool(raw.get(key, settings[key]), settings[key])
+        settings["premium_credits_per_day"] = bounded(
+            raw.get("premium_credits_per_day", settings["premium_credits_per_day"]),
+            settings["premium_credits_per_day"], 1, 100000,
+        )
+        settings["premium_max_days"] = bounded(
+            raw.get("premium_max_days", settings["premium_max_days"]),
+            settings["premium_max_days"], 1, MAX_PREMIUM_REQUEST_DAYS,
+        )
+        raw_missions = raw.get("missions", {})
+        if not isinstance(raw_missions, dict):
+            raw_missions = {}
+        for key, default in settings["missions"].items():
+            item = raw_missions.get(key, {})
+            if not isinstance(item, dict):
+                item = {}
+            label = item.get("label", default["label"])
+            if not isinstance(label, str) or not 3 <= len(label.strip()) <= 80:
+                label = default["label"]
+            settings["missions"][key] = {
+                "reward": bounded(item.get("reward", default["reward"]), default["reward"]),
+                "label": label.strip(),
+                "enabled": as_bool(item.get("enabled", True), True),
+            }
+        return settings
+
+    async def get_reward_settings(self) -> dict:
+        """Return a fresh copy of the persisted reward configuration."""
+        async with self._settings_lock:
+            return await self._read_reward_settings()
+
+    async def set_reward_setting(
+        self, setting: str, value, mission_key: str | None = None
+    ) -> dict:
+        """Validate and persist a single community-reward setting."""
+        setting = str(setting or "").strip().lower()
+        async with self._settings_lock:
+            settings = await self._read_reward_settings()
+
+            def bounded(raw, minimum=1, maximum=10000):
+                try:
+                    number = int(raw)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError("Enter a whole number.") from exc
+                if not minimum <= number <= maximum:
+                    raise ValueError(f"Choose a value between {minimum} and {maximum}.")
+                return number
+
+            def boolean(raw):
+                lowered = str(raw).strip().lower()
+                if lowered in {"on", "true", "yes", "1"}:
+                    return True
+                if lowered in {"off", "false", "no", "0"}:
+                    return False
+                raise ValueError("Use ON or OFF.")
+
+            if setting in {"daily_reward", "referral_reward"}:
+                settings[setting] = bounded(value)
+            elif setting in {"daily_enabled", "referral_enabled"}:
+                settings[setting] = boolean(value)
+            elif setting == "premium_credits_per_day":
+                settings[setting] = bounded(value, 1, 100000)
+            elif setting == "premium_max_days":
+                settings[setting] = bounded(value, 1, MAX_PREMIUM_REQUEST_DAYS)
+            elif setting in {"mission_reward", "mission_enabled", "mission_label"}:
+                key = str(mission_key or "").strip()
+                if key not in settings["missions"]:
+                    raise ValueError("Unknown mission key.")
+                mission = settings["missions"][key]
+                if setting == "mission_reward":
+                    mission["reward"] = bounded(value)
+                elif setting == "mission_enabled":
+                    mission["enabled"] = boolean(value)
+                else:
+                    label = " ".join(str(value).split()).strip()
+                    if not 3 <= len(label) <= 80:
+                        raise ValueError("Mission label must be 3–80 characters.")
+                    if any(ord(char) < 32 for char in label):
+                        raise ValueError("Mission label contains control characters.")
+                    mission["label"] = label
+            else:
+                raise ValueError("Unknown reward setting.")
+
+            data = {"key": "community_rewards", "settings": settings}
+            record = await self.records.find_one("CONFIG", key="community_rewards")
+            if record is None:
+                await self.records.save_if_unique(
+                    "CONFIG", {"key": "community_rewards"}, data, status="active"
+                )
+            else:
+                await self.records.update(record.id, data=data, status="active")
+            return settings
+
     async def balance(self, user_id: int) -> int:
         rows = await self.records.find("CREDIT_TRANSACTION", user_id=int(user_id))
         return sum(int(row.data.get("amount", 0) or 0) for row in rows if row.status == "posted")
