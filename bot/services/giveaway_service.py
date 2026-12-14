@@ -51,11 +51,25 @@ class GiveawayService:
             # Preserve the historical rule for existing campaigns. New hosts
             # explicitly choose ON/OFF in the creation flow.
             "multi_vote_enabled": bool(config.get("multi_vote_enabled", True)),
+            # Explicit opt-in for new campaigns only; legacy records without
+            # this field keep the original self-vote prohibition.
+            "allow_self_vote": bool(config.get("allow_self_vote", False)),
             "winner_rule": config.get("winner_rule", "highest"),
             "tie_rule": config.get("tie_rule", "all"),
             "state": "ACTIVE",  # ACTIVE -> ENDED
         }
-        rec = await self.records.save("GIVEAWAY", data, status="ACTIVE")
+        creation_key = str(config.get("creation_key") or "").strip()
+        if creation_key:
+            # A setup retry after a transient storage/audit error must not
+            # create a second giveaway from the same wizard session.
+            data["creation_key"] = creation_key
+            rec, created = await self.records.save_if_unique(
+                "GIVEAWAY", {"creation_key": creation_key}, data, status="ACTIVE"
+            )
+            if not created:
+                return rec
+        else:
+            rec = await self.records.save("GIVEAWAY", data, status="ACTIVE")
         await self.audit.log("giveaway_created", host_id, giveaway_id=rec.id, details={"title": data["title"]})
         return rec
 

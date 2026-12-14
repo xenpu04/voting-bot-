@@ -1,24 +1,27 @@
 """
 handlers/giveaway_wizard.py
 
-Creation is a guided flow: after choosing a host channel, the host enters
-title, optional description/prize, duration, minimum votes, winner count,
-and this campaign's voting rule. The chosen host channel is always explicit: every Create tap shows a channel picker
-(host_channel_picker_keyboard) and, for a Premium host with more than one
-connected channel, an optional extra tap to set a separate join-gate
-channel — see start_wizard's docstring below for the full flow. Pressing
-Create never silently reuses whatever channel was active before; the host
-always makes that choice for the giveaway they're creating right now.
+Giveaway creation supports two paths:
+- Full setup: the host enters the fields they care about and can skip
+  description, prize, duration, minimum votes and winner count.
+- Quick Link: creates a simple giveaway with safe defaults and no fixed
+  end time; the host ends it manually from the giveaway dashboard.
 
-No channel announcement is posted automatically on creation either — the
-old "Join & Vote" channel post was a second, redundant way to enter a
-giveaway. The single supported way in is the generated link itself, which
-the host shares however they like (a Share button is provided).
+Every path still requires an explicitly selected, host-owned channel.
+Back/Skip/Cancel callbacks are tied to the active wizard step so stale
+buttons cannot silently alter a later step.
 """
 from __future__ import annotations
+
 import logging
+import re
+import secrets
+import time
+import uuid
+
 from telegram import Update
 from telegram.ext import ContextTypes
+
 from config import CONFIG
 from services.giveaway_service import GiveawayService
 from services.channel_service import ChannelError
@@ -31,18 +34,42 @@ from utils.helpers import clear_awaiting_states
 from utils.keyboards import (
     share_giveaway_keyboard, add_channel_keyboard, channel_error_keyboard,
     host_channel_picker_keyboard, join_channel_picker_keyboard,
-    multi_vote_mode_keyboard,
+    multi_vote_mode_keyboard, giveaway_setup_mode_keyboard,
+    giveaway_step_keyboard, back_home, self_vote_mode_keyboard,
 )
 
 logger = logging.getLogger("giveaway_wizard")
 
+_OPTIONAL_STEPS = {"description", "prize", "duration", "min_votes", "max_winners"}
+_PREVIOUS_STEP = {
+    "description": "title",
+    "prize": "description",
+    "duration": "prize",
+    "min_votes": "duration",
+    "max_winners": "min_votes",
+    "voting": "max_winners",
+    "self_voting": "voting",
+}
+
+
+def _channel_session_is_current(context: ContextTypes.DEFAULT_TYPE, session_key: str | None) -> bool:
+    """Validate the channel picker token and its 30-minute lifetime."""
+    created_at = float(context.user_data.get("gw_channel_session_created_at", 0) or 0)
+    valid = bool(
+        session_key
+        and session_key == context.user_data.get("gw_channel_session")
+        and created_at > 0
+        and time.time() - created_at <= 1800
+    )
+    if not valid and session_key == context.user_data.get("gw_channel_session"):
+        context.user_data.pop("gw_channel_session", None)
+        context.user_data.pop("gw_channel_session_created_at", None)
+        context.user_data.pop("gw_pending_host_channel_id", None)
+    return valid
+
 
 def _resolve_channel_id(giveaway_service: GiveawayService):
-    """Legacy single-channel fallback — only used when no channel_service
-    is wired at all (context.bot_data has no 'channel_service' key). In
-    the real running bot, channel_service is always present (see
-    main.py), so this path only exists to keep this module usable in
-    isolation (e.g. tests that construct a bare bot_data)."""
+    """Legacy single-channel fallback for isolated tests only."""
     target = CONFIG.voting_channel
     if target.lstrip("-").isdigit():
         return int(target)
@@ -50,45 +77,139 @@ def _resolve_channel_id(giveaway_service: GiveawayService):
 
 
 async def _reply(update: Update, text: str, reply_markup) -> None:
-    """Sends the given text as a reply, regardless of whether this call
-    came from the /creategiveaway command or the Create button."""
+    """Reply from either a command or a callback query."""
     if update.callback_query:
         await update.callback_query.answer()
-        await update.callback_query.message.reply_text(text, parse_mode="HTML", reply_markup=reply_markup)
+        await update.callback_query.message.reply_text(
+            text, parse_mode="HTML", reply_markup=reply_markup
+        )
     else:
-        await update.message.reply_text(text, parse_mode="HTML", reply_markup=reply_markup)
+        message = getattr(update, "effective_message", None) or getattr(update, "message", None)
+        if message is None:
+            raise RuntimeError("Giveaway setup requires a Telegram message or callback query.")
+        await message.reply_text(text, parse_mode="HTML", reply_markup=reply_markup)
 
 
-async def _finish_creation(update: Update, context: ContextTypes.DEFAULT_TYPE, user, channel_id, required_channels) -> None:
-    """Start the campaign-details wizard after channel ownership is verified."""
-    import time
+def _setup_mode_prompt() -> str:
+    return (
+        f"{heading('🎁', 'GIVEAWAY SETUP')}\n\n"
+        "<b>Choose how you want to create this giveaway.</b>\n\n"
+        "🧾 <b>Full Setup</b> — enter a title and choose the details you need. "
+        "Optional fields can be skipped and revisited with Back.\n\n"
+        "⚡ <b>Quick Link</b> — instantly creates a simple giveaway link with "
+        "a generated title, no prize/description, one winner and no fixed end time. "
+        "You can end it manually from Manage Giveaways."
+    )
+
+
+def _details_prompt(step: str) -> str:
+    prompts = {
+        "title": (
+            "<b>Step 1 of 6 · Giveaway title</b>\n"
+            "Send a clear title (3–80 characters). This is the only required text field."
+        ),
+        "description": (
+            "<b>Step 2 of 6 · Description</b>\n"
+            "Send a short description (up to 500 characters), or tap Skip."
+        ),
+        "prize": (
+            "<b>Step 3 of 6 · Prize</b>\n"
+            "What is the prize? (2–100 characters), or tap Skip."
+        ),
+        "duration": (
+            "<b>Step 4 of 6 · Duration</b>\n"
+            "Send a duration such as <code>24h</code>, <code>7d</code> or <code>30d</code> "
+            "(minimum 1 hour; maximum 90 days).\n"
+            "Tap Skip for no automatic end — you will end it manually from the dashboard."
+        ),
+        "min_votes": (
+            "<b>Step 5 of 6 · Minimum votes</b>\n"
+            "Enter the minimum votes required to qualify (0–100000), or tap Skip for 0."
+        ),
+        "max_winners": (
+            "<b>Step 6 of 6 · Number of winners</b>\n"
+            "Enter how many winners can be selected (1–20), or tap Skip for 1 winner."
+        ),
+    }
+    return (
+        f"{heading('✦', 'GIVEAWAY SETUP')}\n\n"
+        f"{prompts[step]}\n\n"
+        "You can go Back at any step. Send <code>/cancel</code> to cancel setup."
+    )
+
+
+def _voting_prompt() -> str:
+    return (
+        f"{heading('⚙️', 'VOTING RULE')}\n\n"
+        "Choose how many contestants each Telegram account may vote for.\n\n"
+        "<b>Multi ON:</b> one vote per contestant per account.\n"
+        "<b>Multi OFF:</b> one vote total across this giveaway."
+    )
+
+
+def _self_voting_prompt() -> str:
+    return (
+        f"{heading('🗳', 'SELF VOTING')}\n\n"
+        "May a contestant cast one vote for their own entry?\n\n"
+        "This setting is separate from the multi-vote limit and applies only to this giveaway."
+    )
+
+
+async def _send_current_step(update: Update, pending: dict) -> None:
+    """Display the current details step (or voting selector) with navigation."""
+    step = pending.get("step")
+    if step == "voting":
+        text, markup = _voting_prompt(), multi_vote_mode_keyboard(pending["creation_key"])
+    elif step == "self_voting":
+        text, markup = _self_voting_prompt(), self_vote_mode_keyboard(pending["creation_key"])
+    else:
+        text, markup = _details_prompt(step), giveaway_step_keyboard(step, pending["creation_key"])
+    if update.callback_query:
+        await update.callback_query.answer()
+        await update.callback_query.message.reply_text(
+            text, parse_mode="HTML", reply_markup=markup
+        )
+    else:
+        await update.effective_message.reply_text(
+            text, parse_mode="HTML", reply_markup=markup
+        )
+
+
+async def _finish_creation(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    user,
+    channel_id,
+    required_channels,
+    channel_record_id: str | None = None,
+) -> None:
+    """After channel checks, let the host choose full setup or quick link."""
     clear_awaiting_states(context.user_data)
     context.user_data.pop("gw_pending_create", None)
     context.user_data.pop("gw_pending_host_channel_id", None)
+    context.user_data.pop("gw_channel_session", None)
+    context.user_data.pop("gw_channel_session_created_at", None)
+    creation_key = uuid.uuid4().hex
     context.user_data["gw_pending_create"] = {
         "host_id": int(user.id),
         "channel_id": channel_id,
+        "channel_record_id": str(channel_record_id) if channel_record_id else None,
         "required_channels": list(required_channels),
         "created_at": time.time(),
-        "step": "title",
+        "creation_key": creation_key,
+        "step": "setup_mode",
         "title": "",
         "description": "",
         "prize": "",
+        "end_time": None,
         "min_votes": 0,
         "max_winners": 1,
     }
-    text = (
-        f"{heading('🎁', 'NEW GIVEAWAY')}\n\n"
-        "<b>Step 1 of 6 · Giveaway title</b>\n"
-        "Send a clear title (3–80 characters). This appears on the giveaway card.\n\n"
-        "Send <code>/cancel</code> anytime to stop setup."
-    )
-    await _reply(update, text, None)
+    await _reply(update, _setup_mode_prompt(), giveaway_setup_mode_keyboard(creation_key))
 
 
 def _duration_seconds(raw: str) -> int | None:
     """Parse a bounded duration such as 12h, 2d or 30d."""
-    import re
     match = re.fullmatch(r"\s*(\d{1,3})\s*([hd])\s*", raw, re.IGNORECASE)
     if not match:
         return None
@@ -98,20 +219,99 @@ def _duration_seconds(raw: str) -> int | None:
     return seconds if 3600 <= seconds <= 90 * 86400 else None
 
 
-def _details_prompt(step: str) -> str:
-    prompts = {
-        "description": "<b>Step 2 of 6 · Description</b>\nSend a short description (up to 500 characters), or send <code>skip</code>.",
-        "prize": "<b>Step 3 of 6 · Prize</b>\nWhat is the prize? (2–100 characters), or send <code>skip</code>.",
-        "duration": "<b>Step 4 of 6 · Duration</b>\nWhen should the giveaway end? Send a duration such as <code>24h</code>, <code>7d</code> or <code>30d</code>. Minimum 1 hour; maximum 90 days.",
-        "min_votes": "<b>Step 5 of 6 · Minimum votes</b>\nEnter the minimum votes required to qualify (0–100000). Send <code>0</code> if there is no minimum.",
-        "max_winners": "<b>Step 6 of 6 · Number of winners</b>\nEnter how many winners can be selected (1–20).",
-    }
-    return f"{heading('✦', 'GIVEAWAY SETUP')}\n\n{prompts[step]}\n\nSend <code>/cancel</code> to cancel."
+def _skip_step(pending: dict) -> bool:
+    """Apply a Skip action only to optional fields."""
+    step = pending.get("step")
+    if step not in _OPTIONAL_STEPS:
+        return False
+    if step == "description":
+        pending["description"] = ""
+        pending["step"] = "prize"
+    elif step == "prize":
+        pending["prize"] = ""
+        pending["step"] = "duration"
+    elif step == "duration":
+        pending["end_time"] = None
+        pending["step"] = "min_votes"
+    elif step == "min_votes":
+        pending["min_votes"] = 0
+        pending["step"] = "max_winners"
+    elif step == "max_winners":
+        pending["max_winners"] = 1
+        pending["step"] = "voting"
+    return True
+
+
+def _get_pending_for_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    expected_step: str | None,
+    expected_token: str | None = None,
+):
+    """Validate host, private chat, active step, session and 30-minute TTL."""
+    import time as _time
+
+    query = update.callback_query
+    user = update.effective_user
+    pending = context.user_data.get("gw_pending_create")
+    if query.message is None or query.message.chat.type != "private":
+        return None, "Open the setup in the bot's private chat."
+    if pending is None:
+        return None, "This setup is no longer active. Start Create Giveaway again."
+    if user is None or int(pending.get("host_id", -1)) != int(user.id):
+        return None, "Only the host who started this setup can continue."
+    if _time.time() - float(pending.get("created_at", 0)) > 1800:
+        context.user_data.pop("gw_pending_create", None)
+        context.user_data.pop("gw_pending_host_channel_id", None)
+        return None, "Setup expired. Please start again."
+    if not expected_token:
+        return None, "Invalid setup button. Use the latest setup message."
+    if pending.get("creation_key") != expected_token:
+        return None, "That button belongs to an earlier giveaway setup."
+    if expected_step is not None and pending.get("step") != expected_step:
+        return None, "That button belongs to an earlier step. Use the latest setup message."
+    return pending, None
+
+
+async def giveaway_setup_mode_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Choose the guided flow or create a minimal, manually-ended giveaway."""
+    query = update.callback_query
+    _, args = decode(query.data)
+    mode = (args[0] if args else "").lower()
+    session_key = args[1] if len(args) > 1 else None
+    pending, error = _get_pending_for_callback(update, context, "setup_mode", session_key)
+    if pending is None:
+        await query.answer(error or "Setup unavailable.", show_alert=True)
+        return
+    if mode == "full":
+        pending["step"] = "title"
+        await _send_current_step(update, pending)
+        return
+    if mode != "quick":
+        await query.answer("Invalid setup option.", show_alert=True)
+        return
+
+    user = update.effective_user
+    first_name = " ".join(str(getattr(user, "first_name", "") or "Host").split())
+    first_name = re.sub(r"[\x00-\x1f\x7f]", "", first_name)[:64].strip() or "Host"
+    pending.update({
+        "title": f"{first_name}'s Giveaway",
+        "description": "",
+        "prize": "",
+        "end_time": None,
+        "min_votes": 0,
+        "max_winners": 1,
+        "allow_self_vote": True,
+        "multi_vote_enabled": True,
+        "manual_mode": True,
+        "creation_mode": "quick",
+        "step": "creating",
+    })
+    await _create_giveaway_from_pending(update, context, multi_vote_enabled=True)
 
 
 async def handle_giveaway_details_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     """Consume the host's private-chat campaign setup replies."""
-    import time
     user = update.effective_user
     message = update.effective_message
     pending = context.user_data.get("gw_pending_create")
@@ -123,122 +323,289 @@ async def handle_giveaway_details_text(update: Update, context: ContextTypes.DEF
         return True
     if time.time() - float(pending.get("created_at", 0)) > 1800:
         context.user_data.pop("gw_pending_create", None)
+        context.user_data.pop("gw_pending_host_channel_id", None)
         await message.reply_text("This giveaway setup expired. Please start again with Create Giveaway.")
         return True
 
-    raw = (message.text or "").strip()
-    value = raw
+    value = (message.text or "").strip()
     step = pending.get("step")
-    skip = raw.lower() in {"skip", "-", "none"}
+    skip = value.lower() in {"skip", "-", "none"}
 
     if step == "title":
-        if not 3 <= len(value) <= 80:
-            await message.reply_text("Title must be 3–80 characters. Please try again.")
+        if skip or not 3 <= len(value) <= 80:
+            await message.reply_text(
+                "A title is required (3–80 characters). Use Back to return to setup options, or /cancel."
+            )
             return True
         pending["title"] = value
         pending["step"] = "description"
     elif step == "description":
         if not skip and len(value) > 500:
-            await message.reply_text("Description is too long. Keep it within 500 characters or send <code>skip</code>.", parse_mode="HTML")
+            await message.reply_text(
+                "Description is too long. Keep it within 500 characters or tap Skip.",
+                parse_mode="HTML",
+            )
             return True
         pending["description"] = "" if skip else value
         pending["step"] = "prize"
     elif step == "prize":
         if not skip and not 2 <= len(value) <= 100:
-            await message.reply_text("Prize must be 2–100 characters, or send <code>skip</code>.", parse_mode="HTML")
+            await message.reply_text(
+                "Prize must be 2–100 characters, or tap Skip.",
+                parse_mode="HTML",
+            )
             return True
         pending["prize"] = "" if skip else value
         pending["step"] = "duration"
     elif step == "duration":
-        seconds = _duration_seconds(value)
-        if seconds is None:
-            await message.reply_text("Invalid duration. Use 1h–90d, for example <code>24h</code> or <code>7d</code>.", parse_mode="HTML")
-            return True
-        pending["end_time"] = time.time() + seconds
+        if skip:
+            pending["end_time"] = None
+        else:
+            seconds = _duration_seconds(value)
+            if seconds is None:
+                await message.reply_text(
+                    "Invalid duration. Use 1h–90d (for example 24h or 7d), or tap Skip for manual ending.",
+                    parse_mode="HTML",
+                )
+                return True
+            pending["end_time"] = time.time() + seconds
         pending["step"] = "min_votes"
     elif step == "min_votes":
-        if not value.isdigit() or not 0 <= int(value) <= 100000:
-            await message.reply_text("Enter a whole number from 0 to 100000.")
+        if skip:
+            pending["min_votes"] = 0
+        elif value.isdigit() and 0 <= int(value) <= 100000:
+            pending["min_votes"] = int(value)
+        else:
+            await message.reply_text("Enter a whole number from 0 to 100000, or tap Skip for 0.")
             return True
-        pending["min_votes"] = int(value)
         pending["step"] = "max_winners"
     elif step == "max_winners":
-        if not value.isdigit() or not 1 <= int(value) <= 20:
-            await message.reply_text("Enter a whole number from 1 to 20.")
+        if skip:
+            pending["max_winners"] = 1
+        elif value.isdigit() and 1 <= int(value) <= 20:
+            pending["max_winners"] = int(value)
+        else:
+            await message.reply_text("Enter a whole number from 1 to 20, or tap Skip for 1 winner.")
             return True
-        pending["max_winners"] = int(value)
         pending["step"] = "voting"
-        await message.reply_text(
-            f"{heading('⚙️', 'VOTING RULE')}\n\n"
-            "Choose the voting rule for this giveaway. Participants cannot change it.\n\n"
-            "<b>Multi ON:</b> one vote per contestant per account.\n"
-            "<b>Multi OFF:</b> one total vote per account.",
-            parse_mode="HTML", reply_markup=multi_vote_mode_keyboard(),
-        )
-        return True
     else:
         return False
 
-    await message.reply_text(_details_prompt(pending["step"]), parse_mode="HTML")
+    await _send_current_step(update, pending)
     return True
 
 
-async def cancel_giveaway_setup(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Cancel a pending giveaway setup without creating a record."""
-    context.user_data.pop("gw_pending_create", None)
-    context.user_data.pop("gw_pending_host_channel_id", None)
-    if update.callback_query:
-        await update.callback_query.answer("Giveaway setup cancelled.")
-        await update.callback_query.message.reply_text("Giveaway setup cancelled. No giveaway was created.")
-    elif update.effective_message:
-        await update.effective_message.reply_text("Giveaway setup cancelled. No giveaway was created.")
-
-
-async def multi_vote_setting_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Create a complete campaign after its host chooses the per-campaign vote mode."""
-    import time
+async def giveaway_skip_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Skip only the optional field shown by the button that was tapped."""
     query = update.callback_query
     _, args = decode(query.data)
-    mode = args[0].lower() if args else ""
+    expected_step = args[0] if args else None
+    session_key = args[1] if len(args) > 1 else None
+    pending, error = _get_pending_for_callback(update, context, expected_step, session_key)
+    if pending is None:
+        await query.answer(error or "Setup unavailable.", show_alert=True)
+        return
+    if not _skip_step(pending):
+        await query.answer("This field cannot be skipped.", show_alert=True)
+        return
+    await _send_current_step(update, pending)
+
+
+async def giveaway_back_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Move back one step without discarding any values already entered."""
+    query = update.callback_query
+    _, args = decode(query.data)
+    expected_step = args[0] if args else None
+    session_key = args[1] if len(args) > 1 else None
+    pending, error = _get_pending_for_callback(update, context, expected_step, session_key)
+    if pending is None:
+        await query.answer(error or "Setup unavailable.", show_alert=True)
+        return
+
+    current = pending.get("step")
+    if current == "setup_mode":
+        channel_service = context.bot_data.get("channel_service")
+        channel_record_id = pending.get("channel_record_id")
+        if channel_service is None or not channel_record_id:
+            await query.answer("The channel picker is unavailable in this session. Use Cancel to exit.", show_alert=True)
+            return
+        owned = await channel_service.get_owned(channel_record_id, update.effective_user.id)
+        if owned is None:
+            await query.answer("Channel access changed. Start setup again.", show_alert=True)
+            context.user_data.pop("gw_pending_create", None)
+            return
+        channels = await channel_service.list_for_owner(update.effective_user.id)
+        active = await channel_service.get_active_channel(update.effective_user.id)
+        context.user_data.pop("gw_pending_create", None)
+        channel_session = secrets.token_hex(6)
+        context.user_data["gw_channel_session"] = channel_session
+        context.user_data["gw_channel_session_created_at"] = time.time()
+        await query.answer()
+        await query.message.reply_text(
+            host_pick_channel_text(),
+            parse_mode="HTML",
+            reply_markup=host_channel_picker_keyboard(channels, active.id if active else None, channel_session),
+        )
+        return
+
+    if current == "title":
+        pending["step"] = "setup_mode"
+        await query.answer()
+        await query.message.reply_text(
+            _setup_mode_prompt(), parse_mode="HTML",
+            reply_markup=giveaway_setup_mode_keyboard(pending["creation_key"]),
+        )
+        return
+
+    previous = _PREVIOUS_STEP.get(current)
+    if previous is None:
+        await query.answer("You cannot go back from this step.", show_alert=True)
+        return
+    pending["step"] = previous
+    await _send_current_step(update, pending)
+
+
+async def giveaway_back_join_channel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Return from Premium join-gate selection to the host-channel picker."""
+    query = update.callback_query
+    user = update.effective_user
+    channel_record_id = context.user_data.get("gw_pending_host_channel_id")
+    channel_service = context.bot_data.get("channel_service")
+    if query.message is None or query.message.chat.type != "private" or user is None:
+        await query.answer("Open this setup in your private chat.", show_alert=True)
+        return
+    _, args = decode(query.data)
+    session_key = args[0] if args else None
+    if (
+        channel_service is None
+        or not channel_record_id
+        or not session_key
+        or not _channel_session_is_current(context, session_key)
+    ):
+        await query.answer("This channel selection has expired. Start again.", show_alert=True)
+        context.user_data.pop("gw_pending_host_channel_id", None)
+        return
+    owned = await channel_service.get_owned(channel_record_id, user.id)
+    if owned is None:
+        await query.answer("Channel access changed. Start again.", show_alert=True)
+        context.user_data.pop("gw_pending_host_channel_id", None)
+        return
+    channels = await channel_service.list_for_owner(user.id)
+    active = await channel_service.get_active_channel(user.id)
+    await query.answer()
+    await query.message.reply_text(
+        host_pick_channel_text(),
+        parse_mode="HTML",
+        reply_markup=host_channel_picker_keyboard(channels, active.id if active else None, session_key),
+    )
+
+
+async def cancel_giveaway_setup(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Cancel /cancel or a Cancel button, without creating a giveaway."""
+    if update.callback_query:
+        query = update.callback_query
+        _, args = decode(query.data)
+        expected_step = args[0] if args else None
+        session_key = args[1] if len(args) > 1 else None
+        pending = context.user_data.get("gw_pending_create")
+        if expected_step and (
+            pending is None
+            or not session_key
+            or pending.get("creation_key") != session_key
+        ):
+            await query.answer("That Cancel button belongs to an earlier setup.", show_alert=True)
+            return
+        if expected_step and pending and pending.get("step") != expected_step:
+            await query.answer("That Cancel button belongs to an earlier step.", show_alert=True)
+            return
+        if pending and update.effective_user and int(pending.get("host_id", -1)) != int(update.effective_user.id):
+            await query.answer("Only the host can cancel this setup.", show_alert=True)
+            return
+        context.user_data.pop("gw_pending_create", None)
+        context.user_data.pop("gw_pending_host_channel_id", None)
+        context.user_data.pop("gw_channel_session", None)
+        context.user_data.pop("gw_channel_session_created_at", None)
+        await query.answer("Giveaway setup cancelled.")
+        await query.message.reply_text(
+            "Giveaway setup cancelled. No giveaway was created.",
+            reply_markup=back_home(),
+        )
+    elif update.effective_message:
+        context.user_data.pop("gw_pending_create", None)
+        context.user_data.pop("gw_pending_host_channel_id", None)
+        context.user_data.pop("gw_channel_session", None)
+        context.user_data.pop("gw_channel_session_created_at", None)
+        await update.effective_message.reply_text(
+            "Giveaway setup cancelled. No giveaway was created.",
+            reply_markup=back_home(),
+        )
+
+
+async def _create_giveaway_from_pending(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    multi_vote_enabled: bool,
+) -> None:
+    """Create once per wizard token, then return a direct participant link."""
+    query = update.callback_query
     pending = context.user_data.get("gw_pending_create")
-    if mode not in {"on", "off"} or not pending or pending.get("step") != "voting":
+    user = update.effective_user
+    if (
+        pending is None
+        or user is None
+        or int(pending.get("host_id", -1)) != int(user.id)
+        or pending.get("step") != "creating"
+        or time.time() - float(pending.get("created_at", 0)) > 1800
+    ):
         await query.answer("Setup is incomplete or expired. Please start again.", show_alert=True)
         return
-    if int(pending.get("host_id", -1)) != int(update.effective_user.id):
-        await query.answer("Only the host who started this setup can continue.", show_alert=True)
-        return
-    if time.time() - float(pending.get("created_at", 0)) > 1800:
-        context.user_data.pop("gw_pending_create", None)
-        await query.answer("Setup expired. Please start again.", show_alert=True)
+
+    giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
+    try:
+        rec = await giveaway_service.create_giveaway(
+            host_id=user.id,
+            channel_id=pending["channel_id"],
+            config={
+                "title": pending["title"],
+                "description": pending.get("description", ""),
+                "prize": pending.get("prize", ""),
+                "start_time": time.time(),
+                "end_time": pending.get("end_time"),
+                "min_votes": int(pending.get("min_votes", 0)),
+                "max_winners": int(pending.get("max_winners", 1)),
+                "required_channels": pending["required_channels"],
+                "multi_vote_enabled": bool(multi_vote_enabled),
+                "allow_self_vote": bool(pending.get("allow_self_vote", False)),
+                "review_chat_id": user.id,
+                "creation_key": pending["creation_key"],
+            },
+        )
+    except Exception:
+        # Keep the same creation key and filled-in values. A retry cannot
+        # create a duplicate even when storage succeeded before an audit
+        # or network-side operation failed.
+        pending["step"] = "setup_mode" if pending.get("creation_mode") == "quick" else "voting"
+        logger.exception("Giveaway creation failed for host %s", user.id)
+        await query.answer("Creation failed. Your setup is saved; tap the option again to retry.", show_alert=True)
         return
 
     context.user_data.pop("gw_pending_create", None)
-    giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
-    user = update.effective_user
-    multi_enabled = mode == "on"
-    rec = await giveaway_service.create_giveaway(
-        host_id=user.id,
-        channel_id=pending["channel_id"],
-        config={
-            "title": pending["title"],
-            "description": pending.get("description", ""),
-            "prize": pending.get("prize", ""),
-            "start_time": time.time(),
-            "end_time": pending["end_time"],
-            "min_votes": pending["min_votes"],
-            "max_winners": pending["max_winners"],
-            "required_channels": pending["required_channels"],
-            "multi_vote_enabled": multi_enabled,
-            "review_chat_id": user.id,
-        },
-    )
+    context.user_data.pop("gw_pending_host_channel_id", None)
     community = context.bot_data.get("community_service")
     if community is not None:
         try:
             await community.claim_mission(user.id, "first_giveaway")
         except Exception:
             pass
-    bot_username = context.bot.username
+
+    bot_username = getattr(context.bot, "username", None) or ""
+    if not bot_username:
+        # The giveaway is already safely stored. A missing username is a
+        # deployment/config problem, not a reason to delete the record.
+        logger.error("Giveaway %s was created but bot username is unavailable", rec.id)
+        await query.answer("Giveaway created, but its link is unavailable. Contact the bot owner.", show_alert=True)
+        return
+
     creator_sync = context.bot_data.get("creator_sync")
     if creator_sync is not None:
         try:
@@ -250,80 +617,93 @@ async def multi_vote_setting_callback(update: Update, context: ContextTypes.DEFA
             await creator_sync.enqueue_giveaway(rec, user, bot_username, channel=channel)
         except Exception:
             logger.warning("Creator projection queue unavailable; giveaway remains in bot storage")
+
     join_url = f"https://t.me/{bot_username}?start={rec.id}"
-    mode_text = "ON · one vote per contestant" if multi_enabled else "OFF · one total vote per giveaway"
+    end_time = rec.data.get("end_time")
+    end_label = esc(fmt_time(end_time)) if end_time else "Manual · host ends from dashboard"
+    mode_text = "ON · one vote per contestant" if multi_vote_enabled else "OFF · one total vote per giveaway"
     text = (
         f"{heading('🎉', 'GIVEAWAY CREATED')}\n\n"
         f"<b>{esc(rec.data.get('title') or 'Giveaway')}</b> is ready.\n\n"
         f"<blockquote>🆔 ID · <code>{esc(rec.id)}</code>\n"
         f"🎁 Prize · {esc(rec.data.get('prize') or 'Not specified')}\n"
-        f"⏳ Ends · <b>{esc(fmt_time(rec.data['end_time']))}</b>\n"
-        f"🏆 Winners · <b>{int(rec.data['max_winners'])}</b>\n"
+        f"⏳ Ends · <b>{end_label}</b>\n"
+        f"🏆 Winners · <b>{int(rec.data.get('max_winners', 1))}</b>\n"
         f"🗳 Voting · <b>{mode_text}</b>\n"
         f"🔗 {join_url}</blockquote>\n\n"
-        "Share the link with participants. Entry review and voting are handled in the bot."
+        "Share this link with participants. Entries and voting are handled by the bot.\n"
+        + ("You can end this giveaway manually from Manage Giveaways." if not end_time else "")
     )
     await query.answer("Giveaway created.")
-    await query.message.reply_text(text, parse_mode="HTML", reply_markup=share_giveaway_keyboard(join_url))
+    await query.message.reply_text(
+        text, parse_mode="HTML",
+        reply_markup=share_giveaway_keyboard(join_url),
+    )
+
+
+async def multi_vote_setting_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Finish full setup after the host chooses the voting rule."""
+    query = update.callback_query
+    _, args = decode(query.data)
+    mode = args[0].lower() if args else ""
+    session_key = args[1] if len(args) > 1 else None
+    pending, error = _get_pending_for_callback(update, context, "voting", session_key)
+    if pending is None:
+        await query.answer(error or "Setup unavailable.", show_alert=True)
+        return
+    if mode not in {"on", "off"}:
+        await query.answer("Invalid voting mode.", show_alert=True)
+        return
+    pending["multi_vote_enabled"] = mode == "on"
+    pending["step"] = "self_voting"
+    await _send_current_step(update, pending)
+
+
+async def self_vote_setting_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Save the self-vote choice and finish Full Setup."""
+    query = update.callback_query
+    _, args = decode(query.data)
+    mode = args[0].lower() if args else ""
+    session_key = args[1] if len(args) > 1 else None
+    pending, error = _get_pending_for_callback(update, context, "self_voting", session_key)
+    if pending is None:
+        await query.answer(error or "Setup unavailable.", show_alert=True)
+        return
+    if mode not in {"on", "off"}:
+        await query.answer("Invalid self-voting option.", show_alert=True)
+        return
+    pending["allow_self_vote"] = mode == "on"
+    pending["creation_mode"] = "full"
+    pending["step"] = "creating"
+    await _create_giveaway_from_pending(
+        update, context,
+        multi_vote_enabled=bool(pending.get("multi_vote_enabled", True)),
+    )
 
 
 async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Entry point for the Create button and /creategiveaway.
 
-    Channel resolution (multi-channel CONNECT system, spec §5/§6):
-
-    There is no default/fallback channel for real hosts, ever — every host,
-    Premium or not, must connect a channel they themselves administer (and
-    that the bot itself is an admin of) before a giveaway can be created
-    there:
-      - Host has zero connected channels -> ask them to connect one
-        (the bot asks for the channel's details) before anything is
-        created. Connecting requires BOTH: the requesting user is
-        themselves an admin of that channel, AND the bot is an admin of
-        it with posting/editing rights — checked live against Telegram,
-        never assumed (see ChannelService). Either check failing means
-        the channel is rejected and nothing is created.
-      - Host has one or more connected channels -> ALWAYS shown a "pick a
-        channel to host in" screen first (see host_channel_selected_
-        callback below) — this is a deliberate tap every single time,
-        even when there's only one channel or an active channel is
-        already set, so a giveaway never lands somewhere the host didn't
-        explicitly choose for THIS giveaway. Nothing is created yet at
-        this point.
-
-    Picking the host channel (host_channel_selected_callback) re-verifies
-    ownership and live bot rights, then:
-      - Non-Premium host -> proceeds to campaign details after choosing
-        the hosting channel. required_channels is just that one channel.
-      - Premium host with exactly one connected channel -> proceeds to
-        campaign details after choosing it.
-      - Premium host with more than one connected channel -> asked one
-        more tap: keep the join-gate the same as the hosting channel, or
-        require a different connected channel to join THIS giveaway
-        (join_channel_selected_callback / join_channel_same_callback).
-        This is the Premium-only "custom join-gate channel" permission —
-        it's scoped to the one giveaway being created, never a global
-        setting, so a host's other giveaways are unaffected.
-
-    Once channel routing is verified, every host completes title, optional
-    description/prize, duration, minimum-vote and winner-count fields, then
-    chooses the voting mode for this giveaway.
+    Every host must explicitly choose a connected channel they administer,
+    and the bot must have verified posting rights there. Premium hosts with
+    more than one connected channel can choose a separate join-gate channel.
     """
     giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
     user = update.effective_user
+    if user is None:
+        return
     context.user_data.pop("gw_pending_create", None)
     context.user_data.pop("gw_pending_host_channel_id", None)
+    context.user_data.pop("gw_channel_session", None)
+    context.user_data.pop("gw_channel_session_created_at", None)
     channel_service = context.bot_data.get("channel_service")
 
     if channel_service is None:
-        # Bare-bot_data test environments only — see docstring above.
-        # Never reachable in the real running bot.
         channel_id = _resolve_channel_id(giveaway_service)
         await _finish_creation(update, context, user, channel_id, [CONFIG.required_channel])
         return
 
     owned = await channel_service.list_for_owner(user.id)
-
     if not owned:
         clear_awaiting_states(context.user_data)
         context.user_data["awaiting_channel_input"] = True
@@ -332,22 +712,34 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     active = await channel_service.get_active_channel(user.id)
     active_id = active.id if active else None
-    await _reply(update, host_pick_channel_text(), host_channel_picker_keyboard(owned, active_id))
+    channel_session = secrets.token_hex(6)
+    context.user_data["gw_channel_session"] = channel_session
+    context.user_data["gw_channel_session_created_at"] = time.time()
+    await _reply(
+        update,
+        host_pick_channel_text(),
+        host_channel_picker_keyboard(owned, active_id, channel_session),
+    )
 
 
 async def host_channel_selected_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handles picking the hosting channel for THIS giveaway (gw_host_pick).
-    Ownership and live bot rights are re-verified from the stored CHANNEL
-    record itself, never trusted from the callback alone."""
+    """Select and re-verify the host channel for this specific giveaway."""
     query = update.callback_query
     _, args = decode(query.data)
-    if not args:
-        await query.answer("Invalid selection.", show_alert=True)
+    if len(args) < 2:
+        await query.answer("This channel selection is outdated. Tap Create again.", show_alert=True)
         return
-    channel_record_id = args[0]
+    channel_record_id, session_key = args[0], args[1]
     user = update.effective_user
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or user is None
+        or not _channel_session_is_current(context, session_key)
+    ):
+        await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
+        return
     channel_service = context.bot_data["channel_service"]
-
     owned = await channel_service.get_owned(channel_record_id, user.id)
     if owned is None:
         await query.answer("❌ Access denied.", show_alert=True)
@@ -355,69 +747,89 @@ async def host_channel_selected_callback(update: Update, context: ContextTypes.D
 
     try:
         activated = await channel_service.set_active_channel(user.id, channel_record_id)
-    except ChannelError as e:
-        await _reply(update, channel_error_text(e.code, e.detail), channel_error_keyboard())
+    except ChannelError as exc:
+        await _reply(update, channel_error_text(exc.code, exc.detail), channel_error_keyboard())
         return
 
     premium_service = context.bot_data.get("premium_service")
     is_premium = bool(premium_service) and await premium_service.is_active(user.id)
-
     all_owned = await channel_service.list_for_owner(user.id)
-    others = [c for c in all_owned if c.id != channel_record_id]
+    others = [channel for channel in all_owned if channel.id != channel_record_id]
 
     if is_premium and others:
         context.user_data["gw_pending_host_channel_id"] = channel_record_id
         await _reply(
             update,
             host_pick_join_channel_text(activated.data.get("title", "Untitled")),
-            join_channel_picker_keyboard(others),
+            join_channel_picker_keyboard(others, session_key),
         )
         return
 
-    await _finish_creation(update, context, user, activated.data["chat_id"], [activated.data["chat_id"]])
+    await _finish_creation(
+        update, context, user, activated.data["chat_id"],
+        [activated.data["chat_id"]], channel_record_id=channel_record_id,
+    )
 
 
 async def join_channel_same_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Premium join-gate step: keep the join-gate the same as the
-    hosting channel just picked (gw_join_same)."""
+    """Use the just-selected hosting channel as this giveaway's join gate."""
     query = update.callback_query
     user = update.effective_user
-    channel_record_id = context.user_data.pop("gw_pending_host_channel_id", None)
+    _, args = decode(query.data)
+    session_key = args[0] if args else None
+    channel_record_id = context.user_data.get("gw_pending_host_channel_id")
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or user is None
+        or not _channel_session_is_current(context, session_key)
+    ):
+        await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
+        return
     channel_service = context.bot_data["channel_service"]
-
     owned = None if channel_record_id is None else await channel_service.get_owned(channel_record_id, user.id)
     if owned is None:
         await query.answer("Session expired — please tap Create again.", show_alert=True)
         return
-
+    context.user_data.pop("gw_pending_host_channel_id", None)
     chat_id = owned.data["chat_id"]
-    await _finish_creation(update, context, user, chat_id, [chat_id])
+    await _finish_creation(
+        update, context, user, chat_id, [chat_id],
+        channel_record_id=channel_record_id,
+    )
 
 
 async def join_channel_selected_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Premium join-gate step: require a DIFFERENT connected channel to
-    join THIS giveaway than the one it's hosted in (gw_join_pick). Both
-    the hosting channel and the chosen join-gate channel are re-verified
-    as owned by this host from their stored CHANNEL records — never
-    trusted from user_data/callback_data alone."""
+    """Choose and re-verify a separate Premium join-gate channel."""
     query = update.callback_query
     _, args = decode(query.data)
-    if not args:
-        await query.answer("Invalid selection.", show_alert=True)
+    if len(args) < 2:
+        await query.answer("This channel selection is outdated. Tap Create again.", show_alert=True)
         return
-    join_channel_record_id = args[0]
+    join_channel_record_id, session_key = args[0], args[1]
     user = update.effective_user
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or user is None
+        or not _channel_session_is_current(context, session_key)
+    ):
+        await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
+        return
     channel_service = context.bot_data["channel_service"]
-
-    host_channel_record_id = context.user_data.pop("gw_pending_host_channel_id", None)
+    host_channel_record_id = context.user_data.get("gw_pending_host_channel_id")
     host_owned = None if host_channel_record_id is None else await channel_service.get_owned(host_channel_record_id, user.id)
     if host_owned is None:
         await query.answer("Session expired — please tap Create again.", show_alert=True)
         return
-
     join_owned = await channel_service.get_owned(join_channel_record_id, user.id)
     if join_owned is None:
         await query.answer("❌ Access denied.", show_alert=True)
         return
 
-    await _finish_creation(update, context, user, host_owned.data["chat_id"], [join_owned.data["chat_id"]])
+    context.user_data.pop("gw_pending_host_channel_id", None)
+    await _finish_creation(
+        update, context, user,
+        host_owned.data["chat_id"], [join_owned.data["chat_id"]],
+        channel_record_id=host_channel_record_id,
+    )

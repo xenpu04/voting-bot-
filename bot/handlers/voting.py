@@ -8,6 +8,7 @@ from utils.telegram_helpers import safe_edit
 from telegram import Update
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
+from config import CONFIG
 from security.callbacks import decode
 from security.rate_limit import reject_if_limited
 from services.giveaway_service import GiveawayService
@@ -15,7 +16,70 @@ from services.vote_service import VoteService, VoteError
 from services.membership_service import MembershipService
 from services.anti_abuse import AntiAbuseService
 from utils.formatting import participant_card
-from utils.keyboards import vote_button, vote_confirmation_keyboard
+from utils.keyboards import (
+    vote_button, vote_confirmation_keyboard, vote_membership_gate_keyboard,
+)
+
+
+def _vote_required_channels(giveaway) -> list[int | str]:
+    """Combine the bot-wide force-join channel with this campaign's join gate."""
+    channels = [CONFIG.required_channel]
+    for channel in giveaway.data.get("required_channels") or []:
+        if str(channel) not in {str(existing) for existing in channels}:
+            channels.append(channel)
+    return channels
+
+
+async def _channel_join_url(bot, channel_ref) -> str | None:
+    """Return an existing public/invite URL; never rotate private invite links."""
+    value = str(channel_ref)
+    if value.startswith("@"):
+        return f"https://t.me/{value.lstrip('@')}"
+    try:
+        chat = await bot.get_chat(channel_ref)
+        if getattr(chat, "username", None):
+            return f"https://t.me/{chat.username}"
+        invite_link = getattr(chat, "invite_link", None)
+        return invite_link if invite_link and str(invite_link).startswith("https://t.me/") else None
+    except TelegramError:
+        return None
+
+
+async def _show_vote_membership_gate(
+    bot, message, membership_service, user_id: int, giveaway, participant_id: str
+) -> str:
+    required = _vote_required_channels(giveaway)
+    status, missing = await membership_service.check_membership_of_all(user_id, required)
+    if status == "member":
+        return "member"
+    targets = []
+    if status == "not_member":
+        for channel_ref in missing:
+            url = await _channel_join_url(bot, channel_ref)
+            label = str(channel_ref)
+            try:
+                chat = await bot.get_chat(channel_ref)
+                label = getattr(chat, "title", None) or getattr(chat, "username", None) or label
+            except TelegramError:
+                pass
+            targets.append((str(label)[:40], url))
+        text = (
+            "🔒 <b>CHANNEL MEMBERSHIP REQUIRED</b>\n\n"
+            "Join the required channel(s) below, then tap Check Membership. "
+            "Your vote will not be counted until Telegram confirms membership."
+        )
+    else:
+        text = (
+            "🔒 <b>MEMBERSHIP CHECK UNAVAILABLE</b>\n\n"
+            "Telegram could not verify your membership. No vote was counted. "
+            "Tap Check Membership to retry."
+        )
+    await message.reply_text(
+        text,
+        parse_mode="HTML",
+        reply_markup=vote_membership_gate_keyboard(participant_id, targets),
+    )
+    return status
 
 
 async def publish_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -63,18 +127,29 @@ async def begin_vote_flow(update: Update, context: ContextTypes.DEFAULT_TYPE, pa
     if participant.status != "approved" or participant.data.get("disqualified"):
         await message.reply_text("This entry is not available for voting.")
         return
-    if int(participant.data.get("telegram_id", 0) or 0) == int(user.id):
-        await message.reply_text("You cannot vote for your own entry.")
+    is_self_vote = int(participant.data.get("telegram_id", 0) or 0) == int(user.id)
+    if is_self_vote and not await vote_service.self_voting_enabled(giveaway_id):
+        await message.reply_text("Self-voting is disabled for this giveaway.")
+        return
+
+    membership_service = context.bot_data["membership_service"]
+    membership_status = await _show_vote_membership_gate(
+        context.bot, message, membership_service, user.id, giveaway, participant_id
+    )
+    if membership_status != "member":
         return
 
     from utils.formatting import esc
     display_name = esc(str(participant.data.get("name") or "Approved entry"))
     title = esc(str(giveaway.data.get("title") or "Giveaway"))
+    self_note = (
+        "\nThis is your own entry. Self-voting is enabled for this giveaway."
+        if is_self_vote else ""
+    )
     text = (
-        f"<b>{title}</b>\\n\\n"
-        f"You selected <b>{display_name}</b>.\\n"
-        "Confirm below to submit your vote. Your vote is not counted until you confirm "
-        "and the required channel membership checks pass."
+        f"<b>{title}</b>\n\n"
+        f"You selected <b>{display_name}</b>.{self_note}\n"
+        "Confirm below to submit your vote. Membership is checked again when you confirm."
     )
     await message.reply_text(
         text,
@@ -83,9 +158,27 @@ async def begin_vote_flow(update: Update, context: ContextTypes.DEFAULT_TYPE, pa
     )
 
 
+async def vote_membership_check_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Re-check all required memberships, then restore the vote confirmation screen."""
+    query = update.callback_query
+    if query.message is None or query.message.chat.type != "private":
+        await query.answer("Open the Vote button in the bot's private chat.", show_alert=True)
+        return
+    _, args = decode(query.data)
+    participant_id = args[0] if args else ""
+    if not participant_id:
+        await query.answer("Invalid vote request.", show_alert=True)
+        return
+    await query.answer("Checking channel membership…")
+    await begin_vote_flow(update, context, participant_id, message=query.message)
+
+
 async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Count a vote only from the bot DM after an explicit confirmation."""
     query = update.callback_query
+    if query.message is None or query.message.chat.type != "private":
+        await query.answer("Open the Vote button in the bot's private chat.", show_alert=True)
+        return
     _, args = decode(query.data)
     participant_id = args[0] if args else ""
     anti_abuse: AntiAbuseService = context.bot_data["anti_abuse"]
@@ -123,30 +216,15 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
     if participant.status != "approved" or participant.data.get("disqualified"):
         await query.message.reply_text("This entry is not available for voting.")
         return
-    if int(participant.data.get("telegram_id", 0) or 0) == int(user.id):
-        await query.message.reply_text("You cannot vote for your own entry.")
+    is_self_vote = int(participant.data.get("telegram_id", 0) or 0) == int(user.id)
+    if is_self_vote and not await vote_service.self_voting_enabled(giveaway_id):
+        await query.message.reply_text("Self-voting is disabled for this giveaway.")
         return
 
-    required_channels = giveaway.data.get("required_channels") or []
-    try:
-        membership_status, details = await membership_service.check_membership_of_all(
-            user.id, required_channels
-        )
-    except Exception:
-        membership_status, details = "unknown", []
-    if membership_status == "unknown":
-        await query.message.reply_text(
-            "Telegram could not verify your channel membership right now. "
-            "Your vote has not been counted. Please try again.",
-            reply_markup=vote_confirmation_keyboard(participant_id),
-        )
-        return
-    if membership_status == "not_member":
-        await query.message.reply_text(
-            "Join the required giveaway channel(s), then return here and confirm your vote. "
-            "Your vote has not been counted.",
-            reply_markup=vote_confirmation_keyboard(participant_id),
-        )
+    membership_status = await _show_vote_membership_gate(
+        context.bot, query.message, membership_service, user.id, giveaway, participant_id
+    )
+    if membership_status != "member":
         return
 
     try:

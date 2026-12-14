@@ -82,3 +82,76 @@ async def test_latest_entry_reflects_most_recent_rejection_reason(records, audit
     assert latest.status == "rejected"
     assert latest.data.get("moderation_reason") == "This name contains language that is not allowed."
     assert "first reason" not in latest.data.get("moderation_reason", "")
+
+
+
+class SequenceModeration:
+    def __init__(self, replies):
+        self.replies = list(replies)
+
+    async def evaluate(self, name):
+        if self.replies:
+            return self.replies.pop(0)
+        return ModerationOutcome.MANUAL_REVIEW, "AI request failed"
+
+
+@pytest.mark.asyncio
+async def test_provider_capacity_hold_is_rechecked_and_normal_name_auto_approved(records, audit):
+    moderation = SequenceModeration([
+        (ModerationOutcome.MANUAL_REVIEW, "Name moderation capacity reached; manual review required"),
+        (ModerationOutcome.APPROVE, "No disallowed display-name signal detected"),
+    ])
+    ps = ParticipantService(records, audit, moderation)
+
+    record, status = await ps.register(GIVEAWAY_ID, USER_ID, "Rahul")
+
+    assert status == "pending_review"
+    assert record.data["moderation_retry_pending"] is True
+    assert record.data["moderation_retry_input"] == "Rahul"
+
+    due_at = record.data["moderation_retry_after"] + 1
+    results = await ps.retry_capacity_limited_reviews(now=due_at)
+
+    assert len(results) == 1
+    updated, final_status = results[0]
+    assert final_status == "approved"
+    assert updated.status == "approved"
+    assert updated.data["moderation_retry_pending"] is False
+    assert updated.data["moderation_retry_input"] == ""
+    assert updated.data["moderation_reason"] == "Name approved after automatic re-check."
+
+
+@pytest.mark.asyncio
+async def test_genuinely_ambiguous_name_remains_in_human_review(records, audit):
+    ps = ParticipantService(
+        records,
+        audit,
+        FixedModeration(ModerationOutcome.MANUAL_REVIEW, "An ambiguous term needs human review"),
+    )
+    record, status = await ps.register(GIVEAWAY_ID, USER_ID, "AmbiguousName")
+
+    assert status == "pending_review"
+    assert record.data["moderation_retry_pending"] is False
+    assert record.data["moderation_retry_input"] == ""
+    assert await ps.retry_capacity_limited_reviews(now=record.created_at + 9999) == []
+    assert (await records.get(record.id)).status == "pending_review"
+
+
+@pytest.mark.asyncio
+async def test_manual_review_decision_wins_over_deferred_automatic_retry(records, audit):
+    moderation = SequenceModeration([
+        (ModerationOutcome.MANUAL_REVIEW, "Groq moderation quota cooldown; manual review required"),
+        (ModerationOutcome.APPROVE, "No disallowed display-name signal detected"),
+    ])
+    ps = ParticipantService(records, audit, moderation)
+    record, status = await ps.register(GIVEAWAY_ID, USER_ID, "SafeDisplayName")
+    assert status == "pending_review"
+
+    manual = await ps.decide_review(record.id, reviewer_id=9001, decision="rejected", reason="Reviewed")
+    assert manual.status == "rejected"
+    assert manual.data["moderation_retry_pending"] is False
+    assert manual.data["moderation_retry_input"] == ""
+
+    results = await ps.retry_capacity_limited_reviews(now=record.data["moderation_retry_after"] + 1)
+    assert results == []
+    assert (await records.get(record.id)).status == "rejected"

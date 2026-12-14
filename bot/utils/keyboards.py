@@ -223,12 +223,51 @@ def back_home() -> InlineKeyboardMarkup:
 
 
 
-def multi_vote_mode_keyboard() -> InlineKeyboardMarkup:
-    """Host chooses the voting rule for this new giveaway only."""
+def giveaway_setup_mode_keyboard(session_key: str) -> InlineKeyboardMarkup:
+    """Choose full details or a fast, manually-ended share-link giveaway."""
     return InlineKeyboardMarkup([
-        [_btn("Multi voting · ON", encode("gw_multi", "on"), SUCCESS)],
-        [_btn("Multi voting · OFF", encode("gw_multi", "off"), PRIMARY)],
-        [_btn("Cancel setup", encode("gw_cancel"), DANGER)],
+        [_btn("🧾 FULL SETUP", encode("gw_setup_mode", "full", session_key), SUCCESS)],
+        [_btn("⚡ QUICK LINK · MANUAL END", encode("gw_setup_mode", "quick", session_key), PRIMARY)],
+        [_btn("↩️ BACK TO CHANNELS", encode("gw_back", "setup_mode", session_key), PRIMARY)],
+        [_btn("✖️ CANCEL SETUP", encode("gw_cancel", "setup_mode", session_key), DANGER)],
+    ])
+
+
+def giveaway_step_keyboard(step: str, session_key: str) -> InlineKeyboardMarkup:
+    """Optional fields can be skipped; every step can go back or cancel.
+    The session key makes buttons from an earlier wizard run harmless."""
+    optional = {"description", "prize", "duration", "min_votes", "max_winners"}
+    rows = []
+    if step in optional:
+        rows.append([_btn("⏭ SKIP THIS STEP", encode("gw_skip", step, session_key), SUCCESS)])
+    rows.append([
+        _btn("↩️ BACK", encode("gw_back", step, session_key), PRIMARY),
+        _btn("✖️ CANCEL", encode("gw_cancel", step, session_key), DANGER),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+def multi_vote_mode_keyboard(session_key: str) -> InlineKeyboardMarkup:
+    """Host chooses the voting rule for this giveaway, with a back path."""
+    return InlineKeyboardMarkup([
+        [_btn("🔁 MULTI VOTING · ON", encode("gw_multi", "on", session_key), SUCCESS)],
+        [_btn("1️⃣ ONE VOTE TOTAL · OFF", encode("gw_multi", "off", session_key), PRIMARY)],
+        [
+            _btn("↩️ BACK", encode("gw_back", "voting", session_key), PRIMARY),
+            _btn("✖️ CANCEL", encode("gw_cancel", "voting", session_key), DANGER),
+        ],
+    ])
+
+
+def self_vote_mode_keyboard(session_key: str) -> InlineKeyboardMarkup:
+    """Host explicitly chooses whether contestants may vote for themselves."""
+    return InlineKeyboardMarkup([
+        [_btn("✅ SELF VOTING · ON", encode("gw_self_vote", "on", session_key), SUCCESS)],
+        [_btn("🚫 SELF VOTING · OFF", encode("gw_self_vote", "off", session_key), PRIMARY)],
+        [
+            _btn("↩️ BACK", encode("gw_back", "self_voting", session_key), PRIMARY),
+            _btn("✖️ CANCEL", encode("gw_cancel", "self_voting", session_key), DANGER),
+        ],
     ])
 
 
@@ -261,6 +300,13 @@ def vote_button(
         except TypeError:
             btn = InlineKeyboardButton(label, callback_data=data)
     return InlineKeyboardMarkup([[btn]])
+
+
+def vote_membership_gate_keyboard(participant_id: str, targets: list[tuple[str, str | None]]) -> InlineKeyboardMarkup:
+    """Join buttons plus a live re-check before the voter sees confirmation."""
+    rows = [[_url_btn(f"📢 Join {label}", url, SUCCESS)] for label, url in targets if url]
+    rows.append([_btn("✅ CHECK MEMBERSHIP", encode("vote_membership", participant_id), PRIMARY)])
+    return InlineKeyboardMarkup(rows)
 
 
 def vote_confirmation_keyboard(participant_id: str) -> InlineKeyboardMarkup:
@@ -456,34 +502,25 @@ def channels_menu_keyboard(channels, active_id: str | None) -> InlineKeyboardMar
     return InlineKeyboardMarkup(rows)
 
 
-def host_channel_picker_keyboard(channels, active_id: str | None) -> InlineKeyboardMarkup:
-    """Shown on every giveaway creation to pick the hosting channel —
-    unlike channels_menu_keyboard this carries no 🗑 remove button (this
-    screen is purely "which channel", not channel management), and its
-    callback (gw_host_pick) is a dedicated creation-flow action distinct
-    from ch_select so switching your active channel from My Channels can
-    never be confused with picking a channel for this one giveaway."""
+def host_channel_picker_keyboard(channels, active_id: str | None, session_key: str) -> InlineKeyboardMarkup:
+    """Channel picker whose callbacks are tied to this specific creation session."""
     rows = []
     for c in channels:
         marker = "🟢 " if c.id == active_id else "⚪️ "
         label = f"{marker}{c.data.get('title', 'Untitled')}"
-        rows.append([_btn(label, encode("gw_host_pick", c.id), PRIMARY)])
+        rows.append([_btn(label, encode("gw_host_pick", c.id, session_key), PRIMARY)])
     rows.append([_btn("➕ Connect Channel", encode("ch_add"), SUCCESS)])
     rows.append([_btn("🏠 Back to Menu", encode("home"))])
     return InlineKeyboardMarkup(rows)
 
 
-def join_channel_picker_keyboard(other_channels) -> InlineKeyboardMarkup:
-    """Premium-only step: choose the join-gate channel for this one
-    giveaway. 'other_channels' is every owned channel EXCLUDING the one
-    just picked as the host channel — that one is always reachable via
-    the 'Same as hosting channel' row instead, so it's never listed
-    twice."""
-    rows = [[_btn("✅ Same as hosting channel", encode("gw_join_same"), SUCCESS)]]
+def join_channel_picker_keyboard(other_channels, session_key: str) -> InlineKeyboardMarkup:
+    """Premium-only join-gate picker with session-bound selection and Back controls."""
+    rows = [[_btn("✅ Same as hosting channel", encode("gw_join_same", session_key), SUCCESS)]]
     for c in other_channels:
         label = c.data.get("title", "Untitled")
-        rows.append([_btn(label, encode("gw_join_pick", c.id), PRIMARY)])
-    rows.append([_btn("🏠 Back to Menu", encode("home"))])
+        rows.append([_btn(label, encode("gw_join_pick", c.id, session_key), PRIMARY)])
+    rows.append([_btn("↩️ BACK TO HOST CHANNEL", encode("gw_back_join", session_key), PRIMARY)])
     return InlineKeyboardMarkup(rows)
 
 
