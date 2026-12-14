@@ -3,12 +3,27 @@ services/participant_service.py
 Participant registration + moderation outcome handling (spec 14, 20, 21).
 """
 from __future__ import annotations
+import time
 from storage.record_manager import RecordManager
 from services.audit_service import AuditService
 from services.moderation_pipeline import ModerationPipeline, ModerationOutcome
 
 
 class ParticipantService:
+    _RETRYABLE_MODERATION_REASONS = (
+        "Name moderation capacity reached",
+        "Groq moderation quota cooldown",
+        "AI request timed out",
+        "AI request failed",
+        "All API keys temporarily unavailable",
+    )
+
+    @classmethod
+    def _is_retryable_moderation_reason(cls, reason: str | None) -> bool:
+        """Only provider/capacity failures are retried; policy ambiguity is not."""
+        value = str(reason or "")
+        return any(value.startswith(prefix) for prefix in cls._RETRYABLE_MODERATION_REASONS)
+
     def __init__(
         self,
         records: RecordManager,
@@ -81,6 +96,8 @@ class ParticipantService:
         )
 
         severe_category = None
+        model_reason = ""
+        retry_pending = False
         reason = "The display name did not meet the bot's naming rules."
         if severe_match:
             severe_category = (
@@ -92,7 +109,11 @@ class ParticipantService:
             status = "severe_rejected"
             reason = "A high-risk prohibited display-name category was detected."
         else:
-            outcome, _model_reason = await self.moderation.evaluate(moderation_input)
+            outcome, model_reason = await self.moderation.evaluate(moderation_input)
+            retry_pending = (
+                outcome == ModerationOutcome.MANUAL_REVIEW
+                and self._is_retryable_moderation_reason(model_reason)
+            )
             if outcome in (ModerationOutcome.SEVERE_REJECT, ModerationOutcome.PERMANENT_BAN):
                 severe_category = "High-confidence prohibited-activity category (AI moderation)"
                 status = "severe_rejected"
@@ -122,6 +143,13 @@ class ParticipantService:
                 "moderation_reason": reason,
                 "severe_moderation": status == "severe_rejected",
                 "moderation_category": severe_category,
+                "moderation_detail": str(model_reason or reason)[:180],
+                "moderation_retry_pending": bool(retry_pending),
+                "moderation_retry_after": time.time() + 65 if retry_pending else 0,
+                "moderation_retry_attempts": 0,
+                # Persist the private identity context only when a retry is
+                # needed; clear it as soon as a definitive verdict is reached.
+                "moderation_retry_input": moderation_input if retry_pending else "",
             },
             status=record_status,
         )
@@ -136,6 +164,98 @@ class ParticipantService:
             },
         )
         return rec, status
+
+    async def retry_capacity_limited_reviews(self, now: float | None = None, limit: int = 2):
+        """Re-check only entries held because the provider was temporarily unavailable.
+
+        The status compare-and-swap means a human moderator's decision always
+        wins if it happened before this background pass.
+        Returns (updated_record, final_public_status) pairs for side effects.
+        """
+        current_time = time.time() if now is None else float(now)
+        pending = await self.records.list("PARTICIPANT", status="pending_review")
+        due = [
+            record for record in pending
+            if record.data.get("moderation_retry_pending")
+            and float(record.data.get("moderation_retry_after", 0) or 0) <= current_time
+            and str(record.data.get("moderation_retry_input") or "").strip()
+        ]
+        due.sort(key=lambda record: record.created_at)
+        results = []
+
+        for record in due[:max(1, min(int(limit), 5))]:
+            attempts = int(record.data.get("moderation_retry_attempts", 0) or 0)
+            retry_input = str(record.data.get("moderation_retry_input") or "")
+            try:
+                outcome, detail = await self.moderation.evaluate(retry_input)
+            except Exception:
+                outcome, detail = ModerationOutcome.MANUAL_REVIEW, "AI request failed"
+
+            if outcome == ModerationOutcome.MANUAL_REVIEW:
+                retry_again = (
+                    self._is_retryable_moderation_reason(detail)
+                    and attempts + 1 < 4
+                )
+                await self.records.update(
+                    record.id,
+                    data={
+                        "moderation_detail": str(detail or "Name moderation requires review")[:180],
+                        "moderation_retry_attempts": attempts + 1,
+                        "moderation_retry_pending": retry_again,
+                        "moderation_retry_after": current_time + 75 if retry_again else 0,
+                        "moderation_retry_input": retry_input if retry_again else "",
+                    },
+                )
+                continue
+
+            severe = outcome in (ModerationOutcome.SEVERE_REJECT, ModerationOutcome.PERMANENT_BAN)
+            if outcome == ModerationOutcome.APPROVE:
+                new_status, public_status = "approved", "approved"
+                action = "participant_moderation_auto_approved"
+            elif severe:
+                new_status, public_status = "rejected", "severe_rejected"
+                action = "participant_moderation_auto_severe_rejected"
+            else:
+                new_status, public_status = "rejected", "rejected"
+                action = "participant_moderation_auto_rejected"
+
+            updated = await self.records.try_transition(
+                record.id,
+                "pending_review",
+                new_status,
+                data={
+                    "moderation_retry_pending": False,
+                    "moderation_retry_after": 0,
+                    "moderation_retry_attempts": attempts + 1,
+                    "moderation_retry_input": "",
+                    "moderation_detail": str(detail or "")[:180],
+                    "moderation_reason": (
+                        "Name approved after automatic re-check."
+                        if new_status == "approved"
+                        else "This name contains language that is not allowed."
+                    ),
+                    "severe_moderation": bool(severe),
+                    "moderation_category": (
+                        "High-confidence prohibited-activity category (automatic re-check)"
+                        if severe else None
+                    ),
+                    "moderation_auto_rechecked_at": current_time,
+                },
+            )
+            if updated is None:
+                continue
+            await self.audit.log(
+                action,
+                int(record.data.get("telegram_id", 0) or 0),
+                giveaway_id=record.data.get("giveaway_id"),
+                details={
+                    "participant_id": record.id,
+                    "moderation_detail": str(detail or "")[:120],
+                },
+            )
+            results.append((updated, public_status))
+
+        return results
 
     async def cancel_active_entries(self, telegram_id: int) -> list[str]:
         """Legacy compatibility hook; name moderation never cancels other entries."""
