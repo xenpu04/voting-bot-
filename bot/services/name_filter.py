@@ -62,21 +62,15 @@ def _strip_invisible(text: str) -> str:
 def _normalize(text: str) -> str:
     text = unicodedata.normalize("NFKC", html.unescape(unquote(str(text or ""))))
     text = _strip_invisible(text)
-    text = text.replace("\u3002", ".").replace("\uff0e", ".").replace("\u2024", ".")
-    return re.sub(r"\s+", " ", text.strip().casefold().translate(_CONFUSABLES))
+    text = text.replace("\\u3002", ".").replace("\\uff0e", ".").replace("\\u2024", ".")
+    # Preserve Unicode scripts. Confusable detection is separate; it must not
+    # rewrite a real person's canonical name.
+    return re.sub(r"\\s+", " ", text.strip().casefold())
 
 
 def _normalize_rule_text(text: str) -> str:
-    """Normalize punctuation, repeated letters and common lookalikes.
-
-    Indic combining marks are preserved; removing vowel signs/virama can
-    change the meaning of a name in those scripts. Latin accents and Arabic
-    harakat are normalized for matching. Unknown scripts are passed to AI.
-    """
+    """Canonical, name-preserving normalization for deterministic matching."""
     text = _normalize(text)
-    text = re.sub(r"([a-z])\1{2,}", lambda match: match.group(1) * 2, text)
-    text = re.sub(r"(?<=[\w])[0-9]+(?=$|[\W_])", " ", text, flags=re.UNICODE)
-    text = text.translate(_LEET)
     decomposed = unicodedata.normalize("NFKD", text)
     indic_mark_scripts = (
         "DEVANAGARI", "BENGALI", "GURMUKHI", "GUJARATI", "ORIYA", "TAMIL",
@@ -95,7 +89,7 @@ def _normalize_rule_text(text: str) -> str:
         ch if (ch.isalnum() or unicodedata.category(ch).startswith("M")) else " "
         for ch in text
     )
-    return re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"\\s+", " ", text).strip()
 
 
 def _url_probe(text: str) -> str:
@@ -120,8 +114,16 @@ def _url_probe(text: str) -> str:
 
 def _looks_like_link_or_contact(text: str) -> bool:
     probe = _url_probe(text)
-    compact = re.sub(r"\s+", "", probe)
-    return any(pattern.search(probe) or pattern.search(compact) for pattern in _URL_PATTERNS)
+    compact = re.sub(r"\\s+", "", probe)
+    # A confusable pass is used only for URL/contact detection; it never
+    # changes the submitted name or the value sent to AI moderation.
+    confusable_probe = probe.translate(_CONFUSABLES)
+    confusable_compact = re.sub(r"\\s+", "", confusable_probe)
+    return any(
+        pattern.search(candidate)
+        for pattern in _URL_PATTERNS
+        for candidate in (probe, compact, confusable_probe, confusable_compact)
+    )
 
 
 class NameFilter:
@@ -161,62 +163,153 @@ class NameFilter:
         """Return True for URLs, defanged URLs, email addresses or @handles."""
         return _looks_like_link_or_contact(name)
 
-    def permanent_ban_match(self, name: str) -> str | None:
-        """Return a local high-confidence match; account bans are not applied."""
-        normalized = _normalize_rule_text(name)
-        if not normalized:
-            return None
-        # Contextual abbreviation guard: the short acronym alone is
-        # ambiguous, but pairing it with explicit sales/market language is
-        # a high-confidence prohibited-trade signal.
-        has_child_safety_acronym = re.search(r"(?<![a-z0-9])cp(?![a-z0-9])", normalized) is not None
-        has_trade_context = re.search(
-            r"\b(?:sell|selling|sale|trade|trading|vendor|dealer|market|marketplace|buy|buying|for sale)\b",
-            normalized,
-        ) is not None
-        if has_child_safety_acronym and has_trade_context:
-            return "child safety trade-promotion category"
-        padded = f" {normalized} "
-        tokens = normalized.split()
-        compacted: list[str] = []
-        run: list[str] = []
-        for token in tokens + [""]:
-            if len(token) == 1:
-                run.append(token)
-                continue
-            if len(run) >= 2:
-                compacted.append("".join(run))
-            elif run:
-                compacted.extend(run)
-            run = []
-            if token:
-                compacted.append(token)
-        compacted_name = f" {' '.join(compacted)} "
+    @staticmethod
+    def _identity_fields(text: str) -> list[str]:
+        fields = []
+        for line in str(text or "").splitlines():
+            value = re.sub(
+                r"(?i)^(?:profile name|username|submitted entry name)\\s*:\\s*",
+                "",
+                line.strip(),
+                count=1,
+            ).strip()
+            if value:
+                fields.append(value)
+        return fields or ([str(text or "").strip()] if str(text or "").strip() else [])
 
-        for term in sorted(self._permanent_ban_terms, key=len, reverse=True):
-            is_cjk = any(
-                "\u3400" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff"
-                or "\uac00" <= ch <= "\ud7af"
-                for ch in term
-            )
-            matched = term in normalized if is_cjk else (
-                f" {term} " in padded or f" {term} " in compacted_name
-            )
-            if matched:
-                return term
+    @staticmethod
+    def _variants(text: str) -> list[str]:
+        base = _normalize_rule_text(text)
+        variants = [base] if base else []
+        for value in (
+            base.translate(_CONFUSABLES),
+            base.translate(_LEET),
+            re.sub(r"([a-z])\\1+", r"\\1", base),
+        ):
+            value = _normalize_rule_text(value)
+            if value and value not in variants:
+                variants.append(value)
+        return variants
+
+    @staticmethod
+    def _explicit_trade_context(text: str) -> bool:
+        trade = re.compile(
+            r"(?i)\\b(?:sell(?:er|ing)?|buy(?:er|ing)?|vendor|dealer|marketplace|"
+            r"for sale|traffick(?:er|ing)?|distribution|distributor|supplier|"
+            r"available now|order now|dm to order)\\b"
+        )
+        # Context must occur in the same identity field. Separate fields
+        # cannot be combined to manufacture promotional intent.
+        return any(trade.search(field) for field in NameFilter._identity_fields(text))
+
+    @staticmethod
+    def _phrase_matches(phrase: str, variants: list[str]) -> bool:
+        if not phrase:
+            return False
+        for value in variants:
+            padded = f" {value} "
+            tokens = value.split()
+            compacted = []
+            run = []
+            for token in tokens + [""]:
+                if len(token) == 1:
+                    run.append(token)
+                    continue
+                if len(run) >= 2:
+                    compacted.append("".join(run))
+                elif run:
+                    compacted.extend(run)
+                run = []
+                if token:
+                    compacted.append(token)
+            compacted_name = f" {' '.join(compacted)} "
+            if f" {phrase} " in padded or f" {phrase} " in compacted_name:
+                return True
+            if any("\\u3400" <= ch <= "\\u9fff" or "\\u3040" <= ch <= "\\u30ff" or "\\uac00" <= ch <= "\\ud7af" for ch in phrase):
+                if phrase in value:
+                    return True
+        return False
+
+    def permanent_ban_match(self, name: str) -> str | None:
+        """Return only a high-confidence local phrase/context match."""
+        fields = self._identity_fields(name)
+        if not fields:
+            return None
+        trade_context = self._explicit_trade_context(name)
+        for field in fields:
+            variants = self._variants(field)
+            normalized = variants[0] if variants else ""
+            if re.search(r"(?<![a-z0-9])cp(?![a-z0-9])", normalized) and trade_context:
+                return "child safety trade-promotion category"
+            for term in sorted(self._permanent_ban_terms, key=len, reverse=True):
+                # A single word can be a name, topic or acronym. It requires
+                # explicit trade context before deterministic rejection.
+                if len(term.split()) < 2 and not trade_context:
+                    continue
+                if self._phrase_matches(term, variants):
+                    return term
         return None
 
+    def review_rule_match(self, name: str) -> str | None:
+        """Find ambiguous/fuzzy rule vocabulary that should reach human review."""
+        for field in self._identity_fields(name):
+            variants = self._variants(field)
+            if not variants:
+                continue
+            tokens = set(variants[0].split())
+            for term in self._permanent_ban_terms:
+                if len(term.split()) != 1:
+                    continue
+                if self._phrase_matches(term, variants):
+                    return term
+                if len(term) < 7 or not term.isascii():
+                    continue
+                # Bounded one-edit similarity is review-only, never rejection.
+                for token in tokens:
+                    if not token.isascii() or abs(len(token) - len(term)) > 1:
+                        continue
+                    left, right = (token, term) if len(token) <= len(term) else (term, token)
+                    i = j = edits = 0
+                    while i < len(left) and j < len(right):
+                        if left[i] == right[j]:
+                            i += 1
+                            j += 1
+                        else:
+                            edits += 1
+                            if edits > 1:
+                                break
+                            if len(left) == len(right):
+                                i += 1
+                                j += 1
+                            else:
+                                j += 1
+                    if j < len(right) or i < len(left):
+                        edits += 1
+                    if edits <= 1:
+                        return term
+        return None
+
+    def moderation_context(self, text: str) -> str:
+        """Give AI the original identity and detection-only normalization hints."""
+        import json
+
+        fields = []
+        for original in self._identity_fields(text):
+            variants = self._variants(original)
+            fields.append({
+                "original": original,
+                "normalized": variants[0] if variants else "",
+                "detection_variants": variants[1:],
+            })
+        return json.dumps({"identity_fields": fields}, ensure_ascii=False)
+
     def severe_name_match(self, name: str) -> str | None:
-        """Backward-compatible name for a high-confidence entry rejection."""
+        """Backward-compatible name for high-confidence entry rejection."""
         return self.permanent_ban_match(name)
 
     def severe_trade_match(self, text: str) -> str | None:
-        """Match a severe local term only when explicit trade context exists."""
-        normalized = _normalize_rule_text(text)
-        if not normalized or not re.search(
-            r"\b(?:sell|selling|sale|trade|trading|vendor|dealer|market|marketplace|buy|buying|for sale|offer|offering|source|supply|supplier)\b",
-            normalized,
-        ):
+        """Backward-compatible alias for contextual severe matching."""
+        if not self._explicit_trade_context(text):
             return None
         return self.permanent_ban_match(text)
 
