@@ -125,7 +125,7 @@ def _voting_prompt() -> str:
     return (
         f"{heading('⚙️', 'VOTING RULE')}\n\n"
         "Choose how many contestants each Telegram account may vote for.\n\n"
-        "<b>Multi ON:</b> one vote for each contestant.\n"
+        "<b>Multi ON:</b> one vote per contestant per account.\n"
         "<b>Multi OFF:</b> one vote total across this giveaway."
     )
 
