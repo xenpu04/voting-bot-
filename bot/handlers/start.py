@@ -187,6 +187,42 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass    # owner DM is a courtesy; never let it break /start
 
 
+
+async def ownercheck_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show the caller's own Telegram ID and whether it matches OWNER_ID.
+
+    This is deliberately private-chat-only and never reveals the configured
+    Owner ID to another user. It helps diagnose missing Owner-only controls
+    without exposing credentials or administrative identifiers.
+    """
+    user = update.effective_user
+    chat = update.effective_chat
+    if user is None or chat is None or chat.type != "private":
+        await update.effective_message.reply_text(
+            "Please run /ownercheck in the bot's private chat."
+        )
+        return
+
+    matched = user.id == CONFIG.owner_id
+    if matched:
+        text = (
+            "✅ <b>OWNER ID MATCHED</b>\\n\\n"
+            f"Your Telegram ID: <code>{user.id}</code>\\n"
+            "This account matches the configured OWNER_ID.\\n"
+            "Send /start again to refresh the private Owner Panel button."
+        )
+    else:
+        text = (
+            "❌ <b>OWNER ID DOES NOT MATCH</b>\\n\\n"
+            f"Your Telegram ID: <code>{user.id}</code>\\n"
+            "Railway's current OWNER_ID is different from this account.\\n\\n"
+            "In Railway → zevix-bot → Variables, set OWNER_ID to the exact "
+            "number shown above, save, and redeploy the Bot.\\n"
+            "Do not post this ID in public chats."
+        )
+    await update.effective_message.reply_text(text, parse_mode="HTML")
+
+
 async def check_membership_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     user = update.effective_user
