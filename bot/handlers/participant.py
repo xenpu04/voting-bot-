@@ -234,7 +234,16 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # human review rather than consuming another quota-limited call.
     ack = await update.message.reply_text("⏳ Checking your entry…")
 
-    rec, status = await participant_service.register(giveaway_id, update.effective_user.id, name)
+    telegram_user = update.effective_user
+    identity_parts = [
+        getattr(telegram_user, "full_name", "") or "",
+        f"@{telegram_user.username}" if getattr(telegram_user, "username", None) else "",
+        name,
+    ]
+    identity_text = "\\n".join(part for part in identity_parts if part)
+    rec, status = await participant_service.register(
+        giveaway_id, telegram_user.id, name, identity_text=identity_text
+    )
     context.user_data.pop("awaiting_name_for", None)
 
     try:
@@ -247,6 +256,14 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     giveaway = await giveaway_service.get(giveaway_id)
+    if status == "approved":
+        community = context.bot_data.get("community_service")
+        if community is not None:
+            try:
+                await community.qualify_referral(update.effective_user.id)
+                await community.claim_mission(update.effective_user.id, "first_entry")
+            except Exception:
+                pass  # community rewards must never block a valid entry
     creator_sync = context.bot_data.get("creator_sync")
     if creator_sync is not None and rec is not None:
         try:

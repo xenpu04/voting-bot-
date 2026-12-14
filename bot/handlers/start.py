@@ -79,12 +79,19 @@ async def _track_bot_user(context: ContextTypes.DEFAULT_TYPE, user) -> None:
         data={
             "user_id": user.id,
             "username": user.username,
+            "first_name": getattr(user, "first_name", "") or "",
+            "last_name": getattr(user, "last_name", "") or "",
             "first_seen_at": now,
             "last_seen_at": now,
         },
     )
     if not created:
-        await records.update(rec.id, data={"last_seen_at": now, "username": user.username})
+        await records.update(rec.id, data={
+            "last_seen_at": now,
+            "username": user.username,
+            "first_name": getattr(user, "first_name", "") or "",
+            "last_name": getattr(user, "last_name", "") or "",
+        })
 
 
 def _gate_text(failed: bool = False, unavailable: bool = False) -> str:
@@ -117,6 +124,24 @@ async def _membership_status(context: ContextTypes.DEFAULT_TYPE, user_id: int) -
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     await _track_bot_user(context, user)
+
+    # Referral and Creator Studio deep-links are not giveaway IDs.
+    # Registration is idempotent; the inviter's reward is only issued after
+    # this user gets their first approved giveaway entry.
+    if context.args:
+        start_parameter = str(context.args[0]).strip()
+        if start_parameter.startswith("ref_"):
+            raw_referrer = start_parameter[4:]
+            if raw_referrer.isdigit():
+                community = context.bot_data.get("community_service")
+                if community is not None:
+                    try:
+                        await community.register_referral(int(raw_referrer), int(user.id))
+                    except Exception:
+                        log.warning("Referral attribution could not be saved for user %s", user.id)
+            context.args = []
+        elif start_parameter in {"creator", "home", "menu"}:
+            context.args = []
 
     # Real, live Telegram verification — never assume a click means the
     # user actually joined.

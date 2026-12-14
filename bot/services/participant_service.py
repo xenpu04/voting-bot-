@@ -55,16 +55,26 @@ class ParticipantService:
     async def already_registered(self, giveaway_id: str, telegram_id: int) -> bool:
         return await self.get_active_entry(giveaway_id, telegram_id) is not None
 
-    async def register(self, giveaway_id: str, telegram_id: int, name: str):
+    async def register(
+        self,
+        giveaway_id: str,
+        telegram_id: int,
+        name: str,
+        identity_text: str | None = None,
+    ):
         if await self.already_registered(giveaway_id, telegram_id):
             return None, "already_registered"
 
+        # Screen Telegram-visible profile text together with the submitted
+        # entry name. The combined string is assessed but never stored as the
+        # participant's public name.
+        moderation_input = (identity_text or name).strip()
         name_filter = getattr(self.moderation, "name_filter", None)
         severe_match = (
-            name_filter.severe_name_match(name)
+            name_filter.severe_name_match(moderation_input)
             if name_filter is not None and hasattr(name_filter, "severe_name_match")
             else (
-                name_filter.permanent_ban_match(name)
+                name_filter.permanent_ban_match(moderation_input)
                 if name_filter is not None and hasattr(name_filter, "permanent_ban_match")
                 else None
             )
@@ -82,7 +92,7 @@ class ParticipantService:
             status = "severe_rejected"
             reason = "A high-risk prohibited display-name category was detected."
         else:
-            outcome, _model_reason = await self.moderation.evaluate(name)
+            outcome, _model_reason = await self.moderation.evaluate(moderation_input)
             if outcome in (ModerationOutcome.SEVERE_REJECT, ModerationOutcome.PERMANENT_BAN):
                 severe_category = "High-confidence prohibited-activity category (AI moderation)"
                 status = "severe_rejected"
