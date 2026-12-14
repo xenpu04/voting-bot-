@@ -70,13 +70,11 @@ from services.creator_sync import CreatorSyncService
 
 from security.permissions import Permissions
 from services.bot_settings import BotSettingsService
-from services.community_service import CommunityService
 
 from handlers.start import (
     start_cmd, home_callback, giveaways_menu_callback, profile_menu_callback,
     check_membership_callback, ownercheck_cmd,
 )
-from handlers.community import community_action_callback, community_credit_request_callback
 from handlers.chat_tracking import track_my_chat_member
 from handlers.giveaway import my_giveaways_cmd
 from handlers.giveaway_wizard import (
@@ -156,7 +154,6 @@ async def post_init(application: Application) -> None:
             details={"error_type": recovery_result.get("backup_restore_error")},
         )
     permissions = Permissions(bot, records)
-    community_service = CommunityService(records, audit)
     await permissions.load_payment_admins()  # restore owner-granted roles after a restart
     await permissions.load_bot_admins()  # same, for owner-granted /admin access (see security/permissions.py)
 
@@ -167,7 +164,7 @@ async def post_init(application: Application) -> None:
         format_hint="'gsk_...'",
     )
     ai = AiModerationService(pool)
-    image_moderation = ImageModerationService(bot, pool)
+    image_moderation = ImageModerationService(bot, pool, client_factory=ai.client_for_key)
     name_filter = NameFilter()
     set_outbound_name_filter(name_filter)
     pipeline = ModerationPipeline(name_filter, ai)
@@ -216,7 +213,6 @@ async def post_init(application: Application) -> None:
         "bot_settings": bot_settings,
         "audit_service": audit,
         "permissions": permissions,
-        "community_service": community_service,
         "api_pool": pool,
         "ai_moderation": ai,
         "image_moderation": image_moderation,
@@ -304,6 +300,12 @@ async def post_shutdown(application: Application) -> None:
     loop is closed' on every shutdown. Stopping it properly here — after
     the JobQueue/scheduler has already stopped producing new writes —
     lets it drain and exit cleanly instead."""
+    ai = application.bot_data.get("ai_moderation")
+    if ai is not None:
+        try:
+            await ai.close()
+        except Exception:
+            logger.exception("Error closing moderation HTTP clients")
     creator_sync = application.bot_data.get("creator_sync")
     if creator_sync is not None:
         try:
@@ -653,8 +655,6 @@ def build_application() -> Application:
     # Callback queries (button presses) — routed by action prefix
     app.add_handler(CallbackQueryHandler(owner_panel_callback, pattern=r"^owner_panel$"))
     app.add_handler(CallbackQueryHandler(owner_panel_action_callback, pattern=r"^owner_panel:"))
-    app.add_handler(CallbackQueryHandler(community_action_callback, pattern=r"^community:"))
-    app.add_handler(CallbackQueryHandler(community_credit_request_callback, pattern=r"^community_req:"))
     app.add_handler(CallbackQueryHandler(home_callback, pattern=r"^home(:|$)"))
     app.add_handler(CallbackQueryHandler(giveaways_menu_callback, pattern=r"^giveaways(:|$)"))
     app.add_handler(CallbackQueryHandler(profile_menu_callback, pattern=r"^profile(:|$)"))

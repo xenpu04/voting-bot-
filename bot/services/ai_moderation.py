@@ -8,6 +8,7 @@ Channel-post moderation continues using the general moderation model.
 """
 from __future__ import annotations
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -129,9 +130,36 @@ class AiModerationService:
         # Honor Retry-After and do not rotate credentials to sidestep it.
         self._name_rate_limited_until = 0.0
         self._name_request_times: deque[float] = deque()
+        self._clients: dict[str, object] = {}
+        # Cache only high-confidence verdicts by one-way hash, never raw names.
+        self._name_result_cache: dict[str, tuple[float, Classification, str]] = {}
+
+    def client_for_key(self, api_key: str):
+        client = self._clients.get(api_key)
+        if client is None:
+            client = self._client_factory(api_key=api_key)
+            self._clients[api_key] = client
+        return client
+
+    async def close(self) -> None:
+        clients = list(self._clients.values())
+        self._clients.clear()
+        for client in clients:
+            closer = getattr(client, "aclose", None)
+            if closer is not None:
+                try:
+                    await closer()
+                except Exception:
+                    logger.warning("Could not close a moderation HTTP client cleanly.")
 
     async def classify_name(self, name: str) -> tuple[Classification, str]:
         now = time.monotonic()
+        digest = hashlib.sha256(str(name or "").strip().casefold().encode("utf-8")).hexdigest()
+        cached = self._name_result_cache.get(digest)
+        if cached and now - cached[0] < 600.0:
+            return cached[1], cached[2]
+        if cached:
+            self._name_result_cache.pop(digest, None)
         if now < self._name_rate_limited_until:
             return Classification.UNCERTAIN, "Groq moderation quota cooldown; manual review required"
         # Local soft throttle prevents a burst from deliberately exceeding
@@ -156,7 +184,7 @@ class AiModerationService:
         tried: list = []
         while True:
             try:
-                client = self._client_factory(api_key=key_status.key)
+                client = self.client_for_key(key_status.key)
                 response = await asyncio.wait_for(
                     client.aio.models.generate_content(
                         model=NAME_MODERATION_MODEL,
@@ -242,6 +270,10 @@ class AiModerationService:
                     "sexual_harassment": "Sexual harassment category",
                     "other": "Name moderation requires review",
                 }.get(category, "Name moderation requires review")
+                if classification in (Classification.SAFE, Classification.REJECT, Classification.SEVERE_REJECT):
+                    if len(self._name_result_cache) >= 2048:
+                        self._name_result_cache.pop(next(iter(self._name_result_cache)))
+                    self._name_result_cache[digest] = (time.monotonic(), classification, reason)
                 self.pool.report_success(key_status)
                 return classification, reason
             except json.JSONDecodeError:
@@ -312,7 +344,7 @@ class AiModerationService:
         tried: list = []
         while True:
             try:
-                client = self._client_factory(api_key=key_status.key)
+                client = self.client_for_key(key_status.key)
                 response = await asyncio.wait_for(
                     client.aio.models.generate_content(
                         model=MODERATION_MODEL, contents=prompt,

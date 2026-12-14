@@ -54,6 +54,13 @@ def _to_groq_messages(contents) -> list[dict]:
 class _GroqModels:
     def __init__(self, api_key: str):
         self._api_key = api_key
+        self._http = httpx.AsyncClient(
+            timeout=httpx.Timeout(DEFAULT_TIMEOUT, connect=8.0),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
 
     async def generate_content(self, model: str, contents, **extra):
         """Call Groq chat completions with optional system/user separation.
@@ -69,36 +76,22 @@ class _GroqModels:
         if system_instruction:
             messages.append({"role": "system", "content": str(system_instruction)})
         messages.extend(_to_groq_messages(contents))
-        async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT) as client:
-            resp = await client.post(
-                GROQ_CHAT_COMPLETIONS_URL,
-                headers={"Authorization": f"Bearer {self._api_key}"},
-                json={"model": model, "messages": messages, **extra},
+        resp = await self._http.post(
+            GROQ_CHAT_COMPLETIONS_URL,
+            headers={"Authorization": f"Bearer {self._api_key}"},
+            json={"model": model, "messages": messages, **extra},
+        )
+        if resp.status_code >= 400:
+            try:
+                body = resp.json()
+                detail = body.get("error", {}).get("message") or body
+            except Exception:
+                detail = resp.text[:300]
+            raise httpx.HTTPStatusError(
+                f"{resp.status_code} {resp.reason_phrase}: {detail}",
+                request=resp.request, response=resp,
             )
-            if resp.status_code >= 400:
-                # BUG FIX: resp.raise_for_status()'s default message is just
-                # the status line ("400 Bad Request" / "401 Unauthorized")
-                # — it throws away the JSON body, which is exactly where
-                # Groq puts the actual reason (invalid/revoked key, no
-                # access to this model on your account, a rejected
-                # parameter, rate limit, etc.). That generic message is
-                # ALL that ever reached ApiKeyPool.report_failure() and
-                # therefore all that /admin ai's "Recent errors" list could
-                # ever show — so a report of "the key IS set and it still
-                # doesn't work" was undiagnosable even by checking that
-                # screen: every failure looked identical regardless of
-                # cause. Pulling the real detail out of the body here means
-                # /admin ai now shows the actual reason.
-                try:
-                    body = resp.json()
-                    detail = body.get("error", {}).get("message") or body
-                except Exception:
-                    detail = resp.text[:300]
-                raise httpx.HTTPStatusError(
-                    f"{resp.status_code} {resp.reason_phrase}: {detail}",
-                    request=resp.request, response=resp,
-                )
-            data = resp.json()
+        data = resp.json()
         text = data["choices"][0]["message"]["content"]
         return _GroqResponse(text)
 
