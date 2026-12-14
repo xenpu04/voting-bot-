@@ -287,12 +287,14 @@ class CommunityService:
     async def mission_status(self, user_id: int) -> list[dict]:
         rows = await self.records.find("CREDIT_TRANSACTION", user_id=int(user_id))
         claimed = {str(row.data.get("event_key", "")) for row in rows if row.status == "posted"}
+        settings = await self.get_reward_settings()
         result = []
-        for key, (reward, label) in MISSION_REWARDS.items():
+        for key, mission in settings["missions"].items():
             result.append({
                 "key": key,
-                "label": label,
-                "reward": reward,
+                "label": mission["label"],
+                "reward": mission["reward"],
+                "enabled": mission["enabled"],
                 "eligible": await self._mission_eligible(user_id, key),
                 "claimed": f"mission:{int(user_id)}:{key}" in claimed,
             })
@@ -300,9 +302,13 @@ class CommunityService:
 
     async def claim_mission(self, user_id: int, mission_key: str) -> tuple[bool, str, int]:
         async with self._lock:
-            if mission_key not in MISSION_REWARDS:
+            settings = await self.get_reward_settings()
+            mission = settings["missions"].get(mission_key)
+            if mission is None:
                 return False, "Unknown mission.", await self.balance(user_id)
-            reward, label = MISSION_REWARDS[mission_key]
+            if not mission["enabled"]:
+                return False, "This mission is currently unavailable.", await self.balance(user_id)
+            reward, label = mission["reward"], mission["label"]
             event_key = f"mission:{int(user_id)}:{mission_key}"
             existing = await self.records.find_one("CREDIT_TRANSACTION", event_key=event_key)
             if existing is not None:
