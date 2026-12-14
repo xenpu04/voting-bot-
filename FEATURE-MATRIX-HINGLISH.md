@@ -118,12 +118,15 @@ The Creator DB is a projection, not a replacement for original Bot storage.
 - Production active-giveaway migration, external webhook changes, live Telegram delivery or Railway deployment.
 
 
-## 7. Latest regression validation (2026-12-01)
+## 7. Latest regression validation (2026-12-14)
 
-- Bot suite: **224 passed** under a temporary minimal Telegram import compatibility shim. This validates application/storage logic, not PTB networking.
-- Creator suite: **38 passed**.
-- Bot privacy/wizard/membership/photo-review targeted set: **34 passed**.
-- Creator frontend JS syntax: passed.
-- Python AST syntax parse: **114 source files passed**.
+- Main commit: `fbfff494b991676f43f19d372ae2f71599198ace`; reliability PR #2 has been merged.
+- Post-merge GitHub Actions: **6/6 jobs passed** ([run 49255888752](https://github.com/xenpu04/voting-bot-/actions/runs/49255888752)).
+- Telegram Bot suite: **243 passed**.
+- Creator API / Mini App suite: **43 passed**.
+- VPS Manager suite: **36 passed**.
+- Total: **322 passed**.
+- Both service Docker builds, Creator frontend JavaScript syntax and Python compile checks passed.
 
-The real `python-telegram-bot==22.8` dependency could not be installed in this network-restricted execution environment, so the real PTB application startup/polling flow still needs verification in Railway or a normal Python environment with dependencies installed. Groq currently lists `qwen/qwen3.8-27b` and `openai/gpt-oss-safeguard-20b` as preview-tier models; model availability, account access and pricing must be checked before enabling AI moderation for real users.
+These are automated CI checks, not proof of live Telegram or Groq service behaviour. No live BotFather token, live Telegram updates, public Railway deployment or production data was used. The current authoritative Bot storage is still in-memory with full JSON snapshots; million-scale concurrency is not certified. A transactional PostgreSQL storage design and measured load test are required before high-volume production claims. See `docs/SCALABILITY-AND-EDITOR-SETUP.md` and `TEST-REPORT.md`.
+
