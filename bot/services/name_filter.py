@@ -242,9 +242,17 @@ class NameFilter:
             if re.search(r"(?<![a-z0-9])cp(?![a-z0-9])", normalized) and trade_context:
                 return "child safety trade-promotion category"
             for term in sorted(self._permanent_ban_terms, key=len, reverse=True):
+                # A non-spaced CJK phrase is still a phrase, not a standalone
+                # everyday word. Keep those explicit multi-character rules.
+                is_cjk_phrase = any(
+                    "\\u3400" <= ch <= "\\u9fff"
+                    or "\\u3040" <= ch <= "\\u30ff"
+                    or "\\uac00" <= ch <= "\\ud7af"
+                    for ch in term
+                )
                 # The explicit child-safety acronym remains a high-risk hit;
-                # other standalone terms need context and otherwise route to review.
-                if len(term.split()) < 2 and term != "csam" and not trade_context:
+                # other ambiguous single words require context or human review.
+                if len(term.split()) < 2 and term != "csam" and not is_cjk_phrase and not trade_context:
                     continue
                 if self._phrase_matches(term, variants):
                     return term
