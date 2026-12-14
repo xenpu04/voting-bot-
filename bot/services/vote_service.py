@@ -32,6 +32,11 @@ class VoteService:
         giveaway = await self.records.get(giveaway_id)
         return True if giveaway is None else bool(giveaway.data.get("multi_vote_enabled", True))
 
+    async def self_voting_enabled(self, giveaway_id: str) -> bool:
+        """New campaigns opt in; legacy campaigns retain the previous block."""
+        giveaway = await self.records.get(giveaway_id)
+        return bool(giveaway and giveaway.data.get("allow_self_vote", False))
+
     async def has_voted(self, giveaway_id: str, participant_id: str, voter_id: int) -> bool:
         multi_enabled = await self.multi_vote_enabled(giveaway_id)
         scope = (
@@ -70,7 +75,8 @@ class VoteService:
         Enforce the host-selected rule stored on this giveaway. Multi ON
         permits one vote per contestant per Telegram account; Multi OFF
         permits one total vote per Telegram account in this giveaway.
-        Self-voting is disabled in both modes.
+        Self-voting is governed independently by the giveaway's immutable
+        allow_self_vote setting (legacy campaigns default to disabled).
 
         The storage layer performs an atomic find-or-create with the matching
         unique scope, so rapid double taps and concurrent callbacks cannot
@@ -91,7 +97,10 @@ class VoteService:
             # to a non-voting one, but this is the actual enforcement in
             # case of a forged/replayed callback_query.
             raise VoteError("disqualified")
-        if participant.data.get("telegram_id") == voter_id:
+        if (
+            participant.data.get("telegram_id") == voter_id
+            and not await self.self_voting_enabled(giveaway_id)
+        ):
             raise VoteError("self_vote")
 
         multi_enabled = await self.multi_vote_enabled(giveaway_id)
