@@ -233,7 +233,9 @@ def _get_pending_for_callback(
         context.user_data.pop("gw_pending_create", None)
         context.user_data.pop("gw_pending_host_channel_id", None)
         return None, "Setup expired. Please start again."
-    if expected_token and pending.get("creation_key") != expected_token:
+    if not expected_token:
+        return None, "Invalid setup button. Use the latest setup message."
+    if pending.get("creation_key") != expected_token:
         return None, "That button belongs to an earlier giveaway setup."
     if expected_step is not None and pending.get("step") != expected_step:
         return None, "That button belongs to an earlier step. Use the latest setup message."
@@ -463,7 +465,11 @@ async def cancel_giveaway_setup(update: Update, context: ContextTypes.DEFAULT_TY
         expected_step = args[0] if args else None
         session_key = args[1] if len(args) > 1 else None
         pending = context.user_data.get("gw_pending_create")
-        if session_key and (pending is None or pending.get("creation_key") != session_key):
+        if expected_step and (
+            pending is None
+            or not session_key
+            or pending.get("creation_key") != session_key
+        ):
             await query.answer("That Cancel button belongs to an earlier setup.", show_alert=True)
             return
         if expected_step and pending and pending.get("step") != expected_step:
