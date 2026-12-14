@@ -17,7 +17,7 @@ COPY app ./app
 RUN useradd --system --uid 10002 --create-home zevix \
     && mkdir -p /srv/zevix/data \
     && chown -R zevix:zevix /srv/zevix \
-    && printf '%s\\n' \
+    && printf '%s\n' \
        '#!/bin/sh' \
        'set -eu' \
        'mkdir -p /srv/zevix/data' \
