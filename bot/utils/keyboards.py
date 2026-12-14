@@ -502,31 +502,25 @@ def channels_menu_keyboard(channels, active_id: str | None) -> InlineKeyboardMar
     return InlineKeyboardMarkup(rows)
 
 
-def host_channel_picker_keyboard(channels, active_id: str | None) -> InlineKeyboardMarkup:
-    """Shown on every giveaway creation to pick the hosting channel —
-    unlike channels_menu_keyboard this carries no 🗑 remove button (this
-    screen is purely "which channel", not channel management), and its
-    callback (gw_host_pick) is a dedicated creation-flow action distinct
-    from ch_select so switching your active channel from My Channels can
-    never be confused with picking a channel for this one giveaway."""
+def host_channel_picker_keyboard(channels, active_id: str | None, session_key: str) -> InlineKeyboardMarkup:
+    """Channel picker whose callbacks are tied to this specific creation session."""
     rows = []
     for c in channels:
         marker = "🟢 " if c.id == active_id else "⚪️ "
         label = f"{marker}{c.data.get('title', 'Untitled')}"
-        rows.append([_btn(label, encode("gw_host_pick", c.id), PRIMARY)])
+        rows.append([_btn(label, encode("gw_host_pick", c.id, session_key), PRIMARY)])
     rows.append([_btn("➕ Connect Channel", encode("ch_add"), SUCCESS)])
     rows.append([_btn("🏠 Back to Menu", encode("home"))])
     return InlineKeyboardMarkup(rows)
 
 
-def join_channel_picker_keyboard(other_channels) -> InlineKeyboardMarkup:
-    """Premium-only join-gate picker, with a safe path back to host selection."""
-    rows = [[_btn("✅ Same as hosting channel", encode("gw_join_same"), SUCCESS)]]
+def join_channel_picker_keyboard(other_channels, session_key: str) -> InlineKeyboardMarkup:
+    """Premium-only join-gate picker with session-bound selection and Back controls."""
+    rows = [[_btn("✅ Same as hosting channel", encode("gw_join_same", session_key), SUCCESS)]]
     for c in other_channels:
         label = c.data.get("title", "Untitled")
-        rows.append([_btn(label, encode("gw_join_pick", c.id), PRIMARY)])
-    rows.append([_btn("↩️ BACK TO HOST CHANNEL", encode("gw_back_join"), PRIMARY)])
-    rows.append([_btn("✖️ CANCEL SETUP", encode("gw_cancel"), DANGER)])
+        rows.append([_btn(label, encode("gw_join_pick", c.id, session_key), PRIMARY)])
+    rows.append([_btn("↩️ BACK TO HOST CHANNEL", encode("gw_back_join", session_key), PRIMARY)])
     return InlineKeyboardMarkup(rows)
 
 
