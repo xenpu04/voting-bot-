@@ -105,7 +105,7 @@ from handlers.payment import handle_payment_reference_text, handle_payment_scree
 from handlers.owner import (
     admin_cmd, broadcast_cmd, handle_banner_photo, handle_payment_qr_photo,
     handle_user_vote_lookup_text, voter_lookup_start_callback, voter_lookup_page_callback,
-    premium_emoji_toggle_callback,
+    premium_emoji_toggle_callback, restore_backup_document,
 )
 from handlers.admin import payments_cmd
 from handlers.image_protection import submitphoto_cmd, handle_photo_message
@@ -691,6 +691,12 @@ def build_application() -> Application:
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.UpdateType.MESSAGE, text_router))
     # Photo router (owner-only banner / payment QR uploads) — same fix.
     app.add_handler(MessageHandler(filters.PHOTO & filters.UpdateType.MESSAGE, photo_router))
+    # Owner-only import of an encrypted snapshot explicitly forwarded from
+    # the configured private storage channel after /admin backup restore.
+    app.add_handler(MessageHandler(
+        filters.Document.ALL & filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE,
+        restore_backup_document,
+    ))
     # Channel-content moderation: watches posts in the configured voting
     # channel and alerts an admin on potentially prohibited content. Event
     # driven off live channel_post updates only — never a poll, so it can
