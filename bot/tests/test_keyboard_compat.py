@@ -120,3 +120,24 @@ def test_signature_typeface_preserves_markup_links_handles_and_commands():
     assert "/start" in styled
     assert "ID3F4" in styled
     assert sc(styled) == styled
+
+
+
+def test_font_argument_styles_positional_and_keyword_text():
+    from utils.emoji_bot import _font_argument
+    from utils.small_caps import sc
+
+    args, kwargs = _font_argument(("123", "A welcome message"), {}, "text", 1)
+    assert args == ("123", sc("A welcome message"))
+    assert kwargs == {}
+
+    args, kwargs = _font_argument((), {"text": "Another message"}, "text", 1)
+    assert args == ()
+    assert kwargs == {"text": sc("Another message")}
+
+
+def test_font_argument_leaves_storage_records_unchanged():
+    from utils.emoji_bot import _font_argument
+    raw = "<b>STORAGE_RECORD</b>\nTYPE: CONFIG"
+    args, kwargs = _font_argument(("123", raw), {}, "text", 1)
+    assert args[1] == raw
