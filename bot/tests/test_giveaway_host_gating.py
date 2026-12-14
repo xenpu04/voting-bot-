@@ -404,3 +404,59 @@ async def test_setup_mode_back_returns_to_verified_channel_picker(giveaway_servi
     ]
     assert any(item.startswith(f"gw_host_pick:{channel_record.id}:") for item in callbacks)
     assert "Select which connected channel this giveaway should run in" in text
+
+
+
+@pytest.mark.asyncio
+async def test_old_channel_picker_button_cannot_select_channel_in_new_setup_session(
+    giveaway_service, channel_service, channel_bot
+):
+    channel_bot.register_channel(-100111, "alice_channel", ALICE)
+    await channel_service.add_channel(ALICE, "@alice_channel")
+    bot_data = {
+        "giveaway_service": giveaway_service,
+        "channel_service": channel_service,
+        "premium_service": FakePremium(),
+    }
+    context = FakeContext(bot_data, {}, channel_bot)
+
+    await wizard.start_wizard(FakeUpdate(ALICE), context)
+    old_session = context.user_data["gw_channel_session"]
+    await wizard.start_wizard(FakeUpdate(ALICE), context)
+    current_session = context.user_data["gw_channel_session"]
+    assert current_session != old_session
+
+    channel = (await channel_service.list_for_owner(ALICE))[0]
+    stale = FakeCallbackUpdate(encode("gw_host_pick", channel.id, old_session), ALICE)
+    await wizard.host_channel_selected_callback(stale, context)
+
+    assert "gw_pending_create" not in context.user_data
+    assert context.user_data["gw_channel_session"] == current_session
+    assert any(alert for _, alert in stale.callback_query.answers)
+    assert await giveaway_service.list_by_host(ALICE) == []
+
+
+@pytest.mark.asyncio
+async def test_old_join_gate_back_button_cannot_replace_current_channel_picker(
+    channel_service, channel_bot
+):
+    channel_bot.register_channel(-100111, "alice_channel", ALICE)
+    await channel_service.add_channel(ALICE, "@alice_channel")
+    channels = await channel_service.list_for_owner(ALICE)
+    host_channel = channels[0]
+    context = FakeContext(
+        {"channel_service": channel_service},
+        {
+            "gw_pending_host_channel_id": host_channel.id,
+            "gw_channel_session": "current-channel-session",
+            "gw_channel_session_created_at": __import__("time").time(),
+        },
+        channel_bot,
+    )
+    stale = FakeCallbackUpdate(encode("gw_back_join", "previous-channel-session"), ALICE)
+
+    await wizard.giveaway_back_join_channel_callback(stale, context)
+
+    assert context.user_data["gw_channel_session"] == "current-channel-session"
+    assert any(alert for _, alert in stale.callback_query.answers)
+    assert stale.callback_query.message.replies == []
