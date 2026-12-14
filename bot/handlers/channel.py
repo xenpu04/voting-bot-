@@ -130,6 +130,12 @@ async def handle_channel_input_text(update: Update, context: ContextTypes.DEFAUL
         )
         return True
 
+    community = context.bot_data.get("community_service")
+    if community is not None:
+        try:
+            await community.claim_mission(user.id, "connect_channel")
+        except Exception:
+            pass
     creator_sync = context.bot_data.get("creator_sync")
     if creator_sync is not None:
         try:

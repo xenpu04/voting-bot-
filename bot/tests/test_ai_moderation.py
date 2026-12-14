@@ -159,3 +159,27 @@ def test_name_prompt_covers_policy_categories_without_country_bias():
     assert "Every country and nationality may participate" in MODERATION_PROMPT
     assert "Do not infer illegal intent from a single generic word" in MODERATION_PROMPT
     assert "Never quote, spell out, transliterate, or explain the prohibited term" in MODERATION_PROMPT
+
+
+
+@pytest.mark.asyncio
+async def test_high_confidence_name_verdict_is_cached_without_repeating_api_call():
+    pool = groq_pool()
+    factory = make_factory(['{"classification":"SAFE","category":"none","confidence":0.99,"reason":"normal name"}'])
+    service = AiModerationService(pool, client_factory=factory)
+    first = await service.classify_name("Aarav Mehta")
+    second = await service.classify_name("Aarav Mehta")
+    assert first == second
+    client = service.client_for_key("gsk_test_fixture_key")
+    assert client.aio.models.calls == 1
+    await service.close()
+
+
+def test_client_for_key_reuses_same_transport_client():
+    pool = groq_pool()
+    service = AiModerationService(pool, client_factory=make_factory([
+        '{"classification":"SAFE","category":"none","confidence":0.99,"reason":"normal name"}'
+    ]))
+    first = service.client_for_key("gsk_test_fixture_key")
+    second = service.client_for_key("gsk_test_fixture_key")
+    assert first is second

@@ -146,16 +146,17 @@ def heading(icon: str, text: str, sub: str | None = None) -> str:
 def home_menu_text(username: str) -> str:
     name = esc(username) if username else "there"
     return (
-        f"👋 Hey, <b>{name}</b>\n"
-        f"<i>Welcome to 𝗭𝗘𝗩𝗜𝗫 𝗩𝗢𝗧𝗜𝗡𝗚 𝗕𝗢𝗧</i>\n"
+        f"<b>{sc('ZEVIX VOTING PLATFORM')}</b>\n"
+        f"<i>{sc('Verified giveaways · fair voting · creator tools')}</i>\n"
         f"{DIVIDER}\n\n"
         f"<blockquote>"
-        f"⚡ Launch a vote giveaway in one tap\n"
-        f"🛡 Live, cheat-proof voting\n"
-        f"⚙️ Full control from your dashboard\n"
-        f"🏆 Leaderboards &amp; analytics"
+        f"{sc('Create and manage giveaways')}\n"
+        f"{sc('Verified entries and fair voting')}\n"
+        f"{sc('Personal activity and leaderboards')}\n"
+        f"{sc('Rewards, missions and creator studio')}"
         f"</blockquote>\n\n"
-        f"Pick an option below 👇"
+        f"{sc('WELCOME')}, <b>{name}</b>\n"
+        f"{sc('Choose a section below.')}"
     )
 
 

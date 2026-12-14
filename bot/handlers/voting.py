@@ -172,6 +172,12 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.message.reply_text("We could not complete your vote right now. Please try again.")
         raise
 
+    community = context.bot_data.get("community_service")
+    if community is not None:
+        try:
+            await community.claim_mission(user.id, "first_vote")
+        except Exception:
+            pass
     contestant_service = context.bot_data.get("contestant_service")
     if contestant_service:
         try:

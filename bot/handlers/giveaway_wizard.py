@@ -232,6 +232,12 @@ async def multi_vote_setting_callback(update: Update, context: ContextTypes.DEFA
             "review_chat_id": user.id,
         },
     )
+    community = context.bot_data.get("community_service")
+    if community is not None:
+        try:
+            await community.claim_mission(user.id, "first_giveaway")
+        except Exception:
+            pass
     bot_username = context.bot.username
     creator_sync = context.bot_data.get("creator_sync")
     if creator_sync is not None:

@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from telegram import Update
 from telegram.ext import ContextTypes
+from telegram.error import TelegramError
 from config import CONFIG
 
 logger = logging.getLogger("channel_moderation_handler")
@@ -108,3 +109,18 @@ async def channel_post_handler(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if alert is not None:
         await moderation.send_alert(context.bot, alert)
+        # Delete only a clear REJECT classification. SUSPICIOUS items stay
+        # visible for human review; uncertain/unavailable AI results produce
+        # no automatic moderation action. Never ban the author's account.
+        if alert.get("classification") == "REJECT":
+            try:
+                await context.bot.delete_message(
+                    chat_id=post.chat.id,
+                    message_id=post.message_id,
+                )
+            except TelegramError as exc:
+                logger.warning(
+                    "Could not delete a rejected post in channel %s: %s",
+                    post.chat.id,
+                    type(exc).__name__,
+                )

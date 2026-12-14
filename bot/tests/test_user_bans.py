@@ -119,3 +119,83 @@ def test_drug_match_maps_to_drug_trade_category_without_echoing_term(tmp_path):
     category = name_filter.category_for_match(match)
     assert category == "Illegal drug-trade category"
     assert "drug dealer" not in category.lower()
+
+
+
+def test_contextual_child_safety_trade_abbreviation_is_rejected_but_standalone_is_not(tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("csam\\n", encoding="utf-8")
+    name_filter = NameFilter(str(ordinary), str(severe))
+
+    trade_match = name_filter.severe_name_match("CP SELL")
+    assert trade_match == "child safety trade-promotion category"
+    assert name_filter.category_for_match(trade_match) == "Child-safety exploitation category"
+
+    # A short ambiguous acronym on its own is not sufficient evidence.
+    assert name_filter.severe_name_match("CP") is None
+
+
+
+@pytest.mark.asyncio
+async def test_profile_identity_context_catches_commercialised_child_safety_acronym(records, audit, tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("csam\\n", encoding="utf-8")
+    pipeline = ModerationPipeline(NameFilter(str(ordinary), str(severe)), SafeAi())
+    participants = ParticipantService(records, audit, pipeline)
+
+    flagged, status = await participants.register(
+        "giveaway-profile-context",
+        445566,
+        "Aarav",
+        identity_text="\n".join(["Profile name: Aarav", "Username: sample", "Submitted entry name: CP SELL"]),
+    )
+    assert status == "severe_rejected"
+    assert flagged.status == "rejected"
+    assert flagged.data["name"] == "Aarav"
+
+
+@pytest.mark.asyncio
+async def test_standalone_ambiguous_acronym_is_not_severely_rejected(records, audit, tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("csam\\n", encoding="utf-8")
+    pipeline = ModerationPipeline(NameFilter(str(ordinary), str(severe)), SafeAi())
+    participants = ParticipantService(records, audit, pipeline)
+
+    entry, status = await participants.register(
+        "giveaway-profile-ambiguous",
+        445567,
+        "CP",
+        identity_text="CP",
+    )
+    assert status == "approved"
+    assert entry.status == "approved"
+
+
+
+@pytest.mark.asyncio
+async def test_normal_telegram_username_is_not_treated_as_contact_information(records, audit, tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("", encoding="utf-8")
+    pipeline = ModerationPipeline(NameFilter(str(ordinary), str(severe)), SafeAi())
+    participants = ParticipantService(records, audit, pipeline)
+
+    entry, status = await participants.register(
+        "giveaway-profile-username",
+        445568,
+        "Aarav",
+        identity_text="\n".join([
+            "Profile name: Aarav Kumar",
+            "Username: aarav_kumar123",
+            "Submitted entry name: Aarav",
+        ]),
+    )
+    assert status == "approved"
+    assert entry.data["name"] == "Aarav"

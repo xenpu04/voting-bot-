@@ -49,14 +49,21 @@ def test_full_keyboard_builds_without_crashing_on_old_library(monkeypatch):
     survive an old-library environment instead of throwing?"""
     monkeypatch.setattr(keyboards, "InlineKeyboardButton", OldInlineKeyboardButton)
     kb = keyboards.home_menu()  # must not raise
-    assert len(kb.inline_keyboard) == 2
-    assert not any(btn.callback_data == "owner_panel" for row in kb.inline_keyboard for btn in row)
+    assert len(kb.inline_keyboard) >= 8
+    callbacks = [getattr(btn, "callback_data", None) for row in kb.inline_keyboard for btn in row]
+    labels = [btn.text.casefold() for row in kb.inline_keyboard for btn in row]
+    assert "owner_panel" not in callbacks
+    from utils.small_caps import sc
+    assert any(sc("daily rewards").casefold() in label for label in labels)
+    assert any(sc("missions").casefold() in label for label in labels)
+    assert any(sc("wallet").casefold() in label for label in labels)
+    assert any(sc("giveaways").casefold() in label for label in labels)
 
     owner_kb = keyboards.home_menu(is_owner=True)
-    assert any(btn.callback_data == "owner_panel" for row in owner_kb.inline_keyboard for btn in row)
+    assert any(getattr(btn, "callback_data", None) == "owner_panel" for row in owner_kb.inline_keyboard for btn in row)
 
     banner_owner_kb = keyboards.welcome_banner_menu(is_owner=True)
-    assert any(btn.callback_data == "owner_panel" for row in banner_owner_kb.inline_keyboard for btn in row)
+    assert any(getattr(btn, "callback_data", None) == "owner_panel" for row in banner_owner_kb.inline_keyboard for btn in row)
 
     kb2 = keyboards.host_dashboard("giveaway_abc123456789")  # must not raise
     assert len(kb2.inline_keyboard) == 6

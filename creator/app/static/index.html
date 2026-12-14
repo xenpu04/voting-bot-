@@ -6,9 +6,6 @@
   <meta name="theme-color" content="#101613">
   <meta name="color-scheme" content="dark">
   <title>ZEVIX Creator</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
@@ -48,7 +45,10 @@
   <main class="main-area">
     <header class="topbar">
       <button class="icon-button mobile-only" id="menuButton" aria-label="Open navigation"><span data-icon="menu"></span></button>
-      <div class="breadcrumbs"><span>Workspace</span><i>/</i><strong id="pageCrumb">Overview</strong></div>
+      <div class="topbar-leading">
+        <button id="backButton" class="back-button hidden" type="button" aria-label="Go back">← <span>Back</span></button>
+        <div class="breadcrumbs"><span>Workspace</span><i>/</i><strong id="pageCrumb">Overview</strong></div>
+      </div>
       <div class="topbar-actions">
         <div class="language-control">
           <label class="visually-hidden" for="languageSelect">Interface language</label>

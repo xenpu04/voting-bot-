@@ -166,6 +166,16 @@ class NameFilter:
         normalized = _normalize_rule_text(name)
         if not normalized:
             return None
+        # Contextual abbreviation guard: the short acronym alone is
+        # ambiguous, but pairing it with explicit sales/market language is
+        # a high-confidence prohibited-trade signal.
+        has_child_safety_acronym = re.search(r"(?<![a-z0-9])cp(?![a-z0-9])", normalized) is not None
+        has_trade_context = re.search(
+            r"\b(?:sell|selling|sale|trade|trading|vendor|dealer|market|marketplace|buy|buying|for sale)\b",
+            normalized,
+        ) is not None
+        if has_child_safety_acronym and has_trade_context:
+            return "child safety trade-promotion category"
         padded = f" {normalized} "
         tokens = normalized.split()
         compacted: list[str] = []
@@ -199,6 +209,16 @@ class NameFilter:
     def severe_name_match(self, name: str) -> str | None:
         """Backward-compatible name for a high-confidence entry rejection."""
         return self.permanent_ban_match(name)
+
+    def severe_trade_match(self, text: str) -> str | None:
+        """Match a severe local term only when explicit trade context exists."""
+        normalized = _normalize_rule_text(text)
+        if not normalized or not re.search(
+            r"\b(?:sell|selling|sale|trade|trading|vendor|dealer|market|marketplace|buy|buying|for sale|offer|offering|source|supply|supplier)\b",
+            normalized,
+        ):
+            return None
+        return self.permanent_ban_match(text)
 
     @staticmethod
     def category_for_match(match: str | None) -> str:
