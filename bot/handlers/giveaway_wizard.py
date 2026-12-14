@@ -67,9 +67,10 @@ async def _reply(update: Update, text: str, reply_markup) -> None:
             text, parse_mode="HTML", reply_markup=reply_markup
         )
     else:
-        await update.effective_message.reply_text(
-            text, parse_mode="HTML", reply_markup=reply_markup
-        )
+        message = getattr(update, "effective_message", None) or getattr(update, "message", None)
+        if message is None:
+            raise RuntimeError("Giveaway setup requires a Telegram message or callback query.")
+        await message.reply_text(text, parse_mode="HTML", reply_markup=reply_markup)
 
 
 def _setup_mode_prompt() -> str:
