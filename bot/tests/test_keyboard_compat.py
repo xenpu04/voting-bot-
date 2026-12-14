@@ -175,3 +175,16 @@ def test_home_menu_uses_configured_premium_emoji_icons(monkeypatch):
     buttons = [button for row in kb.inline_keyboard for button in row]
     giveaways = next(button for button in buttons if button.callback_data == encode("giveaways"))
     assert giveaways.to_dict().get("icon_custom_emoji_id") == premium_emoji.PREMIUM_EMOJI_IDS["🎁"]
+
+
+
+def test_storage_record_bypasses_custom_emoji_conversion(monkeypatch):
+    from utils import premium_emoji
+    from utils.emoji_bot import _emojify_outgoing
+
+    monkeypatch.setattr(premium_emoji, "_premium_emojis_enabled", True)
+    raw = "<b>STORAGE_RECORD</b>\n{\"event\": \"✨ backup\"}"
+    assert _emojify_outgoing(raw) == raw
+
+    upgraded = _emojify_outgoing("<b>Welcome ✨</b>")
+    assert f'<tg-emoji emoji-id="{premium_emoji.PREMIUM_EMOJI_IDS["✨"]}">✨</tg-emoji>' in upgraded
