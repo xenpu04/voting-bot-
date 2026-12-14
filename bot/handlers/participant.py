@@ -325,7 +325,10 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     giveaway_title=giveaway.data.get("title", "Giveaway"),
                     submitted_name=name,
                     participant_id=rec.id,
-                    category="Ambiguous or low-confidence display-name category",
+                    category=(
+                        rec.data.get("moderation_detail")
+                        or "Ambiguous or low-confidence display-name category"
+                    ),
                 )
 
     # Review groups receive a redacted card. The Main Owner gets full
@@ -342,6 +345,14 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             display_name = "Hidden · Main Owner only"
             identity_line = f"🔐 Account reference : <code>••••{str(abs(telegram_id))[-4:].zfill(4)}</code>"
+        moderation_detail = str(rec.data.get("moderation_detail") or "")
+        review_reason = (
+            f"Additional safety review required. {esc(moderation_detail)}"
+            if status == "pending_review" and moderation_detail
+            else "Name did not meet the bot naming rules."
+            if status in {"rejected", "severe_rejected"}
+            else "Automated checks passed."
+        )
         await context.bot.send_message(
             chat_id=review_chat_id,
             text=(
@@ -350,7 +361,7 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"{identity_line}\n\n"
                 f"🎁 <b>Giveaway:</b> {esc(giveaway.data.get('title'))}\n"
                 f"🤖 <b>Moderation:</b> {_STATUS_LABEL.get(status, status)}\n"
-                f"📝 <b>Reason:</b> {('Name did not meet the bot naming rules.' if status in {'rejected', 'severe_rejected'} else 'Additional safety review required.' if status == 'pending_review' else 'Automated checks passed.')}"
+                f"📝 <b>Reason:</b> {review_reason}"
             ),
             parse_mode="HTML",
             reply_markup=None if status == "severe_rejected" else review_buttons(rec.id),
