@@ -75,7 +75,7 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
 
     if action == "missions":
         statuses = await service.mission_status(user_id)
-        lines = [f"<b>{sc('MISSIONS')}</b>", "Complete real bot activities to earn fixed credits.", ""]
+        lines = [f"<b>{sc('MISSIONS')}</b>", "Complete verified Bot activities to earn the configured credits.", ""]
         rows: list[list[InlineKeyboardButton]] = []
         for item in statuses:
             marker = (
