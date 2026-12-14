@@ -189,8 +189,10 @@ class ChannelModerationService:
         classification, reason = await self._classify(text)
         await self.records.update(claim.id, data={"classification": classification.value, "reason": reason})
 
-        if classification not in (Classification.REJECT, Classification.SUSPICIOUS):
-            return None  # SAFE or UNCERTAIN -> do nothing, never alert on ambiguity
+        if classification == Classification.SAFE:
+            return None
+        # REJECT is removed by the update handler after alert delivery.
+        # SUSPICIOUS and UNCERTAIN are alert-only: a human must decide.
 
         await self.records.update(claim.id, status="alerted")
         return {
@@ -224,8 +226,10 @@ class ChannelModerationService:
         classification, reason = await self.image_moderation.classify_photo(file_id)
         await self.records.update(claim.id, data={"classification": classification.value, "reason": reason})
 
-        if classification not in (Classification.REJECT, Classification.SUSPICIOUS):
-            return None  # SAFE or UNCERTAIN -> do nothing, never alert on ambiguity
+        if classification == Classification.SAFE:
+            return None
+        # REJECT is removed by the update handler after alert delivery.
+        # SUSPICIOUS and UNCERTAIN are alert-only: a human must decide.
 
         await self.records.update(claim.id, status="alerted")
         return {
@@ -264,10 +268,27 @@ class ChannelModerationService:
         reason = alert.get("reason") or ""
         reason_line = f"\n🔎 Why: {spoiler_mask(reason)}" if reason else ""
 
+        classification = str(alert.get("classification") or "SUSPICIOUS").upper()
+        if classification == "UNCERTAIN":
+            review_note = (
+                "The automated check could not reach a reliable verdict. "
+                "Human review is required; no automatic removal was performed."
+            )
+        elif classification == "SUSPICIOUS":
+            review_note = (
+                "The automated check found an ambiguous signal. "
+                "Please review it; no automatic removal was performed."
+            )
+        else:
+            review_note = (
+                "The automated check classified this as a clear policy violation. "
+                "Please review the alert and channel status."
+            )
+
         text = (
             "⚠️ <b>MODERATION ALERT</b>\n\n"
             f"A potentially rule-violating {media_label} was posted in a channel you manage.\n"
-            "Nothing was posted publicly about this — please review it yourself and remove it if necessary."
+            f"{review_note}"
             f"{sender_line}{link_line}{reason_line}"
         )
         try:

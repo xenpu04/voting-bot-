@@ -9,12 +9,10 @@ confirmed working with python-telegram-bot >= 22.7 (see requirements.txt).
 Older Telegram clients that don't yet support this field simply ignore it
 and fall back to the standard button look, so this degrades safely.
 
-Convention used throughout this file:
-  Every button renders blue ('primary') by request — SUCCESS/DANGER are
-  kept as names so call sites still read semantically (Vote vs Reject,
-  etc.) and nothing elsewhere has to change, but both constants resolve
-  to the same 'primary' style string, so there is only one button color
-  in the whole app.
+Color convention:
+  Ordinary navigation follows the user's Telegram theme instead of forcing
+  every button blue. SUCCESS and DANGER are reserved for semantically matching
+  actions. Exact colors can still vary by Telegram client and theme.
 
 Button LABEL TEXT also gets the premium Unicode bold-font treatment
 (utils/premium_style.py) — real different code points, renders correctly
@@ -26,9 +24,9 @@ from security.callbacks import encode
 from utils.small_caps import sc
 from utils.premium_emoji import icon_id_for
 
-PRIMARY = "primary"
-SUCCESS = "primary"   # all buttons render blue — see module docstring
-DANGER = "primary"    # all buttons render blue — see module docstring
+PRIMARY = None        # ordinary navigation follows the Telegram client theme
+SUCCESS = "success"   # positive action, where supported by the client
+DANGER = "danger"     # destructive action, where supported by the client
 
 
 def _btn(label: str, callback_data: str, style: str | None = None) -> InlineKeyboardButton:
@@ -101,6 +99,28 @@ def _mini_app_button(label: str, webapp_url: str, page: str) -> InlineKeyboardBu
     return InlineKeyboardButton(sc(label), web_app=WebAppInfo(url=url))
 
 
+def _plain_menu_btn(label: str, callback_data: str, style: str | None = None) -> InlineKeyboardButton:
+    """Small-caps home-menu button without decorative custom-emoji dependencies."""
+    kwargs = {"callback_data": callback_data}
+    if style:
+        kwargs["style"] = style
+    try:
+        return InlineKeyboardButton(sc(label), **kwargs)
+    except TypeError:
+        return InlineKeyboardButton(sc(label), callback_data=callback_data)
+
+
+def _plain_menu_url_btn(label: str, url: str, style: str | None = None) -> InlineKeyboardButton:
+    """Text-only URL button for the public home menu."""
+    kwargs = {"url": url}
+    if style:
+        kwargs["style"] = style
+    try:
+        return InlineKeyboardButton(sc(label), **kwargs)
+    except TypeError:
+        return InlineKeyboardButton(sc(label), url=url)
+
+
 def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> InlineKeyboardMarkup:
     """Public Bot actions and Creator Studio Mini Apps in separate groups."""
     has_app = bool(webapp_url and webapp_url.startswith("https://"))
@@ -113,31 +133,35 @@ def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> Inlin
         )
 
     # Native Bot features stay together and remain usable without the Mini App.
+    # Text-only small-caps labels keep the home screen calm and consistent.
     rows = [
-        [_btn("GIVEAWAYS", encode("giveaways"), PRIMARY)],
-        [_btn("CHANNELS", encode("channels"), PRIMARY), _btn("CONNECT", encode("ch_add"), PRIMARY)],
-        [_btn("DAILY REWARDS", encode("community", "daily"), PRIMARY),
-         _btn("MISSIONS", encode("community", "missions"), PRIMARY)],
-        [_btn("EARN PREM CREDIT", encode("community", "missions"), PRIMARY),
-         _btn("REFER & EARN", encode("community", "referral"), PRIMARY)],
-        [_btn("REFERRAL TOP", encode("community", "referral_top"), PRIMARY),
-         _btn("WALLET", encode("community", "wallet"), PRIMARY)],
-        [_btn("PREMIUM CREDIT REQUEST", encode("community", "request"), PRIMARY)],
-        [_url_btn("OFFICIAL CHANNEL", "https://t.me/growxchannel", PRIMARY),
-         _btn("OWNER INFO", encode("community", "owner_info"), PRIMARY)],
+        [_plain_menu_btn("GIVEAWAYS", encode("giveaways"), PRIMARY)],
+        [_plain_menu_btn("CHANNELS", encode("channels"), PRIMARY),
+         _plain_menu_btn("CONNECT", encode("ch_add"), PRIMARY)],
+        [_plain_menu_btn("DAILY REWARDS", encode("community", "daily"), PRIMARY),
+         _plain_menu_btn("MISSIONS", encode("community", "missions"), PRIMARY)],
+        [_plain_menu_btn("EARN PREM CREDIT", encode("community", "missions"), PRIMARY),
+         _plain_menu_btn("REFER & EARN", encode("community", "referral"), PRIMARY)],
+        [_plain_menu_btn("REFERRAL TOP", encode("community", "referral_top"), PRIMARY),
+         _plain_menu_btn("WALLET", encode("community", "wallet"), PRIMARY)],
+        [_plain_menu_btn("PREMIUM CREDIT REQUEST", encode("community", "request"), PRIMARY)],
+        [_plain_menu_url_btn("OFFICIAL CHANNEL", "https://t.me/growxchannel", SUCCESS),
+         _plain_menu_btn("OWNER INFO", encode("community", "owner_info"), PRIMARY)],
     ]
 
-    # Every Web App button is consecutive in one dedicated Creator Studio block.
+    # Every Mini App shortcut is grouped into one clearly separated column.
     rows.extend([
         [mini("CREATOR STUDIO", "overview", "unavailable")],
-        [mini("EVENTS", "discover", "unavailable"), mini("PLANS", "premium", encode("premium"))],
-        [mini("PROFILE", "profile", encode("profile")), mini("PROMO CODE", "promo", "unavailable")],
-        [mini("MY HISTORY", "activity", encode("community", "history")),
-         mini("REQUEST", "support", "unavailable")],
+        [mini("EVENTS", "discover", "unavailable")],
+        [mini("PLANS", "premium", encode("premium"))],
+        [mini("PROFILE", "profile", encode("profile"))],
+        [mini("PROMO CODE", "promo", "unavailable")],
+        [mini("MY HISTORY", "activity", encode("community", "history"))],
+        [mini("REQUEST", "support", "unavailable")],
         [mini("FEATURES", "features", "unavailable")],
     ])
     if is_owner:
-        rows.append([_btn("OWNER PANEL", "owner_panel", PRIMARY)])
+        rows.append([_plain_menu_btn("OWNER PANEL", "owner_panel", PRIMARY)])
     return InlineKeyboardMarkup(rows)
 
 def welcome_banner_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> InlineKeyboardMarkup:

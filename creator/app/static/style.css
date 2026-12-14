@@ -374,3 +374,31 @@ h1,h2,.brand-copy strong,.metric-card>strong,.discover-card h3,.empty-state h3,.
   font-family:Georgia,"Times New Roman",serif!important;
   font-variant:small-caps;letter-spacing:.045em;
 }
+
+
+/* Refined ZEVIX finish: restrained plum, muted silver and tactile controls. */
+.button-primary{
+  background:linear-gradient(135deg,#cbb9df 0%,#a98fc8 52%,#806b9d 100%);
+  border:1px solid #c9b4df;
+  color:#15121d;
+  box-shadow:0 9px 24px rgba(161,123,205,.16),inset 0 1px 0 rgba(255,255,255,.24);
+}
+.button-primary:hover{
+  background:linear-gradient(135deg,#d9c9e8 0%,#b69bd2 52%,#9279b1 100%);
+  border-color:#d8c6eb;
+}
+.button-secondary,.button-quiet{
+  background:linear-gradient(145deg,#242135,#191827);
+  border-color:#514663;
+  color:#e6e0ef;
+}
+.button-secondary:hover,.button-quiet:hover{
+  background:linear-gradient(145deg,#302940,#211d30);
+  border-color:#8b75a8;
+  color:#f5effb;
+}
+.button:active,.quick-action:active{transform:translateY(0) scale(.985)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{
+  outline:2px solid #bda4d8;
+  outline-offset:3px;
+}

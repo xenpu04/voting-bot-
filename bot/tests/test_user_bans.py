@@ -234,3 +234,26 @@ def test_normal_unicode_and_indic_names_remain_in_their_scripts():
     assert _normalize_rule_text("Алексей") == "алексей"
     assert _normalize_rule_text("आरव") == "आरव"
     assert _normalize_rule_text("José") == "jose"
+
+
+
+def test_punctuation_obfuscation_is_detected_in_same_identity_field(tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("restricted phrase\n", encoding="utf-8")
+    name_filter = NameFilter(str(ordinary), str(severe))
+
+    # Detection-only normalization recognizes formatting changes.
+    assert name_filter.severe_name_match("R.E.S.T.R.I.C.T.E.D P.H.R.A.S.E") == "restricted phrase"
+
+
+def test_context_cannot_be_borrowed_from_a_different_identity_field(tmp_path):
+    ordinary = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    ordinary.write_text("", encoding="utf-8")
+    severe.write_text("restrictedmarker\n", encoding="utf-8")
+    name_filter = NameFilter(str(ordinary), str(severe))
+
+    mixed_fields = "Profile name: restrictedmarker\nUsername: seller\nSubmitted entry name: Aarav"
+    assert name_filter.severe_name_match(mixed_fields) is None

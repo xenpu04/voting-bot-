@@ -109,9 +109,9 @@ async def channel_post_handler(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if alert is not None:
         await moderation.send_alert(context.bot, alert)
-        # Delete only a clear REJECT classification. SUSPICIOUS items stay
-        # visible for human review; uncertain/unavailable AI results produce
-        # no automatic moderation action. Never ban the author's account.
+        # Delete only a clear REJECT classification. SUSPICIOUS and
+        # UNCERTAIN items are alerted for human review and remain visible.
+        # Never ban the author's account.
         if alert.get("classification") == "REJECT":
             try:
                 await context.bot.delete_message(

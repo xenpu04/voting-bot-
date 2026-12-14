@@ -116,3 +116,35 @@ def test_unicode_name_is_preserved_without_confusable_rewrite(tmp_path):
     from services.name_filter import _normalize_rule_text
     original = "Алексей"
     assert _normalize_rule_text(original) == original.casefold()
+
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_role_word_is_reviewed_not_rejected(tmp_path):
+    blocked = tmp_path / "blocked.txt"
+    blocked.write_text("admin\nmoderator\ntelegram support\n", encoding="utf-8")
+    nf = NameFilter(str(blocked))
+    pipeline = ModerationPipeline(nf, FakeAi(Classification.SAFE))
+    outcome, reason = await pipeline.evaluate("Admin")
+    assert outcome == ModerationOutcome.MANUAL_REVIEW
+    assert "review" in reason.casefold()
+
+
+@pytest.mark.asyncio
+async def test_role_word_inside_legitimate_name_is_reviewed_not_hard_rejected(tmp_path):
+    blocked = tmp_path / "blocked.txt"
+    blocked.write_text("admin\nmoderator\ntelegram support\n", encoding="utf-8")
+    nf = NameFilter(str(blocked))
+    pipeline = ModerationPipeline(nf, FakeAi(Classification.SAFE))
+    outcome, _ = await pipeline.evaluate("Aarav Admin")
+    assert outcome == ModerationOutcome.MANUAL_REVIEW
+
+
+@pytest.mark.asyncio
+async def test_multiword_support_impersonation_rule_still_rejects(tmp_path):
+    blocked = tmp_path / "blocked.txt"
+    blocked.write_text("admin\nmoderator\ntelegram support\n", encoding="utf-8")
+    nf = NameFilter(str(blocked))
+    pipeline = ModerationPipeline(nf, FakeAi(Classification.SAFE))
+    outcome, _ = await pipeline.evaluate("Telegram Support")
+    assert outcome == ModerationOutcome.REJECT

@@ -55,8 +55,33 @@ _URL_PATTERNS = (
 )
 
 
+# Generic commercial-intent vocabulary. These terms provide context only
+# when a high-risk category also appears in the SAME identity field.
+_TRADE_CONTEXT_TERMS = (
+    "sell", "selling", "seller", "sale", "for sale", "buy", "buying", "buyer",
+    "vendor", "dealer", "marketplace", "supplier", "distribution", "distributor",
+    "trafficking", "available now", "order now", "dm to order",
+    "vender", "venta", "vender", "vendedor", "trafico", "distribucion",
+    "distribuidor", "proveedor", "comprar", "vente", "vendre", "vendeur",
+    "trafic", "fournisseur", "acheter", "venda", "distribuicao", "fornecedor",
+    "verkauf", "verkaufen", "verkäufer", "handel", "händler", "lieferant",
+    "продажа", "продавать", "продавец", "торговля", "поставщик",
+    "bech", "bechna", "bikri", "vikreta", "kharidna", "khareedna", "farokht",
+    "बेचना", "बिक्री", "विक्रेता", "खरीदना",
+    "بیچنا", "فروخت", "خرید", "بيع", "تجارة", "شراء",
+)
+
+
 def _strip_invisible(text: str) -> str:
     return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
+def _compact_alnum(text: str) -> str:
+    """Detection-only compact form; it never replaces a displayed name."""
+    return "".join(
+        ch for ch in str(text or "")
+        if ch.isalnum() or unicodedata.category(ch).startswith("M")
+    )
 
 
 def _normalize(text: str) -> str:
@@ -178,34 +203,44 @@ class NameFilter:
 
     @staticmethod
     def _variants(text: str) -> list[str]:
+        raw = _strip_invisible(unicodedata.normalize("NFKC", str(text or "")))
+        # Remove punctuation inserted between letters, preserving word spaces
+        # and original scripts. This is a detection-only variant.
+        punctuation_joined = re.sub(r"(?<=\w)[^\w\s]+(?=\w)", "", raw, flags=re.UNICODE)
         base = _normalize_rule_text(text)
         variants = [base] if base else []
-        for value in (
+        candidates = (
+            _normalize_rule_text(punctuation_joined),
             base.translate(_CONFUSABLES),
             base.translate(_LEET),
             re.sub(r"([a-z])\1+", r"\1", base),
             re.sub(r"([a-z]{3,})\d+$", r"\1", base),
-        ):
+        )
+        for value in candidates:
             value = _normalize_rule_text(value)
             if value and value not in variants:
                 variants.append(value)
+        compact = _compact_alnum(base)
+        if compact and compact not in variants:
+            variants.append(compact)
         return variants
 
     @staticmethod
     def _explicit_trade_context(text: str) -> bool:
-        trade = re.compile(
-            r"(?i)\b(?:sell(?:er|ing)?|buy(?:er|ing)?|vendor|dealer|marketplace|"
-            r"for sale|traffick(?:er|ing)?|distribution|distributor|supplier|"
-            r"available now|order now|dm to order)\b"
-        )
-        # Context must occur in the same identity field. Separate fields
-        # cannot be combined to manufacture promotional intent.
-        return any(trade.search(field) for field in NameFilter._identity_fields(text))
+        # Commercial context must occur within one identity field.
+        for field in NameFilter._identity_fields(text):
+            variants = NameFilter._variants(field)
+            if any(NameFilter._phrase_matches(term, variants) for term in _TRADE_CONTEXT_TERMS):
+                return True
+        return False
 
     @staticmethod
     def _phrase_matches(phrase: str, variants: list[str]) -> bool:
         if not phrase:
             return False
+        normalized_phrase = _normalize_rule_text(phrase)
+        phrase_compact = _compact_alnum(normalized_phrase)
+        phrase_tokens = normalized_phrase.split()
         for value in variants:
             padded = f" {value} "
             tokens = value.split()
@@ -223,10 +258,14 @@ class NameFilter:
                 if token:
                     compacted.append(token)
             compacted_name = f" {' '.join(compacted)} "
-            if f" {phrase} " in padded or f" {phrase} " in compacted_name:
+            if f" {normalized_phrase} " in padded or f" {normalized_phrase} " in compacted_name:
                 return True
-            if any("\u3400" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff" or "\uac00" <= ch <= "\ud7af" for ch in phrase):
-                if phrase in value:
+            # Multi-word rules may be separated by punctuation or invisible
+            # spacing; require the entire compact phrase in the same field.
+            if len(phrase_tokens) > 1 and phrase_compact and _compact_alnum(value) == phrase_compact:
+                return True
+            if any("\u3400" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff" or "\uac00" <= ch <= "\ud7af" for ch in normalized_phrase):
+                if normalized_phrase in value:
                     return True
         return False
 
@@ -237,9 +276,18 @@ class NameFilter:
             return None
         for field in fields:
             variants = self._variants(field)
-            normalized = variants[0] if variants else ""
             trade_context = self._explicit_trade_context(field)
-            if re.search(r"(?<![a-z0-9])cp(?![a-z0-9])", normalized) and trade_context:
+            compact_variants = [_compact_alnum(value) for value in variants]
+            cp_marker = self._phrase_matches("cp", variants) or any(value.startswith("cp") for value in compact_variants)
+            joined_cp_trade = any(
+                value.startswith("cp") and any(
+                    value[2:].startswith(_compact_alnum(term))
+                    for term in _TRADE_CONTEXT_TERMS
+                    if len(term.split()) == 1 and len(_compact_alnum(term)) >= 4
+                )
+                for value in compact_variants
+            )
+            if cp_marker and (trade_context or joined_cp_trade):
                 return "child safety trade-promotion category"
             for term in sorted(self._permanent_ban_terms, key=len, reverse=True):
                 # A non-spaced CJK phrase is still a phrase, not a standalone
@@ -386,6 +434,15 @@ class NameFilter:
         with open(self.path, "w", encoding="utf-8") as file:
             for term in sorted(self._blocked):
                 file.write(term + "\n")
+
+    def blocked_name_match(self, name: str) -> str | None:
+        """Return a reserved-name hit so ambiguous single role words can be reviewed."""
+        for field in self._identity_fields(name):
+            variants = self._variants(field)
+            for term in self._blocked:
+                if self._phrase_matches(term, variants):
+                    return term
+        return None
 
     def is_blocked(self, name: str) -> bool:
         normalized = _normalize_rule_text(name)

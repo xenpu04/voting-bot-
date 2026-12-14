@@ -34,8 +34,19 @@ class ModerationPipeline:
         if hasattr(self.name_filter, "contains_link_or_contact") and self.name_filter.contains_link_or_contact(name):
             return ModerationOutcome.REJECT, "Links and contact details are not allowed in participant names"
 
-        # Owner-maintained local exact-match rules remain available offline.
-        if self.name_filter.is_blocked(name):
+        # Owner-maintained local rules remain available offline. A single
+        # role-like word can also be a legitimate display name, so send that
+        # case to a human reviewer instead of issuing an automatic rejection.
+        # Clear multi-word impersonation phrases remain deterministic rejects.
+        blocked_name_match = (
+            self.name_filter.blocked_name_match(name)
+            if hasattr(self.name_filter, "blocked_name_match") else None
+        )
+        if blocked_name_match:
+            if blocked_name_match in {"admin", "moderator"}:
+                return ModerationOutcome.MANUAL_REVIEW, "A reserved or role-like name needs human review"
+            return ModerationOutcome.REJECT, "A reserved support or owner identity is not allowed"
+        if blocked_name_match is None and self.name_filter.is_blocked(name):
             return ModerationOutcome.REJECT, "Blocked by local name filter"
 
         severe_match = (
