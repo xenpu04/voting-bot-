@@ -143,12 +143,12 @@ async def begin_vote_flow(update: Update, context: ContextTypes.DEFAULT_TYPE, pa
     display_name = esc(str(participant.data.get("name") or "Approved entry"))
     title = esc(str(giveaway.data.get("title") or "Giveaway"))
     self_note = (
-        "\\nThis is your own entry. Self-voting is enabled for this giveaway."
+        "\nThis is your own entry. Self-voting is enabled for this giveaway."
         if is_self_vote else ""
     )
     text = (
-        f"<b>{title}</b>\\n\\n"
-        f"You selected <b>{display_name}</b>.{self_note}\\n"
+        f"<b>{title}</b>\n\n"
+        f"You selected <b>{display_name}</b>.{self_note}\n"
         "Confirm below to submit your vote. Membership is checked again when you confirm."
     )
     await message.reply_text(
