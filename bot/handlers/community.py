@@ -111,11 +111,11 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
         summary = await service.referral_summary(user_id)
         settings = await service.get_reward_settings()
         username = (getattr(context.bot, "username", None) or "").lstrip("@")
-        if not username:
+        if settings["referral_enabled"] and not username:
             await _edit(query, "Referral links are temporarily unavailable. Please retry later.", _back_keyboard())
             return
-        referral_url = f"https://t.me/{username}?start=ref_{user_id}"
-        share_url = f"https://t.me/share/url?url={quote(referral_url, safe='')}"
+        referral_url = f"https://t.me/{username}?start=ref_{user_id}" if username else ""
+        share_url = f"https://t.me/share/url?url={quote(referral_url, safe='')}" if referral_url else ""
         referral_info = (
             f"<code>{esc(referral_url)}</code>\n\n"
             if settings["referral_enabled"]
@@ -131,7 +131,10 @@ async def community_action_callback(update: Update, context: ContextTypes.DEFAUL
             f"{referral_info}"
             "No reward is given for self-referrals or duplicate referrals."
         )
-        keyboard = _back_keyboard([InlineKeyboardButton(sc("SHARE REFERRAL LINK"), url=share_url)])
+        keyboard = (
+            _back_keyboard([InlineKeyboardButton(sc("🔗 SHARE REFERRAL LINK"), url=share_url)])
+            if settings["referral_enabled"] else _back_keyboard()
+        )
         await _edit(query, text, keyboard)
         return
 
