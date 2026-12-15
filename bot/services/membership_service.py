@@ -1,11 +1,8 @@
 """
 services/membership_service.py
-Checks required-channel membership before voting, and via background
-polling afterward (spec section 28). Uses Bot.get_chat_member, the
-legitimate Bot API method for this — bots CANNOT be notified in real time
-of arbitrary users leaving a channel, so ongoing monitoring is done by
-periodic polling in a background task (see services/background_tasks.py),
-not a push webhook (Telegram doesn't offer one for this).
+Checks required-channel membership before voting and reconciles later
+membership changes through chat_member updates plus a periodic fallback
+poll (spec section 28). getChatMember remains the authoritative check.
 """
 from __future__ import annotations
 import asyncio
