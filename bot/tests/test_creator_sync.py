@@ -251,3 +251,29 @@ async def test_tracked_chat_projection_keeps_group_channels(tmp_path):
     assert len(captured) == 1
     assert captured[0][0] == "/api/internal/tracked-chats"
     assert captured[0][1]["chat_type"] == "supergroup"
+
+
+
+@pytest.mark.asyncio
+async def test_vote_details_projection_uses_monotonic_versions_for_switches(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    captured = []
+
+    async def capture(path, payload, event_id=None):
+        captured.append((path, payload, event_id))
+
+    service.enqueue = capture
+    participant = SimpleNamespace(data={"telegram_id": 22222})
+    user = SimpleNamespace(id=33333, full_name="Voter", username="voter")
+
+    await service.enqueue_vote_details("GW-SWITCH", participant, user, "vote-stable", vote_version=1)
+    await service.enqueue_vote_details("GW-SWITCH", participant, user, "vote-stable", vote_version=2)
+
+    assert len(captured) == 2
+    assert captured[0][0] == "/api/internal/giveaways/GW-SWITCH/votes"
+    assert captured[0][1]["event_id"] == "vote-stable:v1"
+    assert captured[0][1]["vote_version"] == 1
+    assert captured[0][2] == "vote-stable:v1"
+    assert captured[1][1]["event_id"] == "vote-stable:v2"
+    assert captured[1][1]["vote_version"] == 2
+    assert captured[1][2] == "vote-stable:v2"
