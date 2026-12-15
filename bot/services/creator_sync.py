@@ -151,13 +151,22 @@ class CreatorSyncService:
             },
         )
 
-    async def enqueue_giveaway_state(self, rec, bot) -> None:
-        """Re-project a campaign after a state transition such as manual/automatic end."""
+    async def enqueue_giveaway_state(self, rec, bot, records=None) -> None:
+        """Re-project a campaign after a state transition or startup reconciliation."""
         from types import SimpleNamespace
         host_id = rec.data.get("host_id")
         if not host_id:
             return
-        host = SimpleNamespace(id=host_id, first_name="Telegram creator", username=None)
+        first_name, username = "Telegram creator", None
+        if records is not None:
+            try:
+                profile = await records.find_one("BOT_USER", user_id=int(host_id))
+                if profile is not None:
+                    first_name = str(profile.data.get("first_name") or first_name)
+                    username = profile.data.get("username")
+            except Exception:
+                logger.warning("Could not load host profile for giveaway projection.")
+        host = SimpleNamespace(id=host_id, first_name=first_name, username=username)
         channel = None
         try:
             channel = await bot.get_chat(rec.data.get("channel_id"))
