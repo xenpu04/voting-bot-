@@ -1498,6 +1498,113 @@ def ingest_vote(giveaway_id: str, payload: VoteEvent, _: None = Depends(require_
     return {"ok": True, "votes_received": int(total), "identity_recorded": not anonymous}
 
 
+@app.get("/api/creator/my-votes")
+def creator_my_votes(
+    user: dict[str, Any] = Depends(current_user),
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Return this Telegram user’s own vote history, not votes received by their entry."""
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
+    with db_conn() as db:
+        rows = db.execute(
+            "SELECT v.vote_id,v.giveaway_id,v.created_at,v.multi_vote_enabled,"
+            "g.title,g.status AS giveaway_status,g.ends_at,g.bot_username,g.channel_username,"
+            "CASE WHEN p.name_moderation_status='approved' THEN p.display_name ELSE 'Entry name hidden' END AS candidate_display_name,"
+            "CASE WHEN p.name_moderation_status='approved' THEN p.username ELSE NULL END AS candidate_username "
+            "FROM giveaway_votes v JOIN giveaways g ON g.giveaway_id=v.giveaway_id "
+            "LEFT JOIN giveaway_participants p ON p.giveaway_id=v.giveaway_id AND p.telegram_user_id=v.candidate_telegram_user_id "
+            "WHERE v.voter_telegram_user_id=? ORDER BY v.created_at DESC LIMIT ? OFFSET ?",
+            (user["telegram_user_id"], limit, offset),
+        ).fetchall()
+        total = db.execute(
+            "SELECT COUNT(*) FROM giveaway_votes WHERE voter_telegram_user_id=?",
+            (user["telegram_user_id"],),
+        ).fetchone()[0]
+    return {
+        "items": [dict(row) for row in rows],
+        "total": int(total),
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + len(rows) < int(total),
+    }
+
+
+@app.get("/api/creator/inbox")
+def creator_inbox(
+    user: dict[str, Any] = Depends(current_user),
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
+    tg_id = user["telegram_user_id"]
+    with db_conn() as db:
+        rows = db.execute(
+            "SELECT notification_id,kind,title,message,giveaway_id,is_read,created_at,read_at "
+            "FROM notifications WHERE telegram_user_id=? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (tg_id, limit, offset),
+        ).fetchall()
+        unread = db.execute(
+            "SELECT COUNT(*) FROM notifications WHERE telegram_user_id=? AND is_read=0",
+            (tg_id,),
+        ).fetchone()[0]
+        total = db.execute(
+            "SELECT COUNT(*) FROM notifications WHERE telegram_user_id=?",
+            (tg_id,),
+        ).fetchone()[0]
+    return {
+        "items": [dict(row) for row in rows],
+        "unread_count": int(unread),
+        "total": int(total),
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + len(rows) < int(total),
+    }
+
+
+@app.post("/api/creator/inbox/{notification_id}/read")
+def creator_mark_notification_read(
+    notification_id: str,
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    with db_conn() as db:
+        result = db.execute(
+            "UPDATE notifications SET is_read=1,read_at=? "
+            "WHERE notification_id=? AND telegram_user_id=?",
+            (utc_now().isoformat(), notification_id, user["telegram_user_id"]),
+        )
+        if result.rowcount == 0:
+            raise HTTPException(404, "Notification not found")
+    return {"ok": True, "notification_id": notification_id, "is_read": True}
+
+
+@app.post("/api/creator/inbox/read-all")
+def creator_mark_all_notifications_read(
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    with db_conn() as db:
+        result = db.execute(
+            "UPDATE notifications SET is_read=1,read_at=? WHERE telegram_user_id=? AND is_read=0",
+            (utc_now().isoformat(), user["telegram_user_id"]),
+        )
+    return {"ok": True, "updated": int(result.rowcount)}
+
+
+@app.put("/api/creator/preferences")
+def creator_update_preferences(
+    payload: ThemePreferenceUpdate,
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    with db_conn() as db:
+        db.execute(
+            "UPDATE creators SET theme_preference=? WHERE creator_id=?",
+            (payload.theme, user["creator_id"]),
+        )
+    return {"ok": True, "theme": payload.theme}
+
+
 @app.get("/api/creator/channels")
 def creator_channels(user: dict[str, Any] = Depends(current_user)) -> list[dict[str, Any]]:
     with db_conn() as db:
