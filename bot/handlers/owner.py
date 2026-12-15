@@ -10,6 +10,7 @@ import base64
 import gzip
 import hashlib
 import io
+import os
 import json
 import re
 import tempfile
@@ -147,7 +148,8 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
         await message.reply_text("❌ Encrypted merge is unavailable; no records were changed.")
         return
 
-    incoming_dir = Path(backup.backup_dir) / "legacy-imports"
+    backup_root = Path(backup.backup_dir)
+    incoming_dir = backup_root / "legacy-imports"
     bundle_dir = incoming_dir / bundle_id
     incoming_dir.mkdir(parents=True, exist_ok=True)
     incoming_dir.chmod(0o700)
@@ -255,10 +257,15 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
         if not isinstance(manifest, dict) or manifest.get("all_sources_complete") is not True:
             raise ValueError("The recovery scanner did not verify every source file/message")
         backup_count = int(manifest.get("backup_files_count", 0))
+        backup_inventory = manifest.get("backup_files")
+        if not isinstance(backup_inventory, list) or len(backup_inventory) != backup_count:
+            raise ValueError("The backup file inventory does not match the manifest count")
         if backup_count < 1 or int(manifest.get("backup_file_failures", 0)):
             raise ValueError("The bundle reports missing, corrupt or incompatible backup files")
         if int(manifest.get("backup_files_validated", 0)) != backup_count:
             raise ValueError("The number of validated backup files does not match the inventory")
+        if any(not isinstance(row, dict) or row.get("status") != "DECRYPTED_AND_VALIDATED" for row in backup_inventory):
+            raise ValueError("At least one backup is not marked DECRYPTED_AND_VALIDATED")
         if int(manifest.get("storage_record_parse_failures", 0)) != 0:
             raise ValueError("At least one STORAGE_RECORD message failed parsing")
 
@@ -291,7 +298,7 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
 
         # Persist audit evidence first; it does not touch the live database.
         stamp = int(time.time())
-        manifest_path = backup.backup_dir / f"legacy-migration-{stamp}.json"
+        manifest_path = backup_root / f"legacy-migration-{stamp}.json"
         history_path = incoming_dir / f"legacy-history-{bundle_id}.json.gz"
         channels_path = incoming_dir / f"legacy-channels-{bundle_id}.json"
         manifest_tmp = manifest_path.with_suffix(".json.tmp")
@@ -1709,10 +1716,8 @@ async def _backup_dashboard(update, context, rest):
         context.user_data["awaiting_bulk_backup_merge"] = True
         await update.message.reply_text(
             "🔐 <b>LEGACY BULK MERGE ARMED</b>\n\n"
-            "Send the single consolidated <code>zevix_bulk_merge_*.fernet</code> file created by the local ZEVIX recovery scanner. "
-            "The scanner reads all old storage-channel backups and STORAGE_RECORD history using your own Telegram account session.\n\n"
-            "This command merges records; it does NOT replace the Railway snapshot. Existing records for active giveaways are protected. "
-            "The Bot API 20 MB download limit applies to the consolidated file.",
+            "Run the local ZEVIX recovery scanner with <code>--send</code>. It reads all old storage-channel backups and STORAGE_RECORD history using your own Telegram account session, then sends numbered encrypted parts (16 MiB each).\n\n"
+            "The Bot waits until every part arrives, validates the complete bundle, then merges without replacing the Railway snapshot. Existing active-giveaway data is protected.",
             parse_mode="HTML",
         )
         return
