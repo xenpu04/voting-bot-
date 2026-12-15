@@ -17,6 +17,7 @@ from main import (
     [
         "/start",
         "/start giveaway_123",
+        "/start g1",
         "/join giveaway_123",
         "/mygiveaways",
         "/dashboard",
@@ -67,6 +68,18 @@ def test_maintenance_allows_live_campaign_callbacks(callback):
     ["/creategiveaway", "/admin maintenance on", "/premium", "/channels", "/payments"],
 )
 def test_maintenance_blocks_new_setup_and_configuration_commands(command):
+    update = SimpleNamespace(
+        callback_query=None,
+        effective_message=SimpleNamespace(text=command),
+    )
+    assert _maintenance_allows_live_giveaway_update(update, SimpleNamespace(user_data={})) is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["/start creategiveaway", "/start newgiveaway", "/start channels"],
+)
+def test_maintenance_blocks_setup_and_channel_start_deep_links(command):
     update = SimpleNamespace(
         callback_query=None,
         effective_message=SimpleNamespace(text=command),
