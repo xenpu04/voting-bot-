@@ -167,7 +167,9 @@ async def check_bot_in_channel(client: TelegramClient, entity: Any, bot_entity: 
     except errors.UserNotParticipantError:
         return "REMOVED"
     except errors.FloodWaitError:
-        raise
+        # Channel status is an optional enrichment. A rate-limited chat is
+        # UNKNOWN, never a reason to abort the complete backup-history scan.
+        return "UNKNOWN"
     except Exception:
         return "UNKNOWN"
     return "UNKNOWN"
