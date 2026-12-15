@@ -117,6 +117,8 @@ def init_db() -> None:
                 profile_photo_url TEXT,
                 outcome TEXT NOT NULL DEFAULT 'pending',
                 eligible_voter_count INTEGER,
+                votes_received INTEGER NOT NULL DEFAULT 0,
+                votes_version INTEGER NOT NULL DEFAULT 0,
                 joined_at TEXT NOT NULL,
                 UNIQUE(giveaway_id, telegram_user_id),
                 FOREIGN KEY(giveaway_id) REFERENCES giveaways(giveaway_id) ON DELETE CASCADE
@@ -281,6 +283,10 @@ def init_db() -> None:
         if "name_moderation_status" not in participant_columns:
             # Existing entries become pending and stay hidden from named-voter lists until re-reviewed.
             db.execute("ALTER TABLE giveaway_participants ADD COLUMN name_moderation_status TEXT NOT NULL DEFAULT 'pending'")
+        if "votes_received" not in participant_columns:
+            db.execute("ALTER TABLE giveaway_participants ADD COLUMN votes_received INTEGER NOT NULL DEFAULT 0")
+        if "votes_version" not in participant_columns:
+            db.execute("ALTER TABLE giveaway_participants ADD COLUMN votes_version INTEGER NOT NULL DEFAULT 0")
         creator_columns = {row[1] for row in db.execute("PRAGMA table_info(creators)").fetchall()}
         if "profile_photo_url" not in creator_columns:
             db.execute("ALTER TABLE creators ADD COLUMN profile_photo_url TEXT")
@@ -436,6 +442,13 @@ class ParticipantEvent(BaseModel):
     eligible_voter_count: int | None = Field(default=None, ge=0, le=10_000_000)
     # Only trusted moderation/worker events can approve a display name for voter identity display.
     name_moderation_status: Literal["approved", "rejected", "manual_review", "pending"] = "pending"
+
+
+class ParticipantVotesSnapshot(BaseModel):
+    telegram_user_id: str = Field(min_length=1, max_length=32, pattern=r"^\\d+$")
+    votes_received: int = Field(ge=0, le=100_000_000)
+    votes_version: int = Field(ge=1, le=2_000_000_000)
+    event_id: str = Field(min_length=1, max_length=180)
 
 
 class VoteEvent(BaseModel):
@@ -725,11 +738,13 @@ def participant_standing(
 ) -> dict[str, Any] | None:
     """Compute competition rank and exact podium gaps from accepted vote rows."""
     rows = db.execute(
-        "SELECT p.telegram_user_id,COUNT(v.vote_id) AS votes_received "
+        "SELECT p.telegram_user_id,"
+        "CASE WHEN p.votes_version>0 THEN p.votes_received ELSE COUNT(v.vote_id) END AS votes_received "
         "FROM giveaway_participants p LEFT JOIN giveaway_votes v "
         "ON v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id "
         "WHERE p.giveaway_id=? AND p.name_moderation_status='approved' AND p.outcome!='disqualified' "
-        "GROUP BY p.telegram_user_id ORDER BY votes_received DESC,p.joined_at ASC,p.telegram_user_id ASC",
+        "GROUP BY p.telegram_user_id,p.votes_received,p.votes_version "
+        "ORDER BY votes_received DESC,p.joined_at ASC,p.telegram_user_id ASC",
         (giveaway_id,),
     ).fetchall()
     scores = [int(row["votes_received"] or 0) for row in rows]
@@ -1161,15 +1176,18 @@ def creator_participations(
             "FROM giveaway_participants WHERE telegram_user_id=?", (tg_id,)
         ).fetchone()
         vote_total = db.execute(
-            "SELECT COUNT(*) FROM giveaway_votes v JOIN giveaway_participants p "
-            "ON p.giveaway_id=v.giveaway_id AND p.telegram_user_id=v.candidate_telegram_user_id "
-            "WHERE p.telegram_user_id=?", (tg_id,)
+            "SELECT COALESCE(SUM(CASE WHEN p.votes_version>0 THEN p.votes_received ELSE "
+            "(SELECT COUNT(*) FROM giveaway_votes v WHERE v.giveaway_id=p.giveaway_id "
+            "AND v.candidate_telegram_user_id=p.telegram_user_id) END),0) "
+            "FROM giveaway_participants p WHERE p.telegram_user_id=?",
+            (tg_id,),
         ).fetchone()[0]
         total = int(stats["participated"] or 0)
         rows = db.execute(
             "SELECT p.participant_id,p.giveaway_id,p.display_name,p.name_moderation_status,p.outcome,p.joined_at,p.eligible_voter_count, "
-            "g.title,g.channel_username,g.bot_username,g.ends_at,g.status,g.voting_visibility,g.max_winners, "
-            "(SELECT COUNT(*) FROM giveaway_votes v WHERE v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id) AS votes_received, "
+            "p.votes_version,g.title,g.channel_username,g.bot_username,g.ends_at,g.status,g.voting_visibility,g.max_winners, "
+            "CASE WHEN p.votes_version>0 THEN p.votes_received ELSE "
+            "(SELECT COUNT(*) FROM giveaway_votes v WHERE v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id) END AS votes_received, "
             "(SELECT COUNT(*) FROM giveaway_votes v JOIN giveaway_participants vp ON vp.giveaway_id=v.giveaway_id AND vp.telegram_user_id=v.voter_telegram_user_id "
             "WHERE v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id AND v.voter_visible=1 AND vp.name_moderation_status='approved') AS named_votes, "
             "(SELECT COUNT(*) FROM giveaway_votes v WHERE v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id AND v.is_anonymous=1) AS anonymous_votes, "
@@ -1414,6 +1432,65 @@ def ingest_participant(giveaway_id: str, payload: ParticipantEvent, _: None = De
                 giveaway_id,
             )
     return {"ok": True, "giveaway_id": giveaway_id, "participant_user_id": payload.telegram_user_id}
+
+
+@app.post("/api/internal/giveaways/{giveaway_id}/participant-votes")
+def ingest_participant_vote_snapshot(
+    giveaway_id: str,
+    payload: ParticipantVotesSnapshot,
+    _: None = Depends(require_event_ingest_key),
+) -> dict[str, Any]:
+    """Apply a versioned authoritative Bot vote total, including manual/deducted votes."""
+    with db_conn() as db:
+        db.execute("BEGIN IMMEDIATE")
+        participant = db.execute(
+            "SELECT participant_id,votes_received,votes_version FROM giveaway_participants "
+            "WHERE giveaway_id=? AND telegram_user_id=?",
+            (giveaway_id, payload.telegram_user_id),
+        ).fetchone()
+        if participant is None:
+            raise HTTPException(404, "Participant not found")
+        current_version = int(participant["votes_version"] or 0)
+        current_total = int(participant["votes_received"] or 0)
+        if payload.votes_version <= current_version:
+            return {
+                "ok": True,
+                "stale": True,
+                "votes_received": current_total,
+                "votes_version": current_version,
+            }
+        duplicate = db.execute(
+            "SELECT event_id FROM ingested_events WHERE event_id=?",
+            (payload.event_id,),
+        ).fetchone()
+        if duplicate:
+            return {
+                "ok": True,
+                "duplicate_event": True,
+                "votes_received": current_total,
+                "votes_version": current_version,
+            }
+        db.execute(
+            "UPDATE giveaway_participants SET votes_received=?,votes_version=? "
+            "WHERE giveaway_id=? AND telegram_user_id=? AND votes_version<?",
+            (
+                payload.votes_received,
+                payload.votes_version,
+                giveaway_id,
+                payload.telegram_user_id,
+                payload.votes_version,
+            ),
+        )
+        db.execute(
+            "INSERT INTO ingested_events(event_id,event_type,received_at) VALUES(?,?,?)",
+            (payload.event_id, "participant_vote_snapshot", utc_now().isoformat()),
+        )
+    return {
+        "ok": True,
+        "stale": False,
+        "votes_received": payload.votes_received,
+        "votes_version": payload.votes_version,
+    }
 
 
 @app.post("/api/internal/giveaways/{giveaway_id}/votes")
