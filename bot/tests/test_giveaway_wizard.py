@@ -231,6 +231,14 @@ async def test_quick_link_creates_manual_giveaway_without_details(records, audit
     update = FakeCallbackUpdate(encode("gw_setup_mode", "quick", token), HOST_ID)
     await wizard.giveaway_setup_mode_callback(update, context)
 
+    # Quick Link now pauses for an explicit Multi Voting ON/OFF choice.
+    assert await service.list_by_host(HOST_ID) == []
+    assert user_data["gw_pending_create"]["step"] == "voting"
+    prompt, keyboard = update.callback_query.message.replies[-1]
+    assert "Multi ON" in prompt and "Multi OFF" in prompt
+
+    choose = FakeCallbackUpdate(encode("gw_multi", "on", token), HOST_ID)
+    await wizard.multi_vote_setting_callback(choose, context)
     created = await service.list_by_host(HOST_ID)
     assert len(created) == 1
     rec = created[0]
@@ -244,9 +252,34 @@ async def test_quick_link_creates_manual_giveaway_without_details(records, audit
     assert rec.data["allow_self_vote"] is True
     assert "gw_pending_create" not in user_data
 
-    reply_text = update.callback_query.message.replies[-1][0]
+    reply_text = choose.callback_query.message.replies[-1][0]
     assert f"https://t.me/TestVoteBot?start={rec.id}" in reply_text
     assert "Manual" in reply_text
+
+@pytest.mark.asyncio
+async def test_quick_link_can_choose_multi_voting_off_and_back(records, audit):
+    service = GiveawayService(records, audit)
+    user_data = {}
+    context = FakeContext({"giveaway_service": service}, user_data)
+    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    token = user_data["gw_pending_create"]["creation_key"]
+
+    quick = FakeCallbackUpdate(encode("gw_setup_mode", "quick", token), HOST_ID)
+    await wizard.giveaway_setup_mode_callback(quick, context)
+    back = FakeCallbackUpdate(encode("gw_back", "voting", token), HOST_ID)
+    await wizard.giveaway_back_callback(back, context)
+    assert user_data["gw_pending_create"]["step"] == "setup_mode"
+    assert "Choose how you want to create" in back.callback_query.message.replies[-1][0]
+    assert await service.list_by_host(HOST_ID) == []
+
+    quick_again = FakeCallbackUpdate(encode("gw_setup_mode", "quick", token), HOST_ID)
+    await wizard.giveaway_setup_mode_callback(quick_again, context)
+    off = FakeCallbackUpdate(encode("gw_multi", "off", token), HOST_ID)
+    await wizard.multi_vote_setting_callback(off, context)
+    created = await service.list_by_host(HOST_ID)
+    assert len(created) == 1
+    assert created[0].data["multi_vote_enabled"] is False
+    assert created[0].data["allow_self_vote"] is True
 
 
 @pytest.mark.asyncio
