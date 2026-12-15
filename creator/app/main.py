@@ -445,7 +445,7 @@ class ParticipantEvent(BaseModel):
     eligible_voter_count: int | None = Field(default=None, ge=0, le=10_000_000)
     # Only trusted moderation/worker events can approve a display name for voter identity display.
     name_moderation_status: Literal["approved", "rejected", "manual_review", "pending"] = "pending"
-    is_disqualified: bool = False
+    is_disqualified: bool | None = None
 
 
 class ParticipantVotesSnapshot(BaseModel):
@@ -1423,12 +1423,14 @@ def ingest_participant(giveaway_id: str, payload: ParticipantEvent, _: None = De
         previous_outcome = previous["outcome"] if previous else None
         db.execute(
             "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,username,profile_photo_url,outcome,eligible_voter_count,joined_at,name_moderation_status,is_disqualified) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(giveaway_id,telegram_user_id) DO UPDATE SET "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,COALESCE(?,0)) ON CONFLICT(giveaway_id,telegram_user_id) DO UPDATE SET "
             "display_name=excluded.display_name,username=excluded.username,profile_photo_url=excluded.profile_photo_url, "
             "outcome=excluded.outcome,eligible_voter_count=COALESCE(excluded.eligible_voter_count,giveaway_participants.eligible_voter_count), "
-            "name_moderation_status=excluded.name_moderation_status,is_disqualified=excluded.is_disqualified",
+            "name_moderation_status=excluded.name_moderation_status,"
+            "is_disqualified=COALESCE(excluded.is_disqualified,giveaway_participants.is_disqualified)",
             (str(uuid.uuid4()), giveaway_id, payload.telegram_user_id, payload.display_name, payload.username, photo,
-             payload.outcome, payload.eligible_voter_count, now, payload.name_moderation_status,int(payload.is_disqualified)),
+             payload.outcome, payload.eligible_voter_count, now, payload.name_moderation_status,
+             int(payload.is_disqualified) if payload.is_disqualified is not None else None),
         )
         count = db.execute(
             "SELECT COUNT(*) FROM giveaway_participants WHERE giveaway_id=? AND name_moderation_status='approved'",
