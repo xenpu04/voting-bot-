@@ -186,23 +186,16 @@ def giveaway_announcement_keyboard(join_url: str) -> InlineKeyboardMarkup:
 
 
 def owner_panel_keyboard() -> InlineKeyboardMarkup:
-    """Owner-only shortcuts for the configured main administrator."""
+    """Compact Owner dashboard with one entry per control domain."""
     rows = [
         [_btn("📊 Overview", "owner_panel:overview", PRIMARY), _btn("🗄 Storage", "owner_panel:storage", PRIMARY)],
-        [_btn("🤖 AI System", "owner_panel:ai", PRIMARY), _btn("📝 Filter Terms", "owner_panel:filter", PRIMARY)],
-        [_btn("🛡 Channel Moderation", "owner_panel:moderation", PRIMARY), _btn("🌟 Premium Emoji", "owner_panel:premiumemoji", PRIMARY)],
-        [_btn("💎 Premium Plans", "owner_panel:plans", PRIMARY), _btn("🎟 Premium Access", "owner_panel:premium_access", PRIMARY)],
-        [_btn("💠 Credit Requests", "owner_panel:credit_requests", PRIMARY)],
-        [_btn("🎁 REWARDS & MISSIONS", "owner_panel:rewards", PRIMARY)],
-        [_btn("👑 Bot Admins", "owner_panel:bot_admins", PRIMARY), _btn("💳 Payment Admins", "owner_panel:payment_admins", PRIMARY)],
-        [_btn("💰 Transactions", "owner_panel:transactions", PRIMARY), _btn("🔎 Voter Lookup", "owner_panel:voters", PRIMARY)],
-        [_btn("📜 Audit Log", "owner_panel:audit", PRIMARY), _btn("🔐 Security Log", "owner_panel:security", PRIMARY)],
-        [_btn("🛡 Review Queue", "owner_panel:review", PRIMARY), _btn("📈 Analytics", "owner_panel:analytics", PRIMARY)],
-        [_btn("🖥 System Health", "owner_panel:health", PRIMARY), _btn("🔐 Backup Status", "owner_panel:backup", PRIMARY)],
-        [_btn("🛠 Maintenance", "owner_panel:maintenance", PRIMARY), _btn("📢 Broadcast", "owner_panel:broadcast", PRIMARY)],
-        [_btn("🖼 Welcome Banner", "owner_panel:banner", PRIMARY), _btn("🧾 Payment QR", "owner_panel:paymentqr", PRIMARY)],
-        [_btn("💾 Create Backup", "owner_panel:backup_now", PRIMARY), _btn("📥 Restore Backup", "owner_panel:backup_restore", PRIMARY)],
-        [_btn("⏸ Maintenance ON", "owner_panel:maintenance_on", PRIMARY), _btn("▶️ Maintenance OFF", "owner_panel:maintenance_off", PRIMARY)],
+        [_btn("👥 Users & Premium", "owner_panel:users", PRIMARY), _btn("🛡 Moderation", "owner_panel:moderation", PRIMARY)],
+        [_btn("🤖 AI & Filters", "owner_panel:ai", PRIMARY), _btn("🎁 Rewards", "owner_panel:rewards", PRIMARY)],
+        [_btn("👑 Admin Roles", "owner_panel:bot_admins", PRIMARY), _btn("💰 Transactions", "owner_panel:transactions", PRIMARY)],
+        [_btn("📈 Analytics", "owner_panel:analytics", PRIMARY), _btn("🧭 Voter Lookup", "owner_panel:voters", PRIMARY)],
+        [_btn("🧰 Operations", "owner_panel:operations", PRIMARY), _btn("📜 Audit & Security", "owner_panel:audit", PRIMARY)],
+        [_btn("💠 Credit Requests", "owner_panel:credit_requests", PRIMARY), _btn("🌟 Premium Emoji", "owner_panel:premiumemoji", PRIMARY)],
+        [_btn("📢 Broadcast", "owner_panel:broadcast", PRIMARY), _btn("🖼 Welcome Banner", "owner_panel:banner", PRIMARY)],
         [_btn("🏠 Back to Menu", encode("home"), PRIMARY)],
     ]
     return InlineKeyboardMarkup(rows)
