@@ -62,6 +62,25 @@ class PremiumService:
             synced += 1
         return synced
 
+    async def sync_all_accounts_to_creator(self) -> int:
+        """Reconcile existing Bot Premium records into the Mini App on startup."""
+        if self.creator_sync is None:
+            return 0
+        accounts = await self.records.list("PREMIUM_ACCOUNT")
+        now = time.time()
+        synced = 0
+        for account in accounts:
+            try:
+                user_id = int(account.data.get("user_id", 0))
+            except (TypeError, ValueError):
+                continue
+            if user_id <= 0:
+                continue
+            expiry = account.data.get("expires_at", 0)
+            await self._sync_creator_access(user_id, expiry if expiry > now else None)
+            synced += 1
+        return synced
+
     # ---------------- Plans ----------------
     async def create_plan(self, actor_id: int, plan_id: str, name: str, duration_days: int,
                            price_inr: int, description: str = "", features: list[str] | None = None):
