@@ -13,6 +13,7 @@ from recover import (
     choose_latest_record,
     make_bulk_bundle,
     participant_status,
+    parse_args,
     record_payload_from_storage_message,
     telegram_file_name,
     validate_record_payload,
@@ -148,6 +149,22 @@ class RecoveryScannerTests(unittest.TestCase):
             id=5,
         )
         self.assertEqual(telegram_file_name(message), "zevix_snapshot_1.fernet")
+
+    def test_channels_only_mode_does_not_require_storage_chat(self):
+        args = parse_args(["--channels-only", "--owner-id", "12345"])
+        self.assertTrue(args.channels_only)
+        self.assertIsNone(args.storage_chat)
+        self.assertEqual(args.owner_id, 12345)
+        self.assertFalse(args.send)
+
+    def test_full_recovery_requires_storage_chat(self):
+        with self.assertRaises(SystemExit):
+            parse_args(["--owner-id", "12345"])
+
+    def test_channels_only_refuses_send_mode(self):
+        args = parse_args(["--channels-only", "--owner-id", "12345", "--send"])
+        self.assertTrue(args.channels_only)
+        self.assertTrue(args.send)
 
 
 if __name__ == "__main__":
