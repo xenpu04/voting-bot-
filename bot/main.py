@@ -262,6 +262,14 @@ async def post_init(application: Application) -> None:
     })
 
     active_giveaways = await giveaway_service.list_active()
+    # Reconcile already-running Bot giveaways after a Creator deployment.
+    # Telegram storage remains authoritative; this only rebuilds the public
+    # Mini App projection and the durable outbox retries any API outage.
+    for active_giveaway in active_giveaways:
+        try:
+            await creator_sync.enqueue_giveaway_state(active_giveaway, bot, records=records)
+        except Exception:
+            logger.warning("Could not queue startup projection for an active giveaway.")
     try:
         ensure_active_giveaway_restore(
             active_giveaways,
