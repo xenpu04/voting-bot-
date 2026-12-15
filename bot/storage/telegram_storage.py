@@ -553,11 +553,10 @@ class TelegramStorage:
     async def merge_snapshot_records(self, incoming_records: dict[str, Any]) -> dict[str, Any]:
         """Merge a validated legacy snapshot without replacing live data.
 
-        Existing records belonging to currently active giveaways are kept
-        exactly as they are. Missing legacy records may be added; for other
-        IDs, a higher record version (then updated_at) wins. Imported records
-        are not mirrored back to Telegram because they already came from the
-        storage channel and re-posting them would duplicate the audit history.
+        Current active giveaway records and their existing/missing child
+        records are never changed by historical imports. A legacy giveaway
+        that was active only on the expired VPS is imported as ENDED with its
+        original state retained in metadata, so it cannot unexpectedly resume.
         """
         if not isinstance(incoming_records, dict):
             raise ValueError("Bulk snapshot records must be a dictionary")
@@ -566,11 +565,15 @@ class TelegramStorage:
         invalid = 0
         for record_id, payload in incoming_records.items():
             try:
+                if not isinstance(payload, dict):
+                    raise ValueError("record envelope is not an object")
                 record = Record.from_wire(payload, message_id=payload.get("message_id"))
                 if not record.id or str(record.id) != str(record_id) or not record.type:
                     raise ValueError("record envelope does not match its dictionary key")
                 if not isinstance(record.data, dict):
                     raise ValueError("record data must be an object")
+                int(record.version)
+                float(record.updated_at or 0)
                 parsed[str(record_id)] = record
             except Exception as exc:
                 invalid += 1
@@ -586,31 +589,102 @@ class TelegramStorage:
                 if record.type == "GIVEAWAY"
                 and str(record.data.get("state") or record.status).upper() in {"ACTIVE", "RUNNING", "OPEN"}
             }
+            tracked_by_chat = {
+                str(record.data.get("chat_id")): record
+                for record in original_records.values()
+                if record.type == "TRACKED_CHAT" and record.data.get("chat_id") is not None
+            }
 
             additions: list[Record] = []
             updates: list[Record] = []
             unchanged = 0
             protected = 0
             conflicts = 0
+            archived_legacy_active_giveaways = 0
 
             for record_id, incoming in parsed.items():
                 current = original_records.get(record_id)
+                # The MTProto scan creates deterministic IDs. Reuse the
+                # existing TRACKED_CHAT record for a chat instead of creating
+                # a duplicate row for the same Telegram chat ID.
+                if current is None and incoming.type == "TRACKED_CHAT":
+                    current = tracked_by_chat.get(str(incoming.data.get("chat_id") or ""))
+
+                incoming_state = str(
+                    incoming.data.get("state") or incoming.status
+                ).upper()
+                incoming_giveaway_id = (
+                    incoming.id if incoming.type == "GIVEAWAY"
+                    else str(incoming.data.get("giveaway_id") or "")
+                )
+
+                if incoming_giveaway_id in active_giveaway_ids:
+                    # Includes children absent from Railway: do not reinsert
+                    # old participants/votes into an active live campaign.
+                    if current is None or (
+                        current.type == "GIVEAWAY" and current.id in active_giveaway_ids
+                    ) or str(current.data.get("giveaway_id") or "") in active_giveaway_ids:
+                        protected += 1
+                        continue
+
                 if current is None:
+                    if incoming.type == "GIVEAWAY" and incoming_state in {"ACTIVE", "RUNNING", "OPEN"}:
+                        # Preserve the old campaign and its records as history,
+                        # but never let an expired VPS campaign resume on Railway.
+                        archived_data = {
+                            **incoming.data,
+                            "legacy_original_state": incoming.data.get("state") or incoming.status,
+                            "state": "ENDED",
+                            "legacy_imported_as_historical": True,
+                        }
+                        incoming = Record(
+                            type=incoming.type,
+                            id=incoming.id,
+                            version=incoming.version,
+                            status="ENDED",
+                            data=archived_data,
+                            created_at=incoming.created_at,
+                            updated_at=incoming.updated_at,
+                            message_id=incoming.message_id,
+                        )
+                        archived_legacy_active_giveaways += 1
                     additions.append(incoming)
+                    if incoming.type == "TRACKED_CHAT":
+                        tracked_by_chat[str(incoming.data.get("chat_id") or "")] = incoming
                     continue
+
                 if current.type != incoming.type:
                     conflicts += 1
                     continue
-                belongs_to_live_giveaway = (
-                    current.type == "GIVEAWAY" and current.id in active_giveaway_ids
-                ) or str(current.data.get("giveaway_id") or "") in active_giveaway_ids
-                if belongs_to_live_giveaway:
+
+                if current.type == "GIVEAWAY" and current.id in active_giveaway_ids:
                     protected += 1
                     continue
-                current_rank = (int(current.version), float(current.updated_at or 0))
-                incoming_rank = (int(incoming.version), float(incoming.updated_at or 0))
+                if str(current.data.get("giveaway_id") or "") in active_giveaway_ids:
+                    protected += 1
+                    continue
+
+                try:
+                    current_rank = (int(current.version), float(current.updated_at or 0))
+                    incoming_rank = (int(incoming.version), float(incoming.updated_at or 0))
+                except (TypeError, ValueError):
+                    conflicts += 1
+                    continue
                 if incoming_rank > current_rank:
+                    if incoming.id != current.id:
+                        incoming = Record(
+                            type=incoming.type,
+                            id=current.id,
+                            version=max(int(current.version) + 1, int(incoming.version)),
+                            status=incoming.status,
+                            data=incoming.data,
+                            created_at=current.created_at,
+                            updated_at=incoming.updated_at,
+                            message_id=incoming.message_id,
+                        )
                     updates.append(incoming)
+                    if incoming.type == "TRACKED_CHAT":
+                        tracked_by_chat[str(incoming.data.get("chat_id") or "")] = incoming
                 else:
                     unchanged += 1
 
@@ -653,6 +727,7 @@ class TelegramStorage:
                 "updated": len(updates),
                 "unchanged": unchanged,
                 "protected_active_giveaway_records": protected,
+                "archived_legacy_active_giveaways": archived_legacy_active_giveaways,
                 "type_conflicts": conflicts,
                 "invalid": invalid,
                 "preserved_snapshot": preserved_path,
