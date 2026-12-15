@@ -162,9 +162,8 @@ class RecoveryScannerTests(unittest.TestCase):
             parse_args(["--owner-id", "12345"])
 
     def test_channels_only_refuses_send_mode(self):
-        args = parse_args(["--channels-only", "--owner-id", "12345", "--send"])
-        self.assertTrue(args.channels_only)
-        self.assertTrue(args.send)
+        with self.assertRaises(SystemExit):
+            parse_args(["--channels-only", "--owner-id", "12345", "--send"])
 
 
 if __name__ == "__main__":
