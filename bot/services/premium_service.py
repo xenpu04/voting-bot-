@@ -4,6 +4,7 @@ Premium plans, activation, renewal (add-to-existing-expiry), expiry
 monitoring, manual owner grant/revoke (spec 37-38, 48-57, 62).
 """
 from __future__ import annotations
+import logging
 import time
 from storage.record_manager import RecordManager
 from services.audit_service import AuditService
@@ -12,9 +13,35 @@ DAY_SECONDS = 86400
 
 
 class PremiumService:
-    def __init__(self, records: RecordManager, audit: AuditService):
+    def __init__(self, records: RecordManager, audit: AuditService, creator_sync=None):
         self.records = records
         self.audit = audit
+        self.creator_sync = creator_sync
+
+    async def _sync_creator_access(self, user_id: int, expires_at: float | None) -> None:
+        """Keep Mini App Premium gates aligned with the Bot's canonical entitlement."""
+        if self.creator_sync is None:
+            return
+        first_name, username = "Telegram user", None
+        try:
+            profile = await self.records.find_one("BOT_USER", user_id=int(user_id))
+            if profile is not None:
+                first_name = str(profile.data.get("first_name") or first_name)
+                username = profile.data.get("username")
+        except Exception:
+            logging.getLogger("premium_service").warning(
+                "Could not read Telegram profile for Premium projection (user %s).", user_id
+            )
+        try:
+            await self.creator_sync.enqueue_premium_access(
+                int(user_id), expires_at, first_name=first_name, username=username
+            )
+        except Exception:
+            # Premium activation is authoritative in Bot storage. The durable
+            # Creator outbox is a projection and must not roll back the grant.
+            logging.getLogger("premium_service").exception(
+                "Could not queue Creator Premium projection for user %s.", user_id
+            )
 
     # ---------------- Plans ----------------
     async def create_plan(self, actor_id: int, plan_id: str, name: str, duration_days: int,
@@ -144,6 +171,7 @@ class PremiumService:
                 "previous_expiry": previous_expiry, "new_expiry": new_expiry,
             },
         )
+        await self._sync_creator_access(user_id, new_expiry)
         return rec, previous_expiry, new_expiry
 
     async def revoke(self, user_id: int, actor_id: int, reason: str = ""):
@@ -152,6 +180,7 @@ class PremiumService:
             return None
         rec = await self.records.update(acc.id, data={"expires_at": time.time()})
         await self.audit.log("premium_revoked", actor_id, details={"user_id": user_id, "reason": reason})
+        await self._sync_creator_access(user_id, None)
         return rec
 
     async def check_and_expire_all(self):
@@ -163,6 +192,7 @@ class PremiumService:
             if acc.data.get("expires_at", 0) <= now and acc.status != "expired":
                 await self.records.update(acc.id, status="expired")
                 newly_expired.append(acc)
+                await self._sync_creator_access(int(acc.data.get("user_id", 0)), None)
         return newly_expired
 
     async def accounts_needing_expiry_warning(self, thresholds_days: tuple[int, ...] = (7, 3, 1)):
