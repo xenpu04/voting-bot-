@@ -478,7 +478,11 @@
     }catch(err){
       $("botConnectionMessage").textContent=err.message||"Bot connection failed.";
       toast(err.message||"Bot connection failed.","error");
-    }finally{button.disabled=false;}
+    }finally{
+      // Do not retain a BotFather token in the DOM after any server response.
+      $("connectBotToken").value="";
+      button.disabled=false;
+    }
   }
 
   async function syncConnectedBot(){
