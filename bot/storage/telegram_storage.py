@@ -550,6 +550,114 @@ class TelegramStorage:
                 pass
         return None
 
+    async def merge_snapshot_records(self, incoming_records: dict[str, Any]) -> dict[str, Any]:
+        """Merge a validated legacy snapshot without replacing live data.
+
+        Existing records belonging to currently active giveaways are kept
+        exactly as they are. Missing legacy records may be added; for other
+        IDs, a higher record version (then updated_at) wins. Imported records
+        are not mirrored back to Telegram because they already came from the
+        storage channel and re-posting them would duplicate the audit history.
+        """
+        if not isinstance(incoming_records, dict):
+            raise ValueError("Bulk snapshot records must be a dictionary")
+
+        parsed: dict[str, Record] = {}
+        invalid = 0
+        for record_id, payload in incoming_records.items():
+            try:
+                record = Record.from_wire(payload, message_id=payload.get("message_id"))
+                if not record.id or str(record.id) != str(record_id) or not record.type:
+                    raise ValueError("record envelope does not match its dictionary key")
+                if not isinstance(record.data, dict):
+                    raise ValueError("record data must be an object")
+                parsed[str(record_id)] = record
+            except Exception as exc:
+                invalid += 1
+                raise ValueError(
+                    f"Bulk snapshot contains an invalid record ({str(record_id)[:80]}): {type(exc).__name__}"
+                ) from exc
+
+        async with self._lock:
+            original_records = dict(self._by_id)
+            active_giveaway_ids = {
+                record.id
+                for record in original_records.values()
+                if record.type == "GIVEAWAY"
+                and str(record.data.get("state") or record.status).upper() in {"ACTIVE", "RUNNING", "OPEN"}
+            }
+
+            additions: list[Record] = []
+            updates: list[Record] = []
+            unchanged = 0
+            protected = 0
+            conflicts = 0
+
+            for record_id, incoming in parsed.items():
+                current = original_records.get(record_id)
+                if current is None:
+                    additions.append(incoming)
+                    continue
+                if current.type != incoming.type:
+                    conflicts += 1
+                    continue
+                belongs_to_live_giveaway = (
+                    current.type == "GIVEAWAY" and current.id in active_giveaway_ids
+                ) or str(current.data.get("giveaway_id") or "") in active_giveaway_ids
+                if belongs_to_live_giveaway:
+                    protected += 1
+                    continue
+                current_rank = (int(current.version), float(current.updated_at or 0))
+                incoming_rank = (int(incoming.version), float(incoming.updated_at or 0))
+                if incoming_rank > current_rank:
+                    updates.append(incoming)
+                else:
+                    unchanged += 1
+
+            changed = bool(additions or updates)
+            preserved_path = None
+            if changed and os.path.exists(SNAPSHOT_PATH):
+                stamp = int(time.time())
+                preserved_path = SNAPSHOT_PATH.replace(
+                    ".json", f".pre_bulk_merge_{stamp}.json"
+                )
+                with open(SNAPSHOT_PATH, "rb") as source, open(preserved_path, "wb") as target:
+                    target.write(source.read())
+                    target.flush()
+                    os.fsync(target.fileno())
+                os.chmod(preserved_path, 0o600)
+
+            try:
+                for record in additions:
+                    self._index_record(record)
+                for record in updates:
+                    self._index_record(record)
+                if changed:
+                    await asyncio.to_thread(self._persist_snapshot)
+            except Exception:
+                self._by_id.clear()
+                self._by_type.clear()
+                self._field_index.clear()
+                for record in original_records.values():
+                    self._index_record(record)
+                if preserved_path and os.path.exists(preserved_path):
+                    try:
+                        os.replace(preserved_path, SNAPSHOT_PATH)
+                    except OSError:
+                        logger.exception("Could not roll back the snapshot after a failed bulk merge")
+                raise
+
+            return {
+                "source_records": len(incoming_records),
+                "added": len(additions),
+                "updated": len(updates),
+                "unchanged": unchanged,
+                "protected_active_giveaway_records": protected,
+                "type_conflicts": conflicts,
+                "invalid": invalid,
+                "preserved_snapshot": preserved_path,
+            }
+
     # ------------------------------------------------------------------
     # Telegram write path
     # ------------------------------------------------------------------
