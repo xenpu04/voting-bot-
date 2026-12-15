@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import tempfile
+import time
 from pathlib import Path
 from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import ContextTypes
@@ -116,8 +117,7 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
     max_download_bytes = 20 * 1024 * 1024
     if document.file_size is not None and document.file_size > max_download_bytes:
         await message.reply_text(
-            "❌ The consolidated import exceeds Telegram Bot API's 20 MB download limit. "
-            "No records were changed."
+            "❌ The consolidated import exceeds Telegram Bot API's 20 MB download limit. No records were changed."
         )
         return
 
@@ -131,7 +131,8 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
     incoming_dir = Path(backup.backup_dir) / "legacy-imports"
     incoming_dir.mkdir(parents=True, exist_ok=True)
     incoming_dir.chmod(0o700)
-    saved_path = incoming_dir / f"{int(asyncio.get_running_loop().time() * 1000)}-{filename}"
+    saved_path = incoming_dir / f"{int(time.time() * 1000)}-{filename}"
+    manifest_path = None
 
     try:
         telegram_file = await context.bot.get_file(document.file_id)
@@ -153,19 +154,27 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
         if int(manifest.get("backup_file_failures", 0)) or int(manifest.get("storage_record_parse_failures", 0)):
             raise ValueError("The bundle reports incomplete source processing")
 
-        merge_result = await storage.merge_snapshot_records(payload["records"])
-
-        manifest_path = Path(backup.backup_dir) / (
-            f"legacy-migration-{int(asyncio.get_running_loop().time() * 1000)}.json"
-        )
+        manifest_path = Path(backup.backup_dir) / f"legacy-migration-{int(time.time() * 1000)}.json"
         manifest_path.write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2, default=str),
             encoding="utf-8",
         )
         manifest_path.chmod(0o600)
 
-        audit = context.bot_data.get("audit_service")
-        if audit is not None:
+        merge_result = await storage.merge_snapshot_records(payload["records"])
+    except Exception as exc:
+        await message.reply_text(
+            "❌ Bulk merge was refused before completion: "
+            f"<code>{esc(type(exc).__name__)}</code>. "
+            "The live snapshot was not replaced. Check the scanner manifest and encryption key.",
+            parse_mode="HTML",
+        )
+        return
+
+    audit_warning = ""
+    audit = context.bot_data.get("audit_service")
+    if audit is not None:
+        try:
             await audit.log(
                 "legacy_bulk_backup_merged",
                 user.id,
@@ -181,28 +190,24 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
                     ),
                 },
             )
+        except Exception:
+            audit_warning = "\n<i>Audit mirror logging failed; the local merge itself completed.</i>"
 
-        context.user_data.pop("awaiting_bulk_backup_merge", None)
-        await message.reply_text(
-            "✅ <b>LEGACY BULK MERGE COMPLETE</b>\n\n"
-            f"Backup files validated: <b>{int(manifest.get('backup_files_count', 0))}</b>\n"
-            f"Storage record messages processed: <b>{int(manifest.get('storage_record_messages', 0))}</b>\n"
-            f"Records added: <b>{int(merge_result.get('added', 0))}</b>\n"
-            f"Records updated: <b>{int(merge_result.get('updated', 0))}</b>\n"
-            f"Already present: <b>{int(merge_result.get('unchanged', 0))}</b>\n"
-            f"Active-giveaway records protected: <b>{int(merge_result.get('protected_active_giveaway_records', 0))}</b>\n"
-            f"Conflicts preserved from Railway: <b>{int(merge_result.get('type_conflicts', 0))}</b>\n\n"
-            "The Railway snapshot was preserved before merge. Existing records belonging to active giveaways were not overwritten. "
-            "The encrypted import and migration manifest were retained on the runtime volume.",
-            parse_mode="HTML",
-        )
-    except Exception as exc:
-        await message.reply_text(
-            "❌ Bulk merge refused/failed safely: "
-            f"<code>{esc(type(exc).__name__)}</code>. "
-            "The current Railway snapshot was not replaced; check the scanner manifest and encryption key.",
-            parse_mode="HTML",
-        )
+    context.user_data.pop("awaiting_bulk_backup_merge", None)
+    await message.reply_text(
+        "✅ <b>LEGACY BULK MERGE COMPLETE</b>\n\n"
+        f"Backup files validated: <b>{int(manifest.get('backup_files_count', 0))}</b>\n"
+        f"Storage record messages processed: <b>{int(manifest.get('storage_record_messages', 0))}</b>\n"
+        f"Records added: <b>{int(merge_result.get('added', 0))}</b>\n"
+        f"Records updated: <b>{int(merge_result.get('updated', 0))}</b>\n"
+        f"Already present: <b>{int(merge_result.get('unchanged', 0))}</b>\n"
+        f"Active-giveaway records protected: <b>{int(merge_result.get('protected_active_giveaway_records', 0))}</b>\n"
+        f"Conflicts preserved from Railway: <b>{int(merge_result.get('type_conflicts', 0))}</b>\n\n"
+        "The previous Railway snapshot was preserved before the merge. Existing records belonging to active giveaways were not overwritten. "
+        "The encrypted import and migration manifest were retained on the runtime volume."
+        f"{audit_warning}",
+        parse_mode="HTML",
+    )
 
 
 async def restore_backup_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
