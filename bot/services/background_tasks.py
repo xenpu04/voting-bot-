@@ -98,6 +98,12 @@ async def job_membership_monitor(context: ContextTypes.DEFAULT_TYPE):
                     if contestant_service is not None:
                         await contestant_service.refresh_card(context.bot, participant_id)
                     participant = await vote_service.records.get(participant_id)
+                    creator_sync = context.bot_data.get("creator_sync")
+                    if creator_sync is not None and participant is not None:
+                        try:
+                            await creator_sync.enqueue_participant_snapshot(g.id, participant)
+                        except Exception:
+                            logger.warning("Creator vote deduction snapshot could not be queued", exc_info=True)
                     if participant:
                         await notifications.vote_deducted(participant.data["telegram_id"], g.data.get("title", ""))
                 elif v.status == "deducted" and membership_status == "member":
@@ -105,6 +111,12 @@ async def job_membership_monitor(context: ContextTypes.DEFAULT_TYPE):
                     if contestant_service is not None:
                         await contestant_service.refresh_card(context.bot, participant_id)
                     participant = await vote_service.records.get(participant_id)
+                    creator_sync = context.bot_data.get("creator_sync")
+                    if creator_sync is not None and participant is not None:
+                        try:
+                            await creator_sync.enqueue_participant_snapshot(g.id, participant)
+                        except Exception:
+                            logger.warning("Creator vote restoration snapshot could not be queued", exc_info=True)
                     if participant:
                         await notifications.vote_restored(participant.data["telegram_id"], g.data.get("title", ""))
             except Exception as e:
