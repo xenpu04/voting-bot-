@@ -285,16 +285,22 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
     elif action == "plans":
         await _plan(panel_update, context, ["list"])
     elif action == "users":
+        user_tools = InlineKeyboardMarkup([
+            [_owner_button("🔎 LOOK UP USER", "owner_user:lookup")],
+            [_owner_button("💎 GRANT / EXTEND PREMIUM", "owner_user:grant")],
+            [_owner_button("↘ REVOKE PREMIUM", "owner_user:revoke")],
+            [_owner_button("⛔ BAN FROM BOT", "owner_user:ban")],
+            [_owner_button("✓ RESTORE BOT ACCESS", "owner_user:unban")],
+            [_owner_button("↩ OWNER PANEL", "owner_panel")],
+        ])
         await panel_update.message.reply_text(
             "👥 <b>USERS & PREMIUM</b>\n\n"
-            "Find a registered user: <code>/admin user TELEGRAM_ID</code>\n"
-            "Grant/extend Premium: <code>/admin premium grant TELEGRAM_ID DAYS</code>\n"
-            "Revoke Premium: <code>/admin premium revoke TELEGRAM_ID</code>\n"
-            "Ban this bot: <code>/admin ban TELEGRAM_ID reason_code</code>\n"
-            "Restore bot access: <code>/admin unban TELEGRAM_ID</code>\n\n"
-            "Only the main Owner can perform Premium and ban changes. "
-            "A bot ban is separate from display-name moderation and survives restarts.",
+            "Choose one action. The next message will ask for the Telegram numeric ID "
+            "(and Premium days or a short ban reason where required).\n\n"
+            "<b>Bot ban is a persistent restriction from this bot only.</b> "
+            "It is not triggered by display-name moderation. The configured main Owner cannot be banned.",
             parse_mode="HTML",
+            reply_markup=user_tools,
         )
     elif action == "operations":
         await panel_update.message.reply_text(
@@ -375,6 +381,102 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
         )
     else:
         await panel_update.message.reply_text("Unknown Owner Panel section.")
+
+
+async def owner_user_access_action_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Arm one explicit User/Premium action from the private main-Owner panel."""
+    query = update.callback_query
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or update.effective_user is None
+        or update.effective_user.id != CONFIG.owner_id
+    ):
+        await query.answer("❌ Main Owner access only.", show_alert=True)
+        return
+    action = (query.data or "").partition(":")[2].strip().lower()
+    prompts = {
+        "lookup": ("user", "Send the user's numeric Telegram ID."),
+        "grant": ("premium_grant", "Send: <code>TELEGRAM_ID DAYS</code> — example: <code>123456789 30</code>."),
+        "revoke": ("premium_revoke", "Send the user's numeric Telegram ID to revoke Premium."),
+        "ban": ("ban", "Send: <code>TELEGRAM_ID reason_code</code>. This blocks access to this bot only."),
+        "unban": ("unban", "Send the user's numeric Telegram ID to restore bot access."),
+    }
+    if action not in prompts:
+        await query.answer("Unknown user action.", show_alert=True)
+        return
+    state_key, prompt = prompts[action]
+    context.user_data["owner_user_access_pending"] = state_key
+    await query.answer()
+    await query.message.reply_text(
+        f"👤 <b>USER ACCESS · {action.upper()}</b>\n\n{prompt}\n\n"
+        "Send /cancel to stop this action.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup([[_owner_button("✖ CANCEL", "owner_user:cancel")]]),
+    )
+
+
+async def owner_user_access_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or update.effective_user is None
+        or update.effective_user.id != CONFIG.owner_id
+    ):
+        await query.answer("❌ Main Owner access only.", show_alert=True)
+        return
+    context.user_data.pop("owner_user_access_pending", None)
+    await query.answer("Cancelled.")
+    await query.edit_message_text("User access action cancelled.", reply_markup=InlineKeyboardMarkup([
+        [_owner_button("👥 USERS & PREMIUM", "owner_panel:users")],
+        [_owner_button("↩ OWNER PANEL", "owner_panel")],
+    ]))
+
+
+async def handle_owner_user_access_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Consume the next private text message for a pending main-Owner action."""
+    action = context.user_data.get("owner_user_access_pending")
+    if not action:
+        return False
+
+    message = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+    if user is None or message is None or chat is None:
+        return False
+    if chat.type != "private" or user.id != CONFIG.owner_id:
+        context.user_data.pop("owner_user_access_pending", None)
+        return False
+
+    raw = str(message.text or "").strip()
+    if raw.casefold() in {"/cancel", "cancel"}:
+        context.user_data.pop("owner_user_access_pending", None)
+        await message.reply_text("User access action cancelled.", reply_markup=InlineKeyboardMarkup([
+            [_owner_button("👥 USERS & PREMIUM", "owner_panel:users")],
+            [_owner_button("↩ OWNER PANEL", "owner_panel")],
+        ]))
+        return True
+
+    parts = raw.split()
+    if action in {"premium_grant", "premium_revoke"}:
+        context.user_data.pop("owner_user_access_pending", None)
+        operation = "grant" if action == "premium_grant" else "revoke"
+        if len(parts) != (2 if operation == "grant" else 1):
+            await message.reply_text(
+                "❌ Invalid format. " + (
+                    "Send TELEGRAM_ID DAYS (for example 123456789 30)." if operation == "grant"
+                    else "Send only the numeric Telegram ID."
+                )
+            )
+            return True
+        await _premium(update, context, [operation, *parts])
+        return True
+
+    context.user_data.pop("owner_user_access_pending", None)
+    action_name = "user" if action == "user" else action
+    await _user_access(update, context, action_name, parts)
+    return True
 
 
 async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
