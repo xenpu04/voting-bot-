@@ -847,6 +847,23 @@ def test_disqualified_participants_are_removed_from_standings_and_return_after_r
     assert own["is_disqualified"] is True
     assert own["standing"] is None
 
+    # A previously queued event from an older Bot version has no
+    # disqualification field and must not clear the newer owner decision.
+    legacy_update = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participants",
+        headers=headers,
+        json={
+            "telegram_user_id": str(user_id),
+            "display_name": "Own entry",
+            "name_moderation_status": "approved",
+        },
+    )
+    assert legacy_update.status_code == 200
+    history = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    own = next(row for row in history.json()["items"] if row["giveaway_id"] == giveaway_id)
+    assert own["is_disqualified"] is True
+    assert own["standing"] is None
+
     restored = client.post(
         f"/api/internal/giveaways/{giveaway_id}/participants",
         headers=headers,
