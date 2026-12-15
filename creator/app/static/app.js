@@ -246,21 +246,21 @@
   function renderStanding(standing){
     if(!standing)return "";
     const gaps=[
-      ["1st",standing.votes_behind_first],
-      ["2nd",standing.votes_behind_second],
-      ["3rd",standing.votes_behind_third]
+      ["1st",standing.score_gap_to_first],
+      ["2nd",standing.score_gap_to_second],
+      ["3rd",standing.score_gap_to_third]
     ];
     return `<div class="standing-panel">
       <div class="standing-head"><strong>Live voting position</strong><span class="rank-pill">${escapeHtml(standing.rank_label??("#"+standing.rank))} place</span></div>
       <div class="standing-gaps">${gaps.map(([place,gap])=>{
-        const label=gap===null?"Not available":Number(gap)===0?"Level":`${number(gap)} behind`;
-        const small=gap===null?"No position yet":Number(gap)===0?"Same vote count": "Votes behind";
+        const amount=Math.abs(Number(gap)||0);
+        const label=gap===null?"Not available":Number(gap)===0?"Level":`${number(amount)} ${Number(gap)>0?"behind":"ahead"}`;
+        const small=gap===null?"No position yet":Number(gap)===0?"Same vote count":Number(gap)>0?"Votes to catch up":"Votes ahead";
         return `<div class="gap-item"><span>From ${place}</span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(small)}</small></div>`;
       }).join("")}</div>
-      <p class="body-muted">Based on confirmed votes from approved entries. ${standing.winner_slots>1?`Top ${standing.winner_slots} positions are eligible.`:"One winner position is configured."}</p>
+      <p class="body-muted">Based on confirmed Bot vote totals. ${standing.winner_slots>1?`${standing.winner_slots} winner slots are configured.`:"One winner slot is configured."}</p>
     </div>`;
   }
-
   function giveawayCard(item,mode="hosting"){
     const id=item.giveaway_id||"";
     const name=item.title||id||"Giveaway";
