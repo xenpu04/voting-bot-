@@ -276,6 +276,12 @@ async def post_init(application: Application) -> None:
             await creator_sync.enqueue_giveaway_state(active_giveaway, bot, records=records)
         except Exception:
             logger.warning("Could not queue startup projection for an active giveaway.")
+        try:
+            # Existing campaigns keep the same saved leaderboard message ID;
+            # first boot of this feature creates one only when approved entries exist.
+            await contestant_service.refresh_live_leaderboard(bot, active_giveaway.id)
+        except Exception:
+            logger.warning("Could not refresh live leaderboard for an active giveaway.", exc_info=True)
     release_checkpoint = None
     try:
         release_checkpoint = verify_release_state(

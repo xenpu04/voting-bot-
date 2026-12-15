@@ -40,6 +40,10 @@ class RecordManager:
             record_id, expected_status, new_status, participant_id, votes_delta, data=data
         )
 
+    async def adjust_participant_votes(self, participant_id: str, delta: int) -> Record | None:
+        """Atomically apply a vote delta; see TelegramStorage.adjust_participant_votes."""
+        return await self.storage.adjust_participant_votes(participant_id, delta)
+
     async def save_if_unique(
         self, type_: str, unique_fields: dict[str, Any], data: dict[str, Any], status: str = "active"
     ) -> tuple[Record, bool]:

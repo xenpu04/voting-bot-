@@ -299,8 +299,7 @@ class VoteService:
 
     # ------------------------------------------------------------------
     async def _bump_participant_votes(self, participant_id: str, delta: int):
-        p = await self.records.get(participant_id)
-        if p is None:
-            return
-        new_total = max(0, p.data.get("votes", 0) + delta)
-        await self.records.update(participant_id, data={"votes": new_total})
+        # Vote increments can arrive concurrently from public votes and host
+        # adjustments. Keep the read/modify/write inside the storage lock so
+        # one update can never overwrite another.
+        return await self.records.adjust_participant_votes(participant_id, delta)
