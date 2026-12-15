@@ -103,7 +103,7 @@
           <div class="segmented" role="tablist" aria-label="Giveaway type">
             <button class="active" data-giveaway-tab="hosting" type="button">Hosting</button>
             <button data-giveaway-tab="participating" type="button">Participating</button>
-            <button data-giveaway-tab="discover" type="button">Discover</button>
+            <button data-giveaway-tab="discover" type="button">Public</button>
           </div>
           <label class="search-field"><span data-icon="search"></span><input id="giveawaySearch" type="search" placeholder="Search giveaways" autocomplete="off"></label>
         </div>
@@ -156,8 +156,25 @@
           </section>
           <section class="panel settings-section">
             <div class="section-heading"><div><div class="eyebrow">MEMBERSHIP</div><h2 id="membershipTitle">ZEVIX Premium</h2></div><span class="plan-pill" id="membershipStatus">Checking</span></div>
-            <p class="body-muted" id="membershipDescription">Premium entitlement is managed by the ZEVIX Owner. Payments are currently disabled.</p>
+            <p class="body-muted" id="membershipDescription">Premium features are checked by the backend. Payments are currently disabled; access is managed by the main Owner.</p>
             <div class="profile-meta"><div><span>Valid until</span><strong id="membershipUntil">—</strong></div><div><span>Creator ID</span><strong id="settingsCreatorId">—</strong></div></div>
+          </section>
+          <section class="panel settings-section">
+            <div class="section-heading"><div><div class="eyebrow">PREMIUM TOOL</div><h2>Connect your Telegram bot</h2></div><span class="plan-pill" id="botConnectionStatus">Locked</span></div>
+            <p class="body-muted" id="botConnectionDescription">Connect a bot you own to enable its supported Creator tools. Telegram verifies the token before it is encrypted and saved.</p>
+            <div id="botPremiumLocked" class="empty-state compact">Connect Bot is a Premium feature. Ask the main Owner to activate Premium for your Telegram account.</div>
+            <div id="botPremiumContent" class="hidden">
+              <div id="connectedBotStatus" class="stack-list compact-list"></div>
+              <form id="connectBotForm" class="support-form">
+                <label>Bot API token<input id="connectBotToken" name="bot_token" type="password" minlength="30" maxlength="180" autocomplete="new-password" required placeholder="Paste the token from BotFather"></label>
+                <label class="checkbox-row"><input id="replaceConnectedBot" name="replace_current" type="checkbox"> Replace the currently connected bot</label>
+                <label id="replacementReasonLabel" class="hidden">Replacement reason<select id="replacementReason" name="replacement_reason"><option value="">Choose a reason</option><option value="deleted">Previous bot was deleted</option><option value="compromised">Previous token was compromised</option><option value="technical">Technical replacement</option></select></label>
+                <button class="button button-primary" type="submit">Connect bot</button>
+              </form>
+              <button class="button button-secondary" id="syncBotCommands" type="button">Sync bot commands & webhook</button>
+              <p class="form-message" id="botConnectionMessage" aria-live="polite"></p>
+              <p class="body-muted">Never share this token with anyone. It is sent only to the ZEVIX backend over HTTPS and is encrypted before storage. If Telegram rejects a webhook, check the Creator service's public HTTPS URL.</p>
+            </div>
           </section>
           <section class="panel settings-section">
             <div class="section-heading"><div><div class="eyebrow">HELP & SUPPORT</div><h2>Need a hand?</h2></div></div>
@@ -198,15 +215,9 @@
             <div class="section-heading"><div><div class="eyebrow">SELECTED ACCOUNT</div><h2 id="selectedUserName">User</h2><p class="body-muted" id="selectedUserMeta">—</p></div><button class="text-button" id="clearSelectedUser" type="button">Clear</button></div>
             <div class="selected-status" id="selectedUserStatus"></div>
             <div class="owner-action-grid">
-              <form id="ownerGrantForm" class="owner-action">
-                <strong>Grant / extend Premium</strong>
-                <label>Days<input name="days" type="number" min="1" max="3650" value="30" required></label>
-                <button class="button button-primary" type="submit">Grant Premium</button>
-              </form>
               <div class="owner-action">
-                <strong>Premium controls</strong>
-                <p class="body-muted">Revoking Premium immediately removes Premium-only Creator tools.</p>
-                <button class="button button-secondary" id="ownerRevokePremium" type="button">Revoke Premium</button>
+                <strong>Premium entitlement</strong>
+                <p class="body-muted">Premium is managed by the Telegram Bot's canonical Premium service and synced into this Mini App. Use the private Telegram Owner Panel: <code>/admin premium grant USER_ID DAYS</code> or <code>/admin premium revoke USER_ID</code>.</p>
               </div>
               <form id="ownerSuspendForm" class="owner-action danger-action">
                 <strong>Suspend Mini App access</strong>
