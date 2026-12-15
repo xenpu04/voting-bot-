@@ -86,7 +86,7 @@ from handlers.start import (
     check_membership_callback, ownercheck_cmd,
 )
 from handlers.community import community_action_callback, community_credit_request_callback
-from handlers.chat_tracking import track_my_chat_member
+from handlers.chat_tracking import track_my_chat_member, track_chat_member
 from handlers.giveaway import my_giveaways_cmd
 from handlers.giveaway_wizard import (
     start_wizard, host_channel_selected_callback,
@@ -547,6 +547,16 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
         logger.info("Skipped update for a chat that has blocked/removed the bot: %s", context.error)
         return
 
+    if isinstance(context.error, NetworkError) and not isinstance(context.error, BadRequest):
+        # Short Telegram transport interruptions are not application crashes.
+        # Callback acknowledgements retry locally; do not spam users or Owner
+        # with raw stack traces for a transient Telegram connection failure.
+        logger.warning(
+            "Transient Telegram API network failure while processing an update (%s).",
+            type(context.error).__name__,
+        )
+        return
+
     logger.error("Unhandled exception while processing update: %s", context.error, exc_info=context.error)
 
     # Safety net for the startup probe in _probe_premium_icon_support:
@@ -776,9 +786,10 @@ def build_application() -> Application:
     app.add_handler(CommandHandler("channels", channels_cmd))
     app.add_handler(CommandHandler(["broadcast", "boadcast"], broadcast_cmd))
 
-    # Record Bot additions, removals and administrator-right changes in chats.
-    # Only MY_CHAT_MEMBER is subscribed here; this is not a member directory.
+    # Track the Bot's own presence and permissions in chats.
     app.add_handler(ChatMemberHandler(track_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
+    # Requires the Bot to be an admin in the giveaway channel to receive voter join/leave updates.
+    app.add_handler(ChatMemberHandler(track_chat_member, ChatMemberHandler.CHAT_MEMBER))
 
     # Callback queries (button presses) — routed by action prefix
     app.add_handler(CallbackQueryHandler(owner_panel_callback, pattern=r"^owner_panel$"))

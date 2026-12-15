@@ -13,7 +13,7 @@ from security.callbacks import decode
 from security.rate_limit import reject_if_limited
 from services.giveaway_service import GiveawayService
 from services.vote_service import VoteService, VoteError
-from services.membership_service import MembershipService
+from services.membership_service import MembershipService, get_vote_required_channels
 from services.anti_abuse import AntiAbuseService
 from utils.formatting import participant_card
 from utils.keyboards import (
@@ -22,12 +22,8 @@ from utils.keyboards import (
 
 
 def _vote_required_channels(giveaway) -> list[int | str]:
-    """Combine the bot-wide force-join channel with this campaign's join gate."""
-    channels = [CONFIG.required_channel]
-    for channel in giveaway.data.get("required_channels") or []:
-        if str(channel) not in {str(existing) for existing in channels}:
-            channels.append(channel)
-    return channels
+    """Include the bot-wide gate, campaign gates and the voting channel itself."""
+    return get_vote_required_channels(giveaway, CONFIG.required_channel)
 
 
 async def _channel_join_url(bot, channel_ref) -> str | None:

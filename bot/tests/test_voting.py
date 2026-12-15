@@ -1,4 +1,6 @@
 import pytest
+from types import SimpleNamespace
+from services.membership_service import get_vote_required_channels
 from services.vote_service import VoteService, VoteError
 
 
@@ -183,11 +185,106 @@ def test_voting_gate_always_includes_global_and_campaign_channels():
     from handlers.voting import _vote_required_channels
 
     giveaway = SimpleNamespace(data={
-        "required_channels": ["@campaign_channel", CONFIG.required_channel, -1001234567890]
+        "required_channels": ["@campaign_channel", CONFIG.required_channel, -1001234567890],
+        "channel_id": -1009876543210,
     })
     required = _vote_required_channels(giveaway)
 
     assert required[0] == CONFIG.required_channel
     assert "@campaign_channel" in required
     assert -1001234567890 in required
+    assert -1009876543210 in required  # voting channel itself is mandatory
     assert len([item for item in required if str(item) == str(CONFIG.required_channel)]) == 1
+
+
+def test_vote_membership_gate_always_includes_actual_voting_channel_and_deduplicates():
+    giveaway = SimpleNamespace(data={
+        "channel_id": -1001234567890,
+        "required_channels": [-1002222222222, -1001234567890, "@community"],
+    })
+    required = get_vote_required_channels(giveaway, global_channel=-1003333333333)
+    assert required == [
+        -1003333333333,
+        -1002222222222,
+        -1001234567890,
+        "@community",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_vote_deep_link_requires_actual_voting_channel_before_confirmation():
+    from handlers.voting import begin_vote_flow
+
+    voting_channel = -1001234567890
+    participant = SimpleNamespace(
+        type="PARTICIPANT",
+        status="approved",
+        data={
+            "giveaway_id": "gate-giveaway",
+            "telegram_id": 90001,
+            "name": "Contestant",
+        },
+    )
+    giveaway = SimpleNamespace(data={
+        "state": "ACTIVE",
+        "title": "Channel Gate Test",
+        "channel_id": voting_channel,
+        "required_channels": [],
+    })
+
+    class Message:
+        def __init__(self):
+            self.chat = SimpleNamespace(type="private")
+            self.replies = []
+
+        async def reply_text(self, text, parse_mode=None, reply_markup=None):
+            self.replies.append((text, reply_markup))
+
+    class Bot:
+        async def get_chat(self, chat_id):
+            assert chat_id == voting_channel
+            return SimpleNamespace(
+                username="voting_channel",
+                title="Voting Channel",
+                invite_link=None,
+            )
+
+    class Membership:
+        checked_channels = None
+
+        async def check_membership_of_all(self, user_id, channels):
+            self.checked_channels = list(channels)
+            return "not_member", [voting_channel]
+
+    message = Message()
+    user = SimpleNamespace(id=70001, full_name="Voter", username="voter")
+    membership = Membership()
+    context = SimpleNamespace(
+        bot=Bot(),
+        bot_data={
+            "vote_service": SimpleNamespace(
+                records=SimpleNamespace(get=lambda _record_id: _return(participant)),
+                self_voting_enabled=lambda _giveaway_id: _return(True),
+            ),
+            "giveaway_service": SimpleNamespace(get=lambda _giveaway_id: _return(giveaway)),
+            "membership_service": membership,
+        },
+    )
+    update = SimpleNamespace(
+        effective_user=user,
+        effective_message=message,
+    )
+
+    await begin_vote_flow(update, context, "participant-record")
+
+    assert voting_channel in membership.checked_channels
+    assert len(message.replies) == 1
+    prompt, keyboard = message.replies[0]
+    assert "CHANNEL MEMBERSHIP REQUIRED" in prompt
+    assert "Your vote will not be counted" in prompt
+    assert keyboard.inline_keyboard[0][0].url == "https://t.me/voting_channel"
+    assert keyboard.inline_keyboard[-1][0].callback_data.startswith("vote_membership")
+
+
+async def _return(value):
+    return value

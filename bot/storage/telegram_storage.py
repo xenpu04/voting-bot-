@@ -401,6 +401,68 @@ class TelegramStorage:
             self._queue_write(new_rec)
             return new_rec
 
+    async def try_transition_and_adjust_votes(
+        self,
+        record_id: str,
+        expected_status: str,
+        new_status: str,
+        participant_id: str,
+        votes_delta: int,
+        data: dict[str, Any] | None = None,
+    ) -> tuple[Optional[Record], Optional[Record]]:
+        """Atomically transition a VOTE and adjust its participant counter.
+
+        Both record versions are committed in one snapshot while holding the
+        storage lock. If persistence fails, both in-memory indexes are rolled
+        back before the exception escapes. A missing participant is a no-op:
+        never mark a vote deducted/restored without its counter update.
+        """
+        if record_id == participant_id:
+            raise ValueError("vote and participant records must be distinct")
+
+        async with self._lock:
+            vote = self._by_id.get(record_id)
+            participant = self._by_id.get(participant_id)
+            if (
+                vote is None
+                or vote.type != "VOTE"
+                or vote.status != expected_status
+                or participant is None
+                or participant.type != "PARTICIPANT"
+            ):
+                return None, None
+
+            vote_next = Record(
+                type=vote.type,
+                id=vote.id,
+                version=vote.version + 1,
+                status=new_status,
+                data={**vote.data, **(data or {})},
+                created_at=vote.created_at,
+            )
+            current_votes = int(participant.data.get("votes", 0) or 0)
+            participant_next = Record(
+                type=participant.type,
+                id=participant.id,
+                version=participant.version + 1,
+                status=participant.status,
+                data={**participant.data, "votes": max(0, current_votes + int(votes_delta))},
+                created_at=participant.created_at,
+            )
+
+            self._index_record(vote_next)
+            self._index_record(participant_next)
+            try:
+                await asyncio.to_thread(self._persist_snapshot)
+            except Exception:
+                self._index_record(vote)
+                self._index_record(participant)
+                raise
+
+            self._queue_write(vote_next)
+            self._queue_write(participant_next)
+            return vote_next, participant_next
+
     async def save_if_unique(
         self, type_: str, unique_fields: dict[str, Any], data: dict[str, Any], status: str = "active",
     ) -> tuple[Record, bool]:
