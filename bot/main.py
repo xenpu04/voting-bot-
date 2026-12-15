@@ -212,6 +212,9 @@ async def post_init(application: Application) -> None:
     cleanup_service = CleanupService(records)
     voter_lookup_service = VoterLookupService(records)
     await creator_sync.start()
+    synced_premium_accounts = await premium_service.sync_all_accounts_to_creator()
+    if synced_premium_accounts:
+        logger.info("Queued %s Bot Premium entitlement projections for Creator.", synced_premium_accounts)
     health_monitor = HealthMonitorService(
         bot=bot,
         owner_id=CONFIG.owner_id,
