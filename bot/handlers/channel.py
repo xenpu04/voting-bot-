@@ -86,9 +86,7 @@ async def channels_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def add_channel_start_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Opens the Add Channel flow (spec §2.1, steps 1-3). Open to every
-    host — there is no default/fallback channel, so connecting a channel
-    is mandatory for everyone, not a Premium perk."""
+    """Premium-only personal channel connection entry point."""
     query = update.callback_query
     user = update.effective_user
     if user is None or not await _has_premium_channel_access(context, user.id):
