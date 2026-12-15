@@ -78,47 +78,55 @@ async def job_membership_monitor(context: ContextTypes.DEFAULT_TYPE):
                 if voter_id:
                     by_voter.setdefault(voter_id, []).append(vote)
 
-        for voter_id, voter_votes in by_voter.items():
+        for voter_id in by_voter:
             try:
-                membership_status, _details = await membership_service.check_membership_of_all(
-                    voter_id, required
-                )
-                # An API error is not proof of leaving. Fail closed and retry
-                # on the next sweep rather than changing the vote count.
-                if membership_status == "unknown":
-                    continue
-
-                for vote in voter_votes:
-                    participant_id = str(vote.data.get("participant_id") or "")
-                    changed = None
-                    if vote.status == "valid" and membership_status == "not_member":
-                        changed = await vote_service.deduct_for_membership_leave(
-                            giveaway.id, voter_id, participant_id
-                        )
-                    elif vote.status == "deducted" and membership_status == "member":
-                        changed = await vote_service.restore_after_membership_rejoin(
-                            giveaway.id, voter_id, participant_id
-                        )
-                    if changed is None:
+                async with vote_service.membership_reconcile_lock(giveaway.id, voter_id):
+                    voter_votes = await vote_service.records.find(
+                        "VOTE", giveaway_id=giveaway.id, voter_id=voter_id
+                    )
+                    voter_votes = [v for v in voter_votes if v.status in {"valid", "deducted"}]
+                    if not voter_votes:
                         continue
 
-                    if contestant_service is not None:
-                        try:
-                            await contestant_service.refresh_card(context.bot, participant_id)
-                        except Exception:
-                            logger.warning("Could not refresh vote card after membership sweep")
-                    participant = await vote_service.records.get(participant_id)
-                    if participant is not None:
-                        contestant_id = int(participant.data.get("telegram_id") or 0)
-                        if contestant_id:
-                            if changed.status == "deducted":
-                                await notifications.vote_deducted(
-                                    contestant_id, giveaway.data.get("title", "")
-                                )
-                            else:
-                                await notifications.vote_restored(
-                                    contestant_id, giveaway.data.get("title", "")
-                                )
+                    membership_status, _details = await membership_service.check_membership_of_all(
+                        voter_id, required
+                    )
+                    # An API error is not proof of leaving. Fail closed and retry
+                    # on the next sweep rather than changing the vote count.
+                    if membership_status == "unknown":
+                        continue
+
+                    for vote in voter_votes:
+                        participant_id = str(vote.data.get("participant_id") or "")
+                        changed = None
+                        if vote.status == "valid" and membership_status == "not_member":
+                            changed = await vote_service.deduct_for_membership_leave(
+                                giveaway.id, voter_id, participant_id
+                            )
+                        elif vote.status == "deducted" and membership_status == "member":
+                            changed = await vote_service.restore_after_membership_rejoin(
+                                giveaway.id, voter_id, participant_id
+                            )
+                        if changed is None:
+                            continue
+
+                        if contestant_service is not None:
+                            try:
+                                await contestant_service.refresh_card(context.bot, participant_id)
+                            except Exception:
+                                logger.warning("Could not refresh vote card after membership sweep")
+                        participant = await vote_service.records.get(participant_id)
+                        if participant is not None:
+                            contestant_id = int(participant.data.get("telegram_id") or 0)
+                            if contestant_id:
+                                if changed.status == "deducted":
+                                    await notifications.vote_deducted(
+                                        contestant_id, giveaway.data.get("title", "")
+                                    )
+                                else:
+                                    await notifications.vote_restored(
+                                        contestant_id, giveaway.data.get("title", "")
+                                    )
             except Exception as exc:
                 logger.warning(
                     "Membership reconciliation failed for giveaway %s, voter %s: %s",
