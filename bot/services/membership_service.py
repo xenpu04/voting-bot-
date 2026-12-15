@@ -15,6 +15,34 @@ from telegram.error import TelegramError
 ACTIVE_STATUSES = {"member", "administrator", "creator"}
 
 
+def chat_member_is_active(member) -> bool:
+    """Treat restricted users as members only when Telegram says is_member=True."""
+    status = str(getattr(getattr(member, "status", "unknown"), "value", getattr(member, "status", "unknown"))).lower().split(".")[-1]
+    if status in ACTIVE_STATUSES:
+        return True
+    return status == "restricted" and bool(getattr(member, "is_member", False))
+
+
+def get_vote_required_channels(giveaway, global_channel=None) -> list[int | str]:
+    """Every normal vote requires the global gate, campaign gates and the
+    actual channel in which this giveaway's voting cards are published."""
+    channels: list[int | str] = []
+    candidates = []
+    if global_channel not in (None, ""):
+        candidates.append(global_channel)
+    candidates.extend(giveaway.data.get("required_channels") or [])
+    voting_channel = giveaway.data.get("channel_id")
+    if voting_channel not in (None, ""):
+        candidates.append(voting_channel)
+    seen: set[str] = set()
+    for channel in candidates:
+        key = str(channel).strip()
+        if key and key not in seen:
+            seen.add(key)
+            channels.append(channel)
+    return channels
+
+
 class MembershipService:
     def __init__(self, bot: Bot):
         self.bot = bot
@@ -39,7 +67,7 @@ class MembershipService:
     async def check_member(self, user_id: int, channel_id: int | str) -> bool | None:
         try:
             member = await self.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
-            return member.status in ACTIVE_STATUSES
+            return chat_member_is_active(member)
         except TelegramError:
             return None
 
