@@ -780,3 +780,42 @@ def test_public_giveaway_preview_only_returns_live_discoverable_giveaways(monkey
         db.execute("UPDATE giveaways SET discoverable=0 WHERE giveaway_id=?", (giveaway_id,))
     private = client.get(f"/api/discovery/giveaways/{giveaway_id}")
     assert private.status_code == 404
+
+
+def test_authoritative_vote_snapshots_override_raw_vote_count_and_ignore_stale_versions(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", "test-ingest-secret")
+    giveaway_id = "GW-VOTE-SNAPSHOT-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    now = main.utc_now().isoformat()
+    with main.db_conn() as db:
+        db.execute(
+            "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,outcome,joined_at,name_moderation_status) "
+            "VALUES(?,?,?,?,?,?,?)",
+            ("snapshot-candidate", giveaway_id, str(user_id), "Snapshot Candidate", "pending", now, "approved"),
+        )
+
+    ingest_headers = {"X-ZEVIX-INGEST-KEY": "test-ingest-secret"}
+    snapshot = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participant-votes",
+        headers=ingest_headers,
+        json={"telegram_user_id": str(user_id), "votes_received": 12, "votes_version": 5, "event_id": "snapshot-v5"},
+    )
+    assert snapshot.status_code == 200, snapshot.text
+    assert snapshot.json()["votes_received"] == 12
+
+    stale = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participant-votes",
+        headers=ingest_headers,
+        json={"telegram_user_id": str(user_id), "votes_received": 7, "votes_version": 4, "event_id": "snapshot-v4"},
+    )
+    assert stale.status_code == 200
+    assert stale.json()["stale"] is True
+    assert stale.json()["votes_received"] == 12
+
+    history = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    assert history.status_code == 200
+    item = next(row for row in history.json()["items"] if row["giveaway_id"] == giveaway_id)
+    assert item["votes_received"] == 12
+    assert item["standing"]["votes_received"] == 12
