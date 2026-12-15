@@ -45,9 +45,10 @@ once with the original, un-upgraded text — so a bad id degrades that one
 message to plain emoji instead of failing the send outright.
 """
 from __future__ import annotations
+import asyncio
 import logging
 from telegram.ext import ExtBot
-from telegram.error import BadRequest
+from telegram.error import BadRequest, NetworkError
 
 from utils.premium_emoji import emojify_html, premium_emojis_enabled
 from utils.small_caps import sc
@@ -227,11 +228,34 @@ class PremiumEmojiBot(ExtBot):
         return await super().send_document(*args, **kwargs)
 
     async def answer_callback_query(self, *args, **kwargs):
-        # Popup / toast text shown when a button is tapped.
+        # Callback acknowledgements are short-lived UI feedback, not the vote
+        # itself. A transient connect failure must not abort the handler before
+        # it reaches the actual business logic. Retry ONLY this idempotent-ish
+        # acknowledgement; never replay send_message or vote writes here.
         args, kwargs = _guard_argument(args, kwargs, "text", 1)
         args, kwargs = _keywordize_text_argument(args, kwargs, "text", 1)
         args, kwargs = _font_argument(args, kwargs, "text", 1)
-        return await super().answer_callback_query(*args, **kwargs)
+
+        for attempt in range(3):
+            try:
+                return await super().answer_callback_query(*args, **kwargs)
+            except NetworkError as exc:
+                if attempt == 2:
+                    logger.warning(
+                        "Telegram callback acknowledgement unavailable after bounded retries (%s).",
+                        type(exc).__name__,
+                    )
+                    return False
+                await asyncio.sleep(0.15 * (2 ** attempt))
+            except BadRequest:
+                # If the first request reached Telegram but its response was
+                # lost, a retry can legitimately report that the callback
+                # query has already expired/been answered. The acknowledgement
+                # is optional; do not turn that into a failed user operation.
+                if attempt > 0:
+                    logger.debug("Callback acknowledgement expired after a network retry.")
+                    return False
+                raise
 
     async def send_video(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "caption", 6)
