@@ -190,7 +190,12 @@ async def post_init(application: Application) -> None:
     anti_abuse = AntiAbuseService()
     leaderboard = LeaderboardService(records)
     winner_service = WinnerService(records, audit)
-    premium_service = PremiumService(records, audit)
+    creator_sync = CreatorSyncService(
+        api_url=CONFIG.creator_api_url,
+        ingest_key=CONFIG.creator_event_ingest_key,
+        db_path=CONFIG.creator_outbox_path,
+    )
+    premium_service = PremiumService(records, audit, creator_sync=creator_sync)
     payment_service = PaymentService(records, audit, premium_service)
     notifications = NotificationService(bot)
     moderation_event_notifier = ModerationEventNotifier(
@@ -206,11 +211,6 @@ async def post_init(application: Application) -> None:
     channel_service = ChannelService(bot, records, audit)
     cleanup_service = CleanupService(records)
     voter_lookup_service = VoterLookupService(records)
-    creator_sync = CreatorSyncService(
-        api_url=CONFIG.creator_api_url,
-        ingest_key=CONFIG.creator_event_ingest_key,
-        db_path=CONFIG.creator_outbox_path,
-    )
     await creator_sync.start()
     health_monitor = HealthMonitorService(
         bot=bot,
