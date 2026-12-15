@@ -307,11 +307,9 @@ async def test_premium_host_can_keep_same_join_gate_channel(giveaway_service, ch
 
 
 @pytest.mark.asyncio
-async def test_non_premium_host_is_still_required_to_connect_a_channel_no_default_used(giveaway_service, channel_service, channel_bot):
-    """There is no default/fallback channel for real hosts at all — a
-    host with zero connected channels is asked to connect one whether or
-    not they're Premium, and no giveaway is created against
-    CONFIG.voting_channel/required_channel on their behalf."""
+async def test_free_host_uses_default_channel_without_connecting_a_personal_channel(giveaway_service, channel_service, channel_bot):
+    """Free hosts use the configured shared channel. Adding a personal
+    hosting / Force Join channel is reserved for Premium users."""
     class NotPremium:
         async def is_active(self, user_id):
             return False
@@ -323,9 +321,11 @@ async def test_non_premium_host_is_still_required_to_connect_a_channel_no_defaul
     await wizard.start_wizard(update, context)
 
     assert len(await giveaway_service.list_by_host(ALICE)) == 0
-    assert context.user_data.get("awaiting_channel_input") is True
-    text, markup = update.message.replies[0]
-    assert "Send the channel's" in text
+    assert context.user_data.get("awaiting_channel_input") is not True
+    pending = context.user_data["gw_pending_create"]
+    assert pending["step"] == "setup_mode"
+    assert pending["channel_id"] == wizard._resolve_channel_id(giveaway_service)
+    assert pending["required_channels"] == [wizard.CONFIG.required_channel]
 
 
 @pytest.mark.asyncio
