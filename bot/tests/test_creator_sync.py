@@ -102,3 +102,34 @@ async def test_participant_state_projection_carries_disqualification_flag(tmp_pa
     await service.enqueue_participant("GW-STATE", participant, user, "approved")
 
     assert captured[0][1]["is_disqualified"] is True
+
+
+@pytest.mark.asyncio
+async def test_giveaway_projection_carries_authoritative_self_vote_setting(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    captured = []
+
+    async def capture(path, payload, event_id=None):
+        captured.append((path, payload, event_id))
+
+    service.enqueue = capture
+    giveaway = SimpleNamespace(
+        id="GW-SELF-VOTE",
+        created_at=1_700_000_000,
+        data={
+            "host_id": 12345,
+            "channel_id": "-1001234567890",
+            "title": "Self vote test",
+            "allow_self_vote": True,
+            "multi_vote_enabled": False,
+        },
+    )
+    host = SimpleNamespace(id=12345, first_name="Owner", username="owner")
+
+    await service.enqueue_giveaway(giveaway, host, "zevixvote_bot")
+
+    assert len(captured) == 1
+    path, payload, _ = captured[0]
+    assert path == "/api/internal/giveaways/GW-SELF-VOTE"
+    assert payload["allow_self_vote"] is True
+    assert payload["multi_vote_enabled"] is False

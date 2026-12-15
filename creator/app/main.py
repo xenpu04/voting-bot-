@@ -108,6 +108,7 @@ def init_db() -> None:
                 channel_title TEXT NOT NULL DEFAULT '',
                 host_telegram_user_id TEXT NOT NULL DEFAULT '',
                 multi_vote_enabled INTEGER NOT NULL DEFAULT 1,
+                allow_self_vote INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY(creator_id) REFERENCES creators(creator_id) ON DELETE CASCADE
             );
             CREATE TABLE IF NOT EXISTS giveaway_participants (
@@ -275,6 +276,8 @@ def init_db() -> None:
             db.execute("ALTER TABLE giveaways ADD COLUMN host_telegram_user_id TEXT NOT NULL DEFAULT ''")
         if "multi_vote_enabled" not in giveaway_columns:
             db.execute("ALTER TABLE giveaways ADD COLUMN multi_vote_enabled INTEGER NOT NULL DEFAULT 1")
+        if "allow_self_vote" not in giveaway_columns:
+            db.execute("ALTER TABLE giveaways ADD COLUMN allow_self_vote INTEGER NOT NULL DEFAULT 0")
         vote_columns = {row[1] for row in db.execute("PRAGMA table_info(giveaway_votes)").fetchall()}
         if "event_id" not in vote_columns:
             db.execute("ALTER TABLE giveaway_votes ADD COLUMN event_id TEXT")
@@ -422,6 +425,7 @@ class CampaignSyncEvent(BaseModel):
     status: str = Field(default="live", max_length=20)
     discoverable: bool = True
     multi_vote_enabled: bool = True
+    allow_self_vote: bool = False
     max_winners: int = Field(default=1, ge=1, le=100)
     created_at: str = Field(default="", max_length=80)
 
@@ -1443,25 +1447,25 @@ def ingest_campaign(
         if existing:
             db.execute(
                 "UPDATE giveaways SET creator_id=?,bot_username=?,channel_username=?,title=?,description=?,prize_label=?,"
-                "ends_at=?,status=?,channel_id=?,channel_title=?,host_telegram_user_id=?,multi_vote_enabled=?,"
+                "ends_at=?,status=?,channel_id=?,channel_title=?,host_telegram_user_id=?,multi_vote_enabled=?,allow_self_vote=?,"
                 "discoverable=COALESCE(visibility_override,?) WHERE giveaway_id=?",
                 (
                     creator_id, payload.bot_username.lstrip("@"), payload.channel_username.lstrip("@"),
                     payload.title, payload.description, payload.prize_label, payload.ends_at,
                     status_value, payload.channel_id, payload.channel_title, tg_id,
-                    int(payload.multi_vote_enabled), int(payload.discoverable), giveaway_id,
+                    int(payload.multi_vote_enabled), int(payload.allow_self_vote), int(payload.discoverable), giveaway_id,
                 ),
             )
         else:
             db.execute(
                 "INSERT INTO giveaways(giveaway_id,creator_id,bot_username,channel_username,title,description,prize_label,"
-                "ends_at,status,participant_count,discoverable,created_at,channel_id,channel_title,host_telegram_user_id,multi_vote_enabled) "
-                "VALUES(?,?,?,?,?,?,?,?,?,0,?,?, ?,?,?,?)",
+                "ends_at,status,participant_count,discoverable,created_at,channel_id,channel_title,host_telegram_user_id,multi_vote_enabled,allow_self_vote) "
+                "VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)",
                 (
                     giveaway_id, creator_id, payload.bot_username.lstrip("@"), payload.channel_username.lstrip("@"),
                     payload.title, payload.description, payload.prize_label, payload.ends_at, status_value,
                     int(payload.discoverable), created_at, payload.channel_id, payload.channel_title, tg_id,
-                    int(payload.multi_vote_enabled),
+                    int(payload.multi_vote_enabled), int(payload.allow_self_vote),
                 ),
             )
         db.execute(
@@ -1644,7 +1648,7 @@ def ingest_vote(giveaway_id: str, payload: VoteEvent, _: None = Depends(require_
                 ).fetchone()[0]
                 return {"ok": True, "duplicate_event": True, "votes_received": int(current_total)}
         campaign = db.execute(
-            "SELECT multi_vote_enabled FROM giveaways WHERE giveaway_id=?", (giveaway_id,)
+            "SELECT multi_vote_enabled,allow_self_vote FROM giveaways WHERE giveaway_id=?", (giveaway_id,)
         ).fetchone()
         if not campaign:
             raise HTTPException(404, "Giveaway not found")
@@ -1654,7 +1658,11 @@ def ingest_vote(giveaway_id: str, payload: VoteEvent, _: None = Depends(require_
         ).fetchone()
         if not candidate:
             raise HTTPException(404, "Vote recipient is not a participant in this giveaway")
-        if not payload.is_anonymous and payload.voter_telegram_user_id == payload.candidate_telegram_user_id:
+        if (
+            not payload.is_anonymous
+            and payload.voter_telegram_user_id == payload.candidate_telegram_user_id
+            and not bool(campaign["allow_self_vote"])
+        ):
             raise HTTPException(400, "A participant cannot be recorded as their own voter")
 
         # The bot-created campaign record is authoritative. The caller may

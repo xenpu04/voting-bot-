@@ -147,6 +147,7 @@ class CreatorSyncService:
                 "status": str(data.get("state") or "ACTIVE").lower(),
                 "discoverable": bool(data.get("discoverable", True)),
                 "multi_vote_enabled": bool(data.get("multi_vote_enabled", True)),
+                "allow_self_vote": bool(data.get("allow_self_vote", False)),
                 "max_winners": max(1, min(100, int(data.get("max_winners", 1) or 1))),
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(getattr(rec, "created_at", time.time()) or time.time())),
             },

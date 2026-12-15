@@ -270,3 +270,120 @@ def test_campaign_visibility_is_owner_scoped_and_live_only(monkeypatch):
     finally:
         main.app.dependency_overrides.pop(original, None)
 
+
+
+def test_internal_campaign_projection_honors_self_voting_setting(monkeypatch):
+    import uuid
+
+    from app.main import CampaignSyncEvent, ParticipantEvent, VoteEvent
+
+    ingest_key = "creator-self-vote-test-key"
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", ingest_key)
+    headers = {"X-ZEVIX-INGEST-KEY": ingest_key}
+    suffix = uuid.uuid4().hex[:12]
+    owner_id = "7812345" + str(int(suffix[:6], 16) % 1000000).zfill(6)
+    giveaway_id = f"GW-SELF-{suffix}"
+
+    campaign = CampaignSyncEvent(
+        host_telegram_user_id=owner_id,
+        host_first_name="Self Vote Owner",
+        bot_username="zevixvote_bot",
+        title="Self vote campaign",
+        allow_self_vote=True,
+        multi_vote_enabled=True,
+    )
+    response = client.post(
+        f"/api/internal/giveaways/{giveaway_id}",
+        json=campaign.model_dump(),
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+    participant = ParticipantEvent(
+        telegram_user_id=owner_id,
+        display_name="Self Vote Owner",
+        outcome="pending",
+        name_moderation_status="approved",
+    )
+    response = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participants",
+        json=participant.model_dump(),
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+    vote = VoteEvent(
+        event_id=uuid.uuid4().hex,
+        candidate_telegram_user_id=owner_id,
+        voter_telegram_user_id=owner_id,
+        voter_display_name="Self Vote Owner",
+    )
+    response = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/votes",
+        json=vote.model_dump(),
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+    with main.db_conn() as db:
+        campaign_row = db.execute(
+            "SELECT allow_self_vote FROM giveaways WHERE giveaway_id=?",
+            (giveaway_id,),
+        ).fetchone()
+        vote_row = db.execute(
+            "SELECT voter_telegram_user_id FROM giveaway_votes WHERE giveaway_id=?",
+            (giveaway_id,),
+        ).fetchone()
+    assert campaign_row is not None and campaign_row["allow_self_vote"] == 1
+    assert vote_row is not None and vote_row["voter_telegram_user_id"] == owner_id
+
+
+def test_internal_campaign_projection_rejects_self_voting_when_disabled(monkeypatch):
+    import uuid
+
+    from app.main import CampaignSyncEvent, ParticipantEvent, VoteEvent
+
+    ingest_key = "creator-self-vote-disabled-test-key"
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", ingest_key)
+    headers = {"X-ZEVIX-INGEST-KEY": ingest_key}
+    suffix = uuid.uuid4().hex[:12]
+    owner_id = "7812345" + str(int(suffix[:6], 16) % 1000000).zfill(6)
+    giveaway_id = f"GW-NO-SELF-{suffix}"
+
+    campaign = CampaignSyncEvent(
+        host_telegram_user_id=owner_id,
+        host_first_name="Self Vote Owner",
+        bot_username="zevixvote_bot",
+        title="No self vote campaign",
+        allow_self_vote=False,
+    )
+    response = client.post(
+        f"/api/internal/giveaways/{giveaway_id}",
+        json=campaign.model_dump(),
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+    participant = ParticipantEvent(
+        telegram_user_id=owner_id,
+        display_name="Self Vote Owner",
+        name_moderation_status="approved",
+    )
+    response = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participants",
+        json=participant.model_dump(),
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+    vote = VoteEvent(
+        event_id=uuid.uuid4().hex,
+        candidate_telegram_user_id=owner_id,
+        voter_telegram_user_id=owner_id,
+    )
+    response = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/votes",
+        json=vote.model_dump(),
+        headers=headers,
+    )
+    assert response.status_code == 400
