@@ -326,7 +326,7 @@ class BotConnect(BaseModel):
 
 
 class PremiumGrant(BaseModel):
-    telegram_user_id: str = Field(min_length=1, max_length=32, pattern=r"^\\d+$")
+    telegram_user_id: str = Field(min_length=1, max_length=32, pattern=r"^\d+$")
     days: int = Field(ge=1, le=3650)
 
 
@@ -1301,6 +1301,10 @@ def ingest_campaign(
                     int(payload.multi_vote_enabled),
                 ),
             )
+        db.execute(
+            "UPDATE giveaways SET max_winners=? WHERE giveaway_id=?",
+            (payload.max_winners, giveaway_id),
+        )
         count = db.execute(
             "SELECT COUNT(*) FROM giveaway_participants WHERE giveaway_id=? AND name_moderation_status='approved'",
             (giveaway_id,),
@@ -1366,6 +1370,11 @@ def ingest_participant(giveaway_id: str, payload: ParticipantEvent, _: None = De
         exists = db.execute("SELECT giveaway_id FROM giveaways WHERE giveaway_id=?", (giveaway_id,)).fetchone()
         if not exists:
             raise HTTPException(404, "Giveaway not found")
+        previous = db.execute(
+            "SELECT outcome FROM giveaway_participants WHERE giveaway_id=? AND telegram_user_id=?",
+            (giveaway_id, payload.telegram_user_id),
+        ).fetchone()
+        previous_outcome = previous["outcome"] if previous else None
         db.execute(
             "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,username,profile_photo_url,outcome,eligible_voter_count,joined_at,name_moderation_status) "
             "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(giveaway_id,telegram_user_id) DO UPDATE SET "
@@ -1380,6 +1389,15 @@ def ingest_participant(giveaway_id: str, payload: ParticipantEvent, _: None = De
             (giveaway_id,),
         ).fetchone()[0]
         db.execute("UPDATE giveaways SET participant_count=? WHERE giveaway_id=?", (int(count), giveaway_id))
+        if payload.outcome in {"won", "not_won"} and previous_outcome != payload.outcome:
+            insert_notification(
+                db,
+                payload.telegram_user_id,
+                "giveaway_result",
+                "Giveaway result updated",
+                "A giveaway you entered has a new result.",
+                giveaway_id,
+            )
     return {"ok": True, "giveaway_id": giveaway_id, "participant_user_id": payload.telegram_user_id}
 
 
@@ -1484,6 +1502,14 @@ def ingest_vote(giveaway_id: str, payload: VoteEvent, _: None = Depends(require_
                 "INSERT OR IGNORE INTO ingested_events(event_id,event_type,received_at) VALUES(?,?,?)",
                 (payload.event_id, "vote", now),
             )
+        insert_notification(
+            db,
+            payload.candidate_telegram_user_id,
+            "vote",
+            "New vote received",
+            "Your approved entry has received a new vote.",
+            giveaway_id,
+        )
         vis = db.execute(
             "SELECT is_anonymous FROM giveaway_votes WHERE giveaway_id=? AND candidate_telegram_user_id=?",
             (giveaway_id, payload.candidate_telegram_user_id),
