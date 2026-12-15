@@ -190,10 +190,10 @@ def owner_panel_keyboard() -> InlineKeyboardMarkup:
     rows = [
         [_btn("📊 Overview", "owner_panel:overview", PRIMARY), _btn("🗄 Storage", "owner_panel:storage", PRIMARY)],
         [_btn("👥 Users & Premium", "owner_panel:users", PRIMARY), _btn("🛡 Moderation", "owner_panel:moderation", PRIMARY)],
-        [_btn("🤖 AI & Filters", "owner_panel:ai", PRIMARY), _btn("🎁 Rewards", "owner_panel:rewards", PRIMARY)],
+        [_btn("🤖 AI & Filters", "owner_panel:ai_filter", PRIMARY), _btn("🎁 Rewards", "owner_panel:rewards", PRIMARY)],
         [_btn("👑 Admin Roles", "owner_panel:bot_admins", PRIMARY), _btn("💰 Transactions", "owner_panel:transactions", PRIMARY)],
         [_btn("📈 Analytics", "owner_panel:analytics", PRIMARY), _btn("🧭 Voter Lookup", "owner_panel:voters", PRIMARY)],
-        [_btn("🧰 Operations", "owner_panel:operations", PRIMARY), _btn("📜 Audit & Security", "owner_panel:audit", PRIMARY)],
+        [_btn("🧰 Operations", "owner_panel:operations", PRIMARY), _btn("📜 Audit & Security", "owner_panel:audit_security", PRIMARY)],
         [_btn("💠 Credit Requests", "owner_panel:credit_requests", PRIMARY), _btn("🌟 Premium Emoji", "owner_panel:premiumemoji", PRIMARY)],
         [_btn("📢 Broadcast", "owner_panel:broadcast", PRIMARY), _btn("🖼 Welcome Banner", "owner_panel:banner", PRIMARY)],
         [_btn("🏠 Back to Menu", encode("home"), PRIMARY)],
