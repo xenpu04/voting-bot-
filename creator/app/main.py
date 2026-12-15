@@ -1222,6 +1222,7 @@ def creator_participations(
         item["hidden_voter_count"]=int(item.get("hidden_voter_count") or 0)
         item["not_voted_count"]=max(0,int(eligible)-int(item["votes_received"])) if eligible is not None else None
         item["max_winners"] = int(item.get("max_winners") or 1)
+        item["is_disqualified"] = bool(item.get("is_disqualified"))
         item["standing"] = standings_by_giveaway.get(item["giveaway_id"])
         items.append(item)
     return {
