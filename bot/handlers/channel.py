@@ -34,6 +34,13 @@ from utils.keyboards import (
 logger = logging.getLogger("channel_handlers")
 
 
+async def _has_premium_channel_access(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> bool:
+    if int(user_id) == int(CONFIG.owner_id):
+        return True
+    premium_service = context.bot_data.get("premium_service")
+    return bool(premium_service and await premium_service.is_active(int(user_id)))
+
+
 async def _show_access_denied(query) -> None:
     await query.answer("❌ Access denied.", show_alert=True)
     await safe_edit(query, access_denied_text(), parse_mode="HTML", reply_markup=access_denied_keyboard())
@@ -83,6 +90,13 @@ async def add_channel_start_callback(update: Update, context: ContextTypes.DEFAU
     host — there is no default/fallback channel, so connecting a channel
     is mandatory for everyone, not a Premium perk."""
     query = update.callback_query
+    user = update.effective_user
+    if user is None or not await _has_premium_channel_access(context, user.id):
+        await query.answer(
+            "Premium is required to connect your own Force Join / hosting channel.",
+            show_alert=True,
+        )
+        return
     await query.answer()
     clear_awaiting_states(context.user_data)
     context.user_data["awaiting_channel_input"] = True
@@ -101,6 +115,12 @@ async def handle_channel_input_text(update: Update, context: ContextTypes.DEFAUL
     context.user_data.pop("awaiting_channel_input", None)
     channel_service: ChannelService = context.bot_data["channel_service"]
     user = update.effective_user
+    if user is None or not await _has_premium_channel_access(context, user.id):
+        await update.message.reply_text(
+            "🔒 Connecting a personal Force Join / hosting channel is a Premium feature. "
+            "Free users can use the bot's default channel. Ask the Owner about Premium access."
+        )
+        return True
 
     if CONFIG.premium_max_channels > 0:
         existing = await channel_service.list_for_owner(user.id)
