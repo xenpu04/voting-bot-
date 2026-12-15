@@ -431,6 +431,16 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
         logger.info("Skipped update for a chat that has blocked/removed the bot: %s", context.error)
         return
 
+    if isinstance(context.error, NetworkError):
+        # Short Telegram transport interruptions are not application crashes.
+        # The callback acknowledgement path retries locally; other transient
+        # request failures are recorded without noisy owner/user error replies.
+        logger.warning(
+            "Transient Telegram API network failure while processing an update (%s).",
+            type(context.error).__name__,
+        )
+        return
+
     logger.error("Unhandled exception while processing update: %s", context.error, exc_info=context.error)
 
     # Safety net for the startup probe in _probe_premium_icon_support:
