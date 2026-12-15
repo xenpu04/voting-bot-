@@ -603,6 +603,13 @@ async def run(args: argparse.Namespace) -> int:
         )
         inventory_path.chmod(0o600)
 
+        preliminary_manifest_path = OUTPUT_DIR / "recovery_manifest.json"
+        preliminary_manifest_path.write_text(
+            json.dumps(scan_manifest, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        preliminary_manifest_path.chmod(0o600)
+
         if not scan_manifest["all_sources_complete"]:
             print("INCOMPLETE BACKUP SCAN — no import bundle will be created or sent.")
             print(f"Current channel inventory saved: {inventory_path}")
@@ -651,14 +658,14 @@ async def run(args: argparse.Namespace) -> int:
         await client.disconnect()
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Recover all ZEVIX Telegram backups and storage records locally.")
     parser.add_argument("--storage-chat", help="Numeric STORAGE_CHAT_ID or accessible @channel username; required for full backup recovery.")
     parser.add_argument("--bot-username", default="@zevixvote_bot", help="ZEVIX bot username.")
     parser.add_argument("--owner-id", required=True, type=int, help="Configured ZEVIX main OWNER_ID; used to verify the local Telegram login.")
     parser.add_argument("--channels-only", action="store_true", help="Only discover current Bot membership; no backup key/storage chat is needed.")
     parser.add_argument("--send", action="store_true", help="Send the validated consolidated bundle to the Bot after the full scan.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not args.channels_only and not args.storage_chat:
         parser.error("--storage-chat is required unless --channels-only is used.")
     return args
