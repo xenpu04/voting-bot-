@@ -273,7 +273,7 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
     creator_sync = context.bot_data.get("creator_sync")
     if creator_sync:
         try:
-            await creator_sync.enqueue_vote_details(giveaway_id, participant, user, vote_record.id)
+            await creator_sync.enqueue_vote_details(giveaway_id, participant, user, vote_record.id, vote_version=vote_record.version)
         except Exception:
             pass
         for refreshed_id in refreshed_participant_ids:
