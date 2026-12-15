@@ -668,6 +668,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if not args.channels_only and not args.storage_chat:
         parser.error("--storage-chat is required unless --channels-only is used.")
+    if args.channels_only and args.send:
+        parser.error("--send cannot be used together with --channels-only.")
     return args
 
 
