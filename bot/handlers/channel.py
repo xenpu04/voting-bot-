@@ -88,6 +88,9 @@ async def channels_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def add_channel_start_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Premium-only personal channel connection entry point."""
     query = update.callback_query
+    # Starting a new flow must clear stale text-router state even when the
+    # user is denied the Premium-only operation.
+    clear_awaiting_states(context.user_data)
     user = update.effective_user
     if user is None or not await _has_premium_channel_access(context, user.id):
         await query.answer(
@@ -96,7 +99,6 @@ async def add_channel_start_callback(update: Update, context: ContextTypes.DEFAU
         )
         return
     await query.answer()
-    clear_awaiting_states(context.user_data)
     context.user_data["awaiting_channel_input"] = True
     await safe_edit(query, add_channel_prompt_text(), parse_mode="HTML", reply_markup=add_channel_keyboard())
 
