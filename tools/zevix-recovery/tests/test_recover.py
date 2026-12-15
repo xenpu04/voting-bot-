@@ -49,6 +49,17 @@ class RecoveryScannerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             record_payload_from_storage_message("STORAGE_RECORD\nTYPE: USER\nID: x\n\nnot json")
 
+    def test_rejects_storage_record_header_payload_mismatch(self):
+        raw = (
+            "STORAGE_RECORD\n"
+            "TYPE: USER\n"
+            "ID: somebody-else\n"
+            "VERSION: 1\n\n"
+            + json.dumps(sample_record())
+        )
+        with self.assertRaisesRegex(ValueError, "header does not match"):
+            record_payload_from_storage_message(raw)
+
     def test_validates_snapshot_record_key_against_record_id(self):
         with self.assertRaises(ValueError):
             validate_record_payload(sample_record(), expected_id="different-id")
