@@ -156,6 +156,7 @@ class CreatorSyncService:
                 "outcome": outcome,
                 "eligible_voter_count": None,
                 "name_moderation_status": moderation,
+                "is_disqualified": bool(rec.data.get("disqualified", False)),
             },
         )
 
@@ -230,6 +231,16 @@ class CreatorSyncService:
                 },
                 event_id=f"result:{giveaway_id}:{participant.id}:{outcome}",
             )
+
+    async def enqueue_participant_state(self, giveaway_id: str, rec) -> None:
+        """Re-project an approved participant after a host eligibility change."""
+        from types import SimpleNamespace
+        telegram_id = rec.data.get("telegram_id")
+        if not str(telegram_id or "").isdigit():
+            return
+        user = SimpleNamespace(id=int(telegram_id), username=rec.data.get("username"))
+        status = "approved" if rec.status == "approved" else "pending_review"
+        await self.enqueue_participant(giveaway_id, rec, user, status)
 
     async def enqueue_participant_snapshot(self, giveaway_id: str, participant) -> None:
         """Project the authoritative participant vote total after any count change.
