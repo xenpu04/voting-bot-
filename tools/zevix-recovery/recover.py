@@ -510,20 +510,20 @@ async def run(args: argparse.Namespace) -> int:
         raise RuntimeError("Telegram API ID/API hash is missing or invalid.")
     api_id = int(api_id_text)
 
-    encryption_key = getpass.getpass("Original BACKUP_ENCRYPTION_KEY (hidden, never share): ").strip()
-    try:
-        fernet = Fernet(encryption_key.encode("ascii"))
-    except (ValueError, UnicodeEncodeError) as exc:
-        raise RuntimeError("The entered backup key is not a valid Fernet key.") from exc
+    fernet = None
+    if not args.channels_only:
+        encryption_key = getpass.getpass("Original BACKUP_ENCRYPTION_KEY (hidden, never share): ").strip()
+        try:
+            fernet = Fernet(encryption_key.encode("ascii"))
+        except (ValueError, UnicodeEncodeError) as exc:
+            raise RuntimeError("The entered backup key is not a valid Fernet key.") from exc
+    elif args.send:
+        raise RuntimeError("--send cannot be used together with --channels-only.")
 
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     STATE_DIR.chmod(0o700)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.chmod(0o700)
-    SOURCE_DIR.mkdir(parents=True, exist_ok=True)
-    SOURCE_DIR.chmod(0o700)
-    BUNDLE_DIR.mkdir(parents=True, exist_ok=True)
-    BUNDLE_DIR.chmod(0o700)
 
     client = TelegramClient(
         str(SESSION_PATH),
@@ -552,6 +552,32 @@ async def run(args: argparse.Namespace) -> int:
                 "Signed-in account does not match --owner-id. No history was exported or uploaded."
             )
 
+        if args.channels_only:
+            print("Authorized owner account confirmed. Checking current Bot membership in accessible channels/groups…")
+            channel_inventory, _tracked_records = await scan_account_dialogs(
+                client, args.bot_username, args.owner_id
+            )
+            inventory_path = OUTPUT_DIR / "channel_inventory.json"
+            inventory_path.write_text(
+                json.dumps(channel_inventory, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            inventory_path.chmod(0o600)
+            membership_counts = Counter(row["bot_status"] for row in channel_inventory)
+            print("\nCURRENT CHANNEL INVENTORY")
+            print(f"Chats checked: {len(channel_inventory)}")
+            for status in ("ADMIN", "MEMBER", "REMOVED", "UNKNOWN"):
+                print(f"{status}: {membership_counts.get(status, 0)}")
+            print(f"Report: {inventory_path}")
+            print("This scan is read-only. No Bot data or giveaway was changed.")
+            return 0
+
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        SOURCE_DIR.mkdir(parents=True, exist_ok=True)
+        SOURCE_DIR.chmod(0o700)
+        BUNDLE_DIR.mkdir(parents=True, exist_ok=True)
+        BUNDLE_DIR.chmod(0o700)
+
         print("Authorized owner account confirmed. Scanning the configured storage channel history…")
         scan_manifest, scan_data = await scan_storage_history(
             client, args.storage_chat, fernet, SOURCE_DIR
@@ -562,15 +588,27 @@ async def run(args: argparse.Namespace) -> int:
             f"{scan_manifest['backup_files_seen']} .fernet files, "
             f"{scan_manifest['storage_record_messages']} STORAGE_RECORD messages."
         )
-        if not scan_manifest["all_sources_complete"]:
-            print("INCOMPLETE SOURCE SCAN — no import bundle will be created or sent.")
-            print(json.dumps(scan_manifest, ensure_ascii=False, indent=2))
-            return 2
 
+        # Channel discovery is independent from backup decryption. Even when an
+        # old file has the wrong key/corrupt contents, the current membership
+        # report is still written locally.
         print("Checking the Bot's current membership in channels/groups visible to this account…")
         channel_inventory, tracked_records = await scan_account_dialogs(
             client, args.bot_username, args.owner_id
         )
+        inventory_path = OUTPUT_DIR / "channel_inventory.json"
+        inventory_path.write_text(
+            json.dumps(channel_inventory, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        inventory_path.chmod(0o600)
+
+        if not scan_manifest["all_sources_complete"]:
+            print("INCOMPLETE BACKUP SCAN — no import bundle will be created or sent.")
+            print(f"Current channel inventory saved: {inventory_path}")
+            print(json.dumps(scan_manifest, ensure_ascii=False, indent=2))
+            return 2
+
         encrypted, final_manifest = make_bulk_bundle(
             scan_manifest,
             scan_data["records"],
@@ -584,12 +622,6 @@ async def run(args: argparse.Namespace) -> int:
         bundle_path = BUNDLE_DIR / f"zevix_bulk_merge_{stamp}.fernet"
         bundle_path.write_bytes(encrypted)
         bundle_path.chmod(0o600)
-        inventory_path = OUTPUT_DIR / "channel_inventory.json"
-        inventory_path.write_text(
-            json.dumps(channel_inventory, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        inventory_path.chmod(0o600)
         manifest_path = OUTPUT_DIR / "recovery_manifest.json"
         manifest_path.write_text(
             json.dumps(final_manifest, ensure_ascii=False, indent=2, default=str),
@@ -598,7 +630,7 @@ async def run(args: argparse.Namespace) -> int:
         manifest_path.chmod(0o600)
 
         print("\nCOMPLETE LOCAL INVENTORY")
-        print(f"Encrypted backups validated: {final_manifest['backup_files_validated']}")
+        print(f"Encrypted backup files validated: {final_manifest['backup_files_validated']}")
         print(f"STORAGE_RECORD messages parsed: {final_manifest['storage_record_messages']}")
         print(f"Snapshot record versions preserved in history archive: {final_manifest['snapshot_record_versions']}")
         print(f"Final merged record count: {final_manifest['merged_record_count']}")
@@ -621,11 +653,15 @@ async def run(args: argparse.Namespace) -> int:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Recover all ZEVIX Telegram backups and storage records locally.")
-    parser.add_argument("--storage-chat", required=True, help="Numeric STORAGE_CHAT_ID or accessible @channel username.")
+    parser.add_argument("--storage-chat", help="Numeric STORAGE_CHAT_ID or accessible @channel username; required for full backup recovery.")
     parser.add_argument("--bot-username", default="@zevixvote_bot", help="ZEVIX bot username.")
     parser.add_argument("--owner-id", required=True, type=int, help="Configured ZEVIX main OWNER_ID; used to verify the local Telegram login.")
+    parser.add_argument("--channels-only", action="store_true", help="Only discover current Bot membership; no backup key/storage chat is needed.")
     parser.add_argument("--send", action="store_true", help="Send the validated consolidated bundle to the Bot after the full scan.")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if not args.channels_only and not args.storage_chat:
+        parser.error("--storage-chat is required unless --channels-only is used.")
+    return args
 
 
 if __name__ == "__main__":
