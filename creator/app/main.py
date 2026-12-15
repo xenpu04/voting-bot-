@@ -783,12 +783,17 @@ def result_report_data(giveaway_id: str, include_private_ids: bool = False) -> d
         if not campaign:
             return None
         totals = db.execute(
-            "SELECT COUNT(*) AS participants, (SELECT COUNT(*) FROM giveaway_votes WHERE giveaway_id=?) AS total_votes "
-            "FROM giveaway_participants WHERE giveaway_id=?", (giveaway_id, giveaway_id)
+            "SELECT COUNT(*) AS participants, "
+            "COALESCE(SUM(CASE WHEN p.votes_version>0 THEN p.votes_received ELSE "
+            "(SELECT COUNT(*) FROM giveaway_votes v WHERE v.giveaway_id=p.giveaway_id "
+            "AND v.candidate_telegram_user_id=p.telegram_user_id) END),0) AS total_votes "
+            "FROM giveaway_participants p WHERE p.giveaway_id=?",
+            (giveaway_id,),
         ).fetchone()
         winner_sql = (
             "SELECT p.display_name,p.username,p.profile_photo_url,p.telegram_user_id, "
-            "(SELECT COUNT(*) FROM giveaway_votes v WHERE v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id) AS votes_received "
+            "CASE WHEN p.votes_version>0 THEN p.votes_received ELSE "
+            "(SELECT COUNT(*) FROM giveaway_votes v WHERE v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id) END AS votes_received "
             "FROM giveaway_participants p WHERE p.giveaway_id=? AND p.outcome='won' ORDER BY votes_received DESC,p.display_name COLLATE NOCASE"
         )
         winners = [dict(row) for row in db.execute(winner_sql, (giveaway_id,)).fetchall()]
@@ -1115,7 +1120,11 @@ def creator_overview(user: dict[str, Any] = Depends(current_user)) -> dict[str, 
         participants = db.execute("SELECT COALESCE(SUM(participant_count),0) FROM giveaways WHERE creator_id=?", (user["creator_id"],)).fetchone()[0]
         joined = db.execute("SELECT COUNT(*) FROM giveaway_participants WHERE telegram_user_id=?", (tg_id,)).fetchone()[0]
         votes_received = db.execute(
-            "SELECT COUNT(*) FROM giveaway_votes WHERE candidate_telegram_user_id=?", (tg_id,)
+            "SELECT COALESCE(SUM(CASE WHEN p.votes_version>0 THEN p.votes_received ELSE "
+            "(SELECT COUNT(*) FROM giveaway_votes v WHERE v.giveaway_id=p.giveaway_id "
+            "AND v.candidate_telegram_user_id=p.telegram_user_id) END),0) "
+            "FROM giveaway_participants p WHERE p.telegram_user_id=?",
+            (tg_id,),
         ).fetchone()[0]
         votes_cast = db.execute(
             "SELECT COUNT(*) FROM giveaway_votes WHERE voter_telegram_user_id=?", (tg_id,)
