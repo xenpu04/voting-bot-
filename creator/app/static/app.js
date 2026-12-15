@@ -131,6 +131,14 @@
     try{if(state.tg?.openTelegramLink)state.tg.openTelegramLink(url);else window.open(url,"_blank","noopener,noreferrer");}
     catch(_){window.open(url,"_blank","noopener,noreferrer");}
   }
+  function openExternalTelegramLink(rawUrl){
+    try{
+      const url=new URL(String(rawUrl||""));
+      if(url.protocol!=="https:"||!["t.me","telegram.me"].includes(url.hostname.toLowerCase()))return;
+      if(state.tg?.openTelegramLink)state.tg.openTelegramLink(url.toString());
+      else window.open(url.toString(),"_blank","noopener,noreferrer");
+    }catch(_){toast("This Telegram link is invalid.","error");}
+  }
   function hasIdentity(){return Boolean(state.user?.telegram_user_id&&state.initData);}
   function currentTheme(){
     if(state.theme!=="auto")return state.theme;
@@ -184,8 +192,16 @@
     window.scrollTo({top:0,behavior:window.matchMedia?.("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});
   }
   function goBack(){
-    if(state.history.length){const previous=state.history.pop();showPage(previous,{remember:false,push:false});}
-    else showPage("home",{remember:false,push:false});
+    if(state.history.length&&window.history.length>1&&window.history.state?.page){
+      window.history.back();
+      return;
+    }
+    if(state.history.length){
+      const previous=state.history.pop();
+      showPage(previous,{remember:false,push:false});
+    }else{
+      showPage("home",{remember:false,push:false});
+    }
   }
   function setConnection(ok,label){
     const el=$("connectionState");if(!el)return;
@@ -230,8 +246,11 @@
     setText("membershipStatus",user.is_premium?"Premium active":"Standard");
     setText("membershipTitle",user.is_premium?"ZEVIX Premium":"Standard account");
     setText("membershipUntil",user.premium_until?date(user.premium_until):"Not active");
-    setText("membershipDescription",user.is_premium?"Your account has an active Premium entitlement.":"Premium is managed by the ZEVIX Owner. Payments are disabled in this release.");
+    setText("membershipDescription",user.is_premium?"Your Telegram Bot Premium is active and unlocks supported Premium tools across the bot and Mini App.":"Premium is managed by the main Telegram Owner. Payments are currently disabled.");
     setText("settingsPlan",user.is_premium?"Premium":"Standard");
+    $("botPremiumLocked")?.classList.toggle("hidden",!!user.is_premium);
+    $("botPremiumContent")?.classList.toggle("hidden",!user.is_premium);
+    setText("botConnectionStatus",user.is_premium?"Premium access":"Locked");
     ["sideAvatar","topAvatar","settingsAvatar"].forEach(id=>setAvatar(id,user));
     $("ownerShortcut").classList.toggle("hidden",!state.owner);
     $("ownerEntry").classList.toggle("hidden",!state.owner);
@@ -250,6 +269,13 @@
       ["2nd",standing.score_gap_to_second],
       ["3rd",standing.score_gap_to_third]
     ];
+    const winnerSlots=Math.max(1,Number(standing.winner_slots)||1);
+    const inside=!!standing.inside_winner_slots;
+    const needed=Math.max(0,Number(standing.votes_needed_to_enter_winner_slots)||0);
+    const share=Math.max(0,Number(standing.vote_share_percent)||0);
+    const outlook=inside
+      ? `Currently inside the top ${winnerSlots} winner position`
+      : `Needs ${number(needed)} more confirmed vote${needed===1?"":"s"} to enter the top ${winnerSlots}`;
     return `<div class="standing-panel">
       <div class="standing-head"><strong>Live voting position</strong><span class="rank-pill">${escapeHtml(standing.rank_label??("#"+standing.rank))} place</span></div>
       <div class="standing-gaps">${gaps.map(([place,gap])=>{
@@ -258,7 +284,8 @@
         const small=gap===null?"No position yet":Number(gap)===0?"Same vote count":Number(gap)>0?"Votes to catch up":"Votes ahead";
         return `<div class="gap-item"><span>From ${place}</span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(small)}</small></div>`;
       }).join("")}</div>
-      <p class="body-muted">Based on confirmed Bot vote totals. ${standing.winner_slots>1?`${standing.winner_slots} winner slots are configured.`:"One winner slot is configured."}</p>
+      <div class="gap-item"><span>Winner outlook</span><strong>${escapeHtml(outlook)}</strong><small>${number(share)}% of confirmed votes</small></div>
+      <p class="body-muted">Calculated from confirmed Bot votes and ${winnerSlots} winner slot${winnerSlots===1?"":"s"}. This is a live standing, not a predicted probability or guarantee; results can change.</p>
     </div>`;
   }
   function giveawayCard(item,mode="hosting"){
@@ -266,16 +293,32 @@
     const name=item.title||id||"Giveaway";
     const channel=item.channel_title||(item.channel_username?"@"+item.channel_username:"Telegram channel");
     const stateLabel=item.is_disqualified?"disqualified":(item.status||item.outcome||item.name_moderation_status||"active");
-    const details=mode==="participating"?
-      `<div class="giveaway-meta"><span>${number(item.votes_received)} votes received</span><span>Joined ${escapeHtml(date(item.joined_at))}</span></div>${item.is_disqualified?'<p class="body-muted">This entry is disqualified and no longer appears in live standings.</p>':renderStanding(item.standing)}`:
-      `<div class="giveaway-meta"><span>${number(item.participant_count)} participants</span><span>Ends ${escapeHtml(date(item.ends_at))}</span><span>${Number(item.max_winners||1)} winner slot(s)</span></div>`;
+    const winners=Math.max(1,Number(item.max_winners)||1);
+    let details="";
+    if(mode==="participating"){
+      details=`<div class="giveaway-meta"><span>${number(item.votes_received)} votes received</span><span>Joined ${escapeHtml(date(item.joined_at))}</span><span>${winners} winner slot(s)</span></div>${item.is_disqualified?'<p class="body-muted">This entry is disqualified and no longer appears in live standings.</p>':renderStanding(item.standing)}`;
+    }else if(mode==="discover"){
+      const endLabel=item.ends_at?date(item.ends_at):"Manual end by host";
+      details=`<div class="giveaway-meta"><span>${number(item.participant_count)} participants</span><span>${winners} winner slot(s)</span><span>Ends ${escapeHtml(endLabel)}</span></div>${item.prize_label?`<p class="body-muted">Prize: ${escapeHtml(item.prize_label)}</p>`:""}`;
+    }else{
+      details=`<div class="giveaway-meta"><span>${number(item.participant_count)} participants</span><span>Ends ${escapeHtml(item.ends_at?date(item.ends_at):"Manual end")}</span><span>${winners} winner slot(s)</span></div>`;
+    }
+    let actions="";
+    if(mode==="discover"){
+      actions=`<button class="button button-primary button-small" data-open-url="${escapeHtml(item.join_url||"")}" type="button" ${item.join_url?"":"disabled"}>Join giveaway ↗</button>${item.channel_url?`<button class="button button-secondary button-small" data-open-url="${escapeHtml(item.channel_url)}" type="button">Open channel ↗</button>`:'<span class="body-muted">Private channel link not public</span>'}`;
+    }else if(mode==="hosting"){
+      const live=String(item.status||"").toLowerCase()==="live";
+      actions=`<button class="button button-secondary button-small" data-open-giveaway="${escapeHtml(id)}" type="button">Open in Telegram ↗</button>${live?`<button class="button button-quiet button-small" data-toggle-public="${escapeHtml(id)}" data-current="${item.discoverable?"true":"false"}" type="button">${item.discoverable?"Hide from Public":"List publicly"}</button>`:""}`;
+    }else{
+      actions=`<button class="button button-secondary button-small" data-open-giveaway="${escapeHtml(id)}" type="button">Open in Telegram ↗</button>`;
+    }
     return `<article class="giveaway-card" data-giveaway-id="${escapeHtml(id)}">
       <div class="giveaway-card-top">${badge(stateLabel)}<span class="campaign-code">${escapeHtml(id)}</span></div>
       <h3>${escapeHtml(name)}</h3>
       ${item.description?`<p>${escapeHtml(item.description)}</p>`:""}
       <div class="giveaway-meta"><span>${icon("radio",13)} ${escapeHtml(channel)}</span></div>
       ${details}
-      <div class="giveaway-actions"><button class="button button-secondary button-small" data-open-giveaway="${escapeHtml(id)}" type="button">Open in Telegram ↗</button>${mode==="hosting"&&item.discoverable?'<span class="status-tag status-connected">Public</span>':""}</div>
+      <div class="giveaway-actions">${actions}${mode==="hosting"&&item.discoverable?'<span class="status-tag status-connected">Public</span>':""}</div>
     </article>`;
   }
 
@@ -392,8 +435,74 @@
       setText("settingsVotes",number(overview.votes_cast));
       $("settingsChannels").innerHTML=channels.length?channels.map(c=>`<div class="channel-row"><span><strong>${escapeHtml(c.title||"Telegram channel")}</strong><small>${escapeHtml(c.username?"@"+c.username:c.chat_id)} · ${escapeHtml(c.chat_type||"channel")}</small></span>${badge(c.status)}</div>`).join(""):empty("No channels synced","Connect your channel through the bot. It must verify administrator access before it appears here.","radio");
       $("supportHistory").innerHTML=support.length?'<div class="eyebrow" style="margin:14px 0 5px">YOUR REQUESTS</div>'+support.slice(0,4).map(t=>`<div class="support-history-row"><span><strong>${escapeHtml(t.subject)}</strong><small>${escapeHtml(date(t.created_at))}</small></span>${badge(t.status)}</div>`).join(""):"";
+      const premium=!!state.user?.is_premium;
+      $("botPremiumLocked").classList.toggle("hidden",premium);
+      $("botPremiumContent").classList.toggle("hidden",!premium);
+      if(premium){
+        const bot=await api("/api/creator/bot");
+        if(bot){
+          $("connectedBotStatus").innerHTML=`<div class="channel-row"><span><strong>@${escapeHtml(bot.username)}</strong><small>Telegram bot · ${escapeHtml(bot.status||"active")}</small></span>${badge("connected")}</div>`;
+          $("syncBotCommands").classList.remove("hidden");
+          $("connectBotForm").querySelector('button[type="submit"]').textContent="Replace connected bot";
+        }else{
+          $("connectedBotStatus").innerHTML=empty("No bot connected","Connect a Telegram bot you own using its BotFather token.","radio");
+          $("syncBotCommands").classList.add("hidden");
+          $("connectBotForm").querySelector('button[type="submit"]').textContent="Connect bot";
+        }
+      }
       applyTheme(state.theme);
     }catch(err){toast(err.message||"Settings could not load.","error");}
+  }
+
+  async function submitBotConnection(event){
+    event.preventDefault();
+    const form=event.currentTarget;
+    const button=form.querySelector('button[type="submit"]');
+    const data=Object.fromEntries(new FormData(form).entries());
+    data.replace_current=$("replaceConnectedBot").checked;
+    data.replacement_reason=$("replacementReason").value;
+    if(data.replace_current&&!data.replacement_reason){
+      toast("Choose a valid reason before replacing the current bot.","error");
+      return;
+    }
+    button.disabled=true;
+    $("botConnectionMessage").textContent="Validating bot token with Telegram…";
+    try{
+      const result=await api("/api/creator/bots/connect",jsonOptions("POST",data));
+      $("connectBotToken").value="";
+      form.reset();
+      $("replacementReasonLabel").classList.add("hidden");
+      $("botConnectionMessage").textContent=result.webhook_configured?"Bot connected and webhook configured.":"Bot token verified and encrypted; webhook configuration still needs attention.";
+      toast(`Connected @${result.username}.`,"success");
+      await loadSettings();
+    }catch(err){
+      $("botConnectionMessage").textContent=err.message||"Bot connection failed.";
+      toast(err.message||"Bot connection failed.","error");
+    }finally{button.disabled=false;}
+  }
+
+  async function syncConnectedBot(){
+    const button=$("syncBotCommands");
+    button.disabled=true;
+    try{
+      const result=await api("/api/creator/bot/sync-commands",{method:"POST"});
+      const stateLabel=result.webhook_configured?"Webhook and commands synchronized.":"Commands updated; webhook still needs configuration.";
+      $("botConnectionMessage").textContent=stateLabel;
+      toast(stateLabel,"success");
+    }catch(err){toast(err.message||"Bot sync failed.","error");}
+    finally{button.disabled=false;}
+  }
+
+  async function togglePublicGiveaway(button){
+    const id=button.dataset.togglePublic;
+    const next=button.dataset.current!=="true";
+    button.disabled=true;
+    try{
+      await api(`/api/creator/giveaways/${encodeURIComponent(id)}/visibility`,jsonOptions("PATCH",{discoverable:next}));
+      toast(next?"Giveaway is now listed publicly.":"Giveaway hidden from Public.","success");
+      await loadGiveaways();
+    }catch(err){toast(err.message||"Public listing could not be updated.","error");}
+    finally{button.disabled=false;}
   }
   async function submitSupport(event){
     event.preventDefault();const form=event.currentTarget,button=form.querySelector('button[type="submit"]');
@@ -595,6 +704,10 @@
       if(read){markRead(read.dataset.markRead);return;}
       const open=event.target.closest("[data-open-giveaway]");
       if(open){openDetail(open.dataset.openGiveaway);return;}
+      const external=event.target.closest("[data-open-url]");
+      if(external){openExternalTelegramLink(external.dataset.openUrl);return;}
+      const visibility=event.target.closest("[data-toggle-public]");
+      if(visibility){togglePublicGiveaway(visibility);return;}
       const user=event.target.closest("[data-select-user]");
       if(user){selectOwnerUser(user.dataset.selectUser);return;}
       const close=event.target.closest("[data-close]");
@@ -603,6 +716,11 @@
       if(ownerTab){activateOwnerTab(ownerTab.dataset.ownerTab);return;}
     });
     document.querySelectorAll(".modal-backdrop").forEach(modal=>modal.addEventListener("click",event=>{if(event.target===modal)modal.classList.add("hidden");}));
+    document.addEventListener("keydown",event=>{
+      if(event.key!=="Escape")return;
+      const openModal=document.querySelector(".modal-backdrop:not(.hidden)");
+      if(openModal)openModal.classList.add("hidden");
+    });
     $("menuButton").addEventListener("click",()=>$("sidebar").classList.toggle("open"));
     $("homeCreate").addEventListener("click",()=>openBot("creategiveaway"));
     $("giveawaysCreate").addEventListener("click",()=>openBot("creategiveaway"));
@@ -616,8 +734,11 @@
     $("refreshMyVotes").addEventListener("click",loadMyVotes);
     $("refreshGiveaways").addEventListener("click",loadGiveaways);
     $("refreshChannels").addEventListener("click",loadSettings);
-    $("manageChannels").addEventListener("click",()=>openBot("home"));
+    $("manageChannels").addEventListener("click",()=>openBot("channels"));
     $("supportForm").addEventListener("submit",submitSupport);
+    $("connectBotForm").addEventListener("submit",submitBotConnection);
+    $("syncBotCommands").addEventListener("click",syncConnectedBot);
+    $("replaceConnectedBot").addEventListener("change",()=>$("replacementReasonLabel").classList.toggle("hidden",!$("replaceConnectedBot").checked));
     $("dismissAnnouncement").addEventListener("click",()=>{$("announcementCard").classList.add("hidden");try{localStorage.setItem("zevix_announcement_dismissed","1");}catch(_){}});
     $("giveawaySearch").addEventListener("input",()=>{
       state.giveawayQuery=$("giveawaySearch").value;
@@ -626,9 +747,7 @@
     });
     document.querySelectorAll("[data-theme-choice]").forEach(button=>button.addEventListener("click",()=>saveTheme(button.dataset.themeChoice)));
     $("ownerSearchForm").addEventListener("submit",searchOwnerUsers);
-    $("ownerGrantForm").addEventListener("submit",grantSelectedPremium);
     $("ownerSuspendForm").addEventListener("submit",suspendSelectedUser);
-    $("ownerRevokePremium").addEventListener("click",revokeSelectedPremium);
     $("ownerRestoreAccess").addEventListener("click",restoreSelectedUser);
     $("clearSelectedUser").addEventListener("click",()=>{$("ownerSelected").classList.add("hidden");state.selectedOwnerUser=null;});
     $("refreshOwner").addEventListener("click",loadOwner);
@@ -638,8 +757,6 @@
     $("refreshAudit").addEventListener("click",loadOwnerAudit);
     $("ownerSupportList").addEventListener("click",saveOwnerSupport);
     $("openModerationBot").addEventListener("click",()=>{toast("In Telegram, open the private Owner Panel and choose Moderation → Review Queue.","info");openBot("home");});
-    $("ownerShortcut").addEventListener("click",()=>showPage("owner"));
-    $("ownerEntry").addEventListener("click",()=>showPage("owner"));
   }
 
   document.addEventListener("DOMContentLoaded",async()=>{
@@ -669,6 +786,10 @@
         }
       }
     }
-    window.addEventListener("popstate",()=>{const page=new URLSearchParams(location.search).get("page")||"home";showPage(page,{remember:false,push:false});});
+    window.addEventListener("popstate",()=>{
+      if(state.history.length)state.history.pop();
+      const page=window.history.state?.page||new URLSearchParams(location.search).get("page")||"home";
+      showPage(page,{remember:false,push:false});
+    });
   });
 })();
