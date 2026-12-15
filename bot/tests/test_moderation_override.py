@@ -123,13 +123,15 @@ async def test_auto_approved_still_gets_review_card(records, audit):
 
     await participant_handlers.handle_free_text(update, context)
 
-    # Approval now ALSO publishes the contestant to the voting channel —
-    # that's the auto-publish-on-approval fix — in addition to the review
-    # card, which must still be sent regardless of the automated outcome.
-    assert len(fake_bot.sent) == 2
-    assert fake_bot.sent[0][0] == giveaway.data["channel_id"]  # contestant profile posted first
-    assert fake_bot.sent[1][0] == REVIEW_CHAT_ID
-    assert "Auto-approved" in fake_bot.sent[1][1]
+    # Approval publishes the contestant card and one live leaderboard post,
+    # while the review card still reaches the configured review chat.
+    channel_posts = [row for row in fake_bot.sent if row[0] == giveaway.data["channel_id"]]
+    review_posts = [row for row in fake_bot.sent if row[0] == REVIEW_CHAT_ID]
+    assert len(channel_posts) == 2
+    assert any("Nᴀᴍᴇ:" in row[1] for row in channel_posts)
+    assert any("LIVE TOP 3 LEADERBOARD" in row[1] for row in channel_posts)
+    assert len(review_posts) == 1
+    assert "Auto-approved" in review_posts[0][1]
 
 
 @pytest.mark.asyncio
