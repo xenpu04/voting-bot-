@@ -14,6 +14,7 @@ from telegram.error import Forbidden, BadRequest
 from services.giveaway_service import GiveawayService
 from services.channel_service import ChannelService, ChannelError
 from handlers import giveaway_wizard as wizard
+from handlers import channel as channel_handlers
 from security.callbacks import encode
 from utils.keyboards import add_channel_keyboard
 
@@ -326,6 +327,43 @@ async def test_free_host_uses_default_channel_without_connecting_a_personal_chan
     assert pending["step"] == "setup_mode"
     assert pending["channel_id"] == wizard._resolve_channel_id(giveaway_service)
     assert pending["required_channels"] == [wizard.CONFIG.required_channel]
+
+
+@pytest.mark.asyncio
+async def test_free_user_cannot_start_personal_channel_connection(channel_bot):
+    class NotPremium:
+        async def is_active(self, user_id):
+            return False
+
+    context = FakeContext({"premium_service": NotPremium()}, {}, channel_bot)
+    update = FakeCallbackUpdate("channel_add", ALICE)
+
+    await channel_handlers.add_channel_start_callback(update, context)
+
+    assert update.callback_query.answers
+    assert update.callback_query.answers[0][1] is True
+    assert context.user_data.get("awaiting_channel_input") is not True
+
+
+@pytest.mark.asyncio
+async def test_free_user_cannot_bypass_premium_gate_with_pending_text(channel_service, channel_bot):
+    class NotPremium:
+        async def is_active(self, user_id):
+            return False
+
+    context = FakeContext(
+        {"premium_service": NotPremium(), "channel_service": channel_service},
+        {"awaiting_channel_input": True},
+        channel_bot,
+    )
+    update = FakeUpdate(ALICE)
+
+    handled = await channel_handlers.handle_channel_input_text(update, context)
+
+    assert handled is True
+    assert context.user_data.get("awaiting_channel_input") is not True
+    assert update.message.replies
+    assert "Premium" in update.message.replies[0][0]
 
 
 @pytest.mark.asyncio
