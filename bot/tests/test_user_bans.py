@@ -286,3 +286,22 @@ async def test_explicit_owner_ban_never_bans_the_main_owner(records):
     assert await bans.ban_user(111, "owner_action", actor_id=111) is False
     assert await bans.unban_user(111, actor_id=111, reason_code="owner_restore") is False
     assert bans.is_banned(111) is False
+
+
+@pytest.mark.asyncio
+async def test_legacy_name_moderation_ban_record_is_not_restored_as_account_ban(records):
+    from services.user_ban_service import PersistentUserBanService
+
+    await records.save(
+        "USER_BAN",
+        {
+            "telegram_id": 333,
+            "reason_code": "legacy_name_flag",
+            "source": "display_name_moderation",
+            "permanent": True,
+        },
+        status="permanent",
+    )
+    service = PersistentUserBanService(records, exempt_user_ids={111})
+    assert await service.load() == 0
+    assert service.is_banned(333) is False
