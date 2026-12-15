@@ -10,7 +10,8 @@ from services.creator_sync import CreatorSyncService
 @pytest.mark.asyncio
 async def test_repeated_premium_revocations_get_distinct_outbox_ids(tmp_path):
     """A second revoke after a re-grant must not be deduplicated as an old revoke."""
-    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    # Enabled outbox configuration, but do not start the background worker.
+    service = CreatorSyncService("https://creator.example", "test-ingest-key", str(tmp_path / "outbox.sqlite"))
 
     await service.enqueue_premium_access(12345, None, first_name="Alice")
     await service.enqueue_premium_access(12345, None, first_name="Alice")
