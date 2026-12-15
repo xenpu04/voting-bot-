@@ -705,6 +705,19 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     owned = await channel_service.list_for_owner(user.id)
     if not owned:
+        premium_service = context.bot_data.get("premium_service")
+        is_premium = (
+            int(user.id) == int(CONFIG.owner_id)
+            or bool(premium_service and await premium_service.is_active(user.id))
+        )
+        if not is_premium:
+            # Free hosts use the configured shared channel. Connecting a
+            # personal hosting / Force Join channel is Premium-only.
+            await _finish_creation(
+                update, context, user, _resolve_channel_id(giveaway_service),
+                [CONFIG.required_channel],
+            )
+            return
         clear_awaiting_states(context.user_data)
         context.user_data["awaiting_channel_input"] = True
         await _reply(update, host_requires_channel_text(), add_channel_keyboard())
