@@ -832,8 +832,8 @@ def test_public_discovery_includes_manual_end_and_returns_safe_telegram_links(mo
     preview = client.get(f"/api/discovery/giveaways/{giveaway_id}")
     assert preview.status_code == 200, preview.text
     item = preview.json()
-    assert item["join_url"] == f"https://t.me/testbot?start={giveaway_id}"
-    assert item["channel_url"] == "https://t.me/testchannel"
+    assert item["join_url"] == f"https://t.me/sample_vote_bot?start={giveaway_id}"
+    assert item["channel_url"] == "https://t.me/sample_vote_channel"
     assert item["max_winners"] == 4
     listing = client.get("/api/discovery/giveaways")
     assert listing.status_code == 200
