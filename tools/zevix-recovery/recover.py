@@ -66,9 +66,25 @@ def record_payload_from_storage_message(raw_text: str) -> dict[str, Any]:
     separator = re.search(r"\n\s*\n", header_body)
     if separator is None:
         raise ValueError("STORAGE_RECORD JSON body separator not found")
+    header_text = header_body[:separator.start()]
     json_text = header_body[separator.end():].strip()
     payload = json.loads(json_text)
     validate_record_payload(payload)
+
+    header_fields = {}
+    for line in header_text.splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        header_fields[key.strip().upper()] = value.strip()
+    checks = {
+        "TYPE": str(payload["type"]),
+        "ID": str(payload["id"]),
+        "VERSION": str(payload["version"]),
+    }
+    for field, expected in checks.items():
+        if field not in header_fields or header_fields[field] != expected:
+            raise ValueError(f"STORAGE_RECORD {field} header does not match its JSON payload")
     return payload
 
 
