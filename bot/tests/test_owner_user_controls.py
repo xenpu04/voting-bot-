@@ -59,7 +59,7 @@ async def test_main_owner_can_arm_user_access_actions(monkeypatch, callback, exp
     await owner_handlers.owner_user_access_action_callback(update, context)
 
     assert context.user_data["owner_user_access_pending"] == expected_state
-    assert replies and "Send /cancel" in replies[0][0]
+    assert replies and "Tap Cancel below or type cancel" in replies[0][0]
     query.answer.assert_awaited_once()
 
 
