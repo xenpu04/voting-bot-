@@ -252,13 +252,22 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
             await community.claim_mission(user.id, "first_vote")
         except Exception:
             pass
+    switched_from = (
+        str(vote_record.data.get("last_switch_from_participant_id") or "")
+        if vote_record.data.get("last_vote_action") == "switched" else ""
+    )
+    refreshed_participant_ids = list(dict.fromkeys(
+        participant_id for participant_id in (switched_from, participant_id) if participant_id
+    ))
+
     contestant_service = context.bot_data.get("contestant_service")
     if contestant_service:
-        try:
-            await contestant_service.refresh_card(context.bot, participant_id)
-        except Exception:
-            # The count is committed in bot storage. A channel card refresh is best-effort.
-            pass
+        for refreshed_id in refreshed_participant_ids:
+            try:
+                await contestant_service.refresh_card(context.bot, refreshed_id)
+            except Exception:
+                # The count is committed in bot storage. Card refresh is best-effort.
+                pass
 
     # Creator sync is an optional durable projection; it must never hold up vote acceptance.
     creator_sync = context.bot_data.get("creator_sync")
@@ -267,16 +276,23 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
             await creator_sync.enqueue_vote_details(giveaway_id, participant, user, vote_record.id)
         except Exception:
             pass
-        try:
-            latest_participant = await vote_service.records.get(participant_id)
-            if latest_participant is not None:
-                await creator_sync.enqueue_participant_snapshot(giveaway_id, latest_participant)
-        except Exception:
-            # Creator standings are a projection; never roll back or block an
-            # accepted Telegram vote because the optional projection is down.
-            pass
+        for refreshed_id in refreshed_participant_ids:
+            try:
+                latest_participant = await vote_service.records.get(refreshed_id)
+                if latest_participant is not None:
+                    await creator_sync.enqueue_participant_snapshot(giveaway_id, latest_participant)
+            except Exception:
+                # Creator standings are a projection; never roll back or block an
+                # accepted Telegram vote because the optional projection is down.
+                pass
 
-    await query.message.reply_text("✅ Your vote has been recorded successfully.")
+    if switched_from:
+        await query.message.reply_text(
+            "✅ Your vote has been switched to this entry. "
+            "The previous entry's vote count has been reduced."
+        )
+    else:
+        await query.message.reply_text("✅ Your vote has been recorded successfully.")
 
 
 async def vote_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
