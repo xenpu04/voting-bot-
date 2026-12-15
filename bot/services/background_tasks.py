@@ -1,8 +1,8 @@
 """
 services/background_tasks.py
-Periodic jobs registered on the PTB JobQueue: giveaway auto-end, membership
-monitoring (poll — Telegram has no push event for "user left a channel" a
-bot can subscribe to for arbitrary users), premium expiry sweep.
+Periodic jobs registered on the PTB JobQueue: giveaway auto-end, fallback
+membership reconciliation (chat_member events handle supported join/leave
+updates; polling covers gaps), and premium expiry sweep.
 """
 from __future__ import annotations
 import time
