@@ -315,11 +315,27 @@ class CreatorSyncService:
             event_id=event_id,
         )
 
-    async def enqueue_vote_details(self, giveaway_id: str, participant, user, vote_id: str | None = None) -> None:
+    async def enqueue_vote_details(
+        self,
+        giveaway_id: str,
+        participant,
+        user,
+        vote_id: str | None = None,
+        vote_version: int | None = None,
+    ) -> None:
+        # Each version of the same normal vote needs a distinct outbox event.
+        # The stable vote ID stays in the suffix so Creator can update its row,
+        # while the monotonically increasing version rejects delayed old switches.
+        event_id = (
+            f"{vote_id}:v{max(1, int(vote_version))}"
+            if vote_id and vote_version is not None
+            else vote_id or uuid.uuid4().hex
+        )
         await self.enqueue(
             f"/api/internal/giveaways/{giveaway_id}/votes",
             {
-                "event_id": vote_id or uuid.uuid4().hex,
+                "event_id": event_id,
+                "vote_version": max(1, int(vote_version or 1)),
                 "candidate_telegram_user_id": str(participant.data.get("telegram_id")),
                 "is_anonymous": False,
                 "voter_telegram_user_id": str(user.id),
@@ -327,7 +343,7 @@ class CreatorSyncService:
                 "voter_username": getattr(user, "username", None),
                 "voter_profile_photo_url": None,
             },
-            event_id=vote_id,
+            event_id=event_id,
         )
 
     async def _run(self) -> None:
