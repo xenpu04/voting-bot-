@@ -676,6 +676,7 @@ async def _dash_undo(update, context, giveaway_id):
     vote_service = context.bot_data["vote_service"]
     try:
         _, participant_id = await vote_service.undo_last_manual_action(giveaway_id, update.effective_user.id)
+        await _sync_participant_vote_snapshot(context, giveaway_id, participant_id)
         contestant_service = context.bot_data.get("contestant_service")
         if contestant_service is not None:
             await contestant_service.refresh_card(context.bot, participant_id)
