@@ -879,3 +879,38 @@ def test_disqualified_participants_are_removed_from_standings_and_return_after_r
     own = next(row for row in history.json()["items"] if row["giveaway_id"] == giveaway_id)
     assert own["is_disqualified"] is False
     assert own["standing"] is not None
+
+
+def test_leaderboard_shows_votes_ahead_of_second_and_third_for_first_place(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    giveaway_id = "GW-STANDING-LEAD-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    now = main.utc_now().isoformat()
+    entries = [
+        ("lead-first", str(user_id), 14),
+        ("lead-second", str(user_id + 1), 10),
+        ("lead-third", str(user_id + 2), 6),
+    ]
+    with main.db_conn() as db:
+        for participant_id, telegram_id, score in entries:
+            db.execute(
+                "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,outcome,joined_at,name_moderation_status) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (participant_id, giveaway_id, telegram_id, participant_id, "pending", now, "approved"),
+            )
+            for index in range(score):
+                db.execute(
+                    "INSERT INTO giveaway_votes(vote_id,giveaway_id,candidate_telegram_user_id,voter_telegram_user_id,created_at,multi_vote_enabled) "
+                    "VALUES(?,?,?,?,?,1)",
+                    (f"{participant_id}-lead-vote-{index}", giveaway_id, telegram_id, str(user_id + 300 + index), now),
+                )
+
+    response = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    assert response.status_code == 200, response.text
+    own = next(row for row in response.json()["items"] if row["giveaway_id"] == giveaway_id)
+    standing = own["standing"]
+    assert standing["rank"] == 1
+    assert standing["score_gap_to_first"] == 0
+    assert standing["score_gap_to_second"] == -4
+    assert standing["score_gap_to_third"] == -8
