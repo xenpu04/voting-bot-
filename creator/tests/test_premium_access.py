@@ -819,3 +819,46 @@ def test_authoritative_vote_snapshots_override_raw_vote_count_and_ignore_stale_v
     item = next(row for row in history.json()["items"] if row["giveaway_id"] == giveaway_id)
     assert item["votes_received"] == 12
     assert item["standing"]["votes_received"] == 12
+
+
+def test_disqualified_participants_are_removed_from_standings_and_return_after_restore(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", "test-ingest-secret")
+    giveaway_id = "GW-DISQUALIFY-STANDING-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    headers = {"X-ZEVIX-INGEST-KEY": "test-ingest-secret"}
+
+    for telegram_id, name in [(user_id, "Own entry"), (user_id + 1, "Other entry")]:
+        response = client.post(
+            f"/api/internal/giveaways/{giveaway_id}/participants",
+            headers=headers,
+            json={
+                "telegram_user_id": str(telegram_id),
+                "display_name": name,
+                "name_moderation_status": "approved",
+                "is_disqualified": telegram_id == user_id,
+            },
+        )
+        assert response.status_code == 200, response.text
+
+    history = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    own = next(row for row in history.json()["items"] if row["giveaway_id"] == giveaway_id)
+    assert own["is_disqualified"] is True
+    assert own["standing"] is None
+
+    restored = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participants",
+        headers=headers,
+        json={
+            "telegram_user_id": str(user_id),
+            "display_name": "Own entry",
+            "name_moderation_status": "approved",
+            "is_disqualified": False,
+        },
+    )
+    assert restored.status_code == 200
+    history = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    own = next(row for row in history.json()["items"] if row["giveaway_id"] == giveaway_id)
+    assert own["is_disqualified"] is False
+    assert own["standing"] is not None
