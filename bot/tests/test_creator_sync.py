@@ -53,3 +53,29 @@ async def test_participant_vote_snapshot_skips_invalid_telegram_identity(tmp_pat
     await service.enqueue_participant_snapshot("GW-123", participant)
 
     assert called is False
+
+
+@pytest.mark.asyncio
+async def test_participant_state_projection_carries_disqualification_flag(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    captured = []
+
+    async def capture(path, payload, event_id=None):
+        captured.append((path, payload, event_id))
+
+    service.enqueue = capture
+    participant = SimpleNamespace(
+        id="PARTICIPANT-STATE",
+        status="approved",
+        data={
+            "telegram_id": 7654321,
+            "username": "contestant",
+            "name": "Contestant",
+            "disqualified": True,
+        },
+    )
+    user = SimpleNamespace(id=7654321, username="contestant")
+
+    await service.enqueue_participant("GW-STATE", participant, user, "approved")
+
+    assert captured[0][1]["is_disqualified"] is True
