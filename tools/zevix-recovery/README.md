@@ -53,6 +53,16 @@ The scan writes:
 
 Check the manifest. `all_sources_complete` must be `true`, `backup_file_failures` and `storage_record_parse_failures` must both be zero, and the backup count should match the full history you expect.
 
+## Find current channels only (no backup key or bot deployment needed)
+
+To see the Bot's current membership in the channels/groups visible to your signed-in Telegram account, run:
+
+```powershell
+python recover.py --channels-only --owner-id YOUR_OWNER_ID --bot-username @zevixvote_bot
+```
+
+This mode does not ask for the storage-channel ID or old Fernet key. It only writes `output/channel_inventory.json`; it does not message the Bot or change any giveaway. It can be used before the updated Bot code is deployed.
+
 ## Sending the bundle
 
 Only after the updated ZEVIX Bot code has passed CI, been merged to the testing release branch and successfully deployed, run the same command with `--send`:
