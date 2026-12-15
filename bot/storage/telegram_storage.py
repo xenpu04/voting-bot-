@@ -568,7 +568,6 @@ class TelegramStorage:
 
             old_participant_id = str(existing.data.get("participant_id") or "")
             was_counted = existing.status == "valid"
-            is_deducted = existing.status == "deducted"
 
             if old_participant_id == participant_id and was_counted:
                 return existing, "duplicate", None
