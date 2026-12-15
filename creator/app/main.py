@@ -219,6 +219,20 @@ def init_db() -> None:
                 details TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS notifications (
+                notification_id TEXT PRIMARY KEY,
+                creator_id TEXT,
+                telegram_user_id TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'system',
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                giveaway_id TEXT,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                read_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_notifications_user
+                ON notifications(telegram_user_id,is_read,created_at DESC);
             CREATE TABLE IF NOT EXISTS translation_cache (
                 target_language TEXT NOT NULL,
                 source_text TEXT NOT NULL,
@@ -228,6 +242,7 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_giveaways_public ON giveaways(status, discoverable, ends_at);
             CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_events(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_participants_user ON giveaway_participants(telegram_user_id, joined_at DESC);
             CREATE INDEX IF NOT EXISTS idx_votes_candidate ON giveaway_votes(giveaway_id, candidate_telegram_user_id, created_at DESC);
             """
@@ -269,6 +284,15 @@ def init_db() -> None:
         creator_columns = {row[1] for row in db.execute("PRAGMA table_info(creators)").fetchall()}
         if "profile_photo_url" not in creator_columns:
             db.execute("ALTER TABLE creators ADD COLUMN profile_photo_url TEXT")
+        if "theme_preference" not in creator_columns:
+            db.execute("ALTER TABLE creators ADD COLUMN theme_preference TEXT NOT NULL DEFAULT 'auto'")
+        if "access_suspended_until" not in creator_columns:
+            db.execute("ALTER TABLE creators ADD COLUMN access_suspended_until TEXT")
+        if "access_suspension_reason" not in creator_columns:
+            db.execute("ALTER TABLE creators ADD COLUMN access_suspension_reason TEXT")
+        giveaway_columns = {row[1] for row in db.execute("PRAGMA table_info(giveaways)").fetchall()}
+        if "max_winners" not in giveaway_columns:
+            db.execute("ALTER TABLE giveaways ADD COLUMN max_winners INTEGER NOT NULL DEFAULT 1")
         bot_columns = {row[1] for row in db.execute("PRAGMA table_info(bots)").fetchall()}
         if "webhook_secret" not in bot_columns:
             db.execute("ALTER TABLE bots ADD COLUMN webhook_secret TEXT")
@@ -302,8 +326,21 @@ class BotConnect(BaseModel):
 
 
 class PremiumGrant(BaseModel):
-    telegram_user_id: str = Field(min_length=1, max_length=32)
+    telegram_user_id: str = Field(min_length=1, max_length=32, pattern=r"^\\d+$")
     days: int = Field(ge=1, le=3650)
+
+
+class PremiumRevoke(BaseModel):
+    telegram_user_id: str = Field(min_length=1, max_length=32, pattern=r"^\\d+$")
+
+
+class AccountSuspension(BaseModel):
+    days: int = Field(default=0, ge=0, le=3650)
+    reason: str = Field(min_length=2, max_length=100)
+
+
+class ThemePreferenceUpdate(BaseModel):
+    theme: Literal["dusk", "light", "dark", "auto"]
 
 
 class TranslationRequest(BaseModel):
@@ -359,6 +396,7 @@ class CampaignSyncEvent(BaseModel):
     status: str = Field(default="live", max_length=20)
     discoverable: bool = False
     multi_vote_enabled: bool = True
+    max_winners: int = Field(default=1, ge=1, le=100)
     created_at: str = Field(default="", max_length=80)
 
 
@@ -541,6 +579,14 @@ def current_user(
 
     item = dict(row)
     item["is_master_owner"] = bool(MASTER_OWNER_TG_ID and tg_id == MASTER_OWNER_TG_ID)
+    suspended_until = item.get("access_suspended_until")
+    is_suspended = bool(
+        suspended_until == "permanent"
+        or (suspended_until and suspended_until > utc_now().isoformat())
+    )
+    if is_suspended and not item["is_master_owner"]:
+        raise HTTPException(403, "ZEVIX Creator access is suspended. Contact support to request a review.")
+    item["is_suspended"] = is_suspended
     item["is_premium"] = bool(item["premium_until"] and item["premium_until"] > utc_now().isoformat())
     return item
 
@@ -583,6 +629,35 @@ def log_audit(actor: str, action: str, target: str = "", details: dict[str, Any]
             "INSERT INTO audit_events(event_id, actor_tg_id, action, target, details, created_at) VALUES(?,?,?,?,?,?)",
             (str(uuid.uuid4()), actor, action, target, json.dumps(details or {}, ensure_ascii=False), utc_now().isoformat()),
         )
+
+
+def insert_notification(
+    db: sqlite3.Connection,
+    telegram_user_id: str,
+    kind: str,
+    title: str,
+    message: str,
+    giveaway_id: str | None = None,
+) -> None:
+    """Persist a user notification without requiring the recipient to have opened the Mini App."""
+    creator = db.execute(
+        "SELECT creator_id FROM creators WHERE telegram_user_id=?",
+        (str(telegram_user_id),),
+    ).fetchone()
+    db.execute(
+        "INSERT INTO notifications(notification_id,creator_id,telegram_user_id,kind,title,message,giveaway_id,created_at) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (
+            str(uuid.uuid4()),
+            creator["creator_id"] if creator else None,
+            str(telegram_user_id),
+            str(kind)[:40],
+            str(title)[:120],
+            str(message)[:500],
+            str(giveaway_id)[:100] if giveaway_id else None,
+            utc_now().isoformat(),
+        ),
+    )
 
 
 def encrypt_bot_token(token: str) -> bytes:
@@ -919,6 +994,7 @@ def telegram_identity(user: dict[str, Any] = Depends(current_user)) -> dict[str,
         "premium_until": user["premium_until"],
         "is_premium": user["is_premium"],
         "is_master_owner": user["is_master_owner"],
+        "theme_preference": user.get("theme_preference") or "auto",
         "identity_source": "verified_telegram_numeric_id",
         "zevix_login_session_created": False,
     }
@@ -977,6 +1053,7 @@ def creator_profile(user: dict[str, Any] = Depends(current_user)) -> dict[str, A
         "premium_until": user["premium_until"],
         "is_premium": user["is_premium"],
         "is_master_owner": user["is_master_owner"],
+        "theme_preference": user.get("theme_preference") or "auto",
         "identity_source": "verified_telegram_numeric_id",
         "zevix_login_session_created": False,
     }
