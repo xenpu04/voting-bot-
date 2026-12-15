@@ -410,7 +410,7 @@ async def owner_user_access_action_callback(update: Update, context: ContextType
     await query.answer()
     await query.message.reply_text(
         f"👤 <b>USER ACCESS · {action.upper()}</b>\n\n{prompt}\n\n"
-        "Send /cancel to stop this action.",
+        "Tap Cancel below or type cancel to stop this action.",
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup([[_owner_button("✖ CANCEL", "owner_user:cancel")]]),
     )
