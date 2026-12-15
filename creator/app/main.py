@@ -331,7 +331,7 @@ class PremiumGrant(BaseModel):
 
 
 class PremiumRevoke(BaseModel):
-    telegram_user_id: str = Field(min_length=1, max_length=32, pattern=r"^\\d+$")
+    telegram_user_id: str = Field(min_length=1, max_length=32, pattern="^[0-9]+$")
 
 
 class AccountSuspension(BaseModel):
