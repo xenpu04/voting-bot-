@@ -6,6 +6,7 @@ never username/display-name/claims.
 """
 from __future__ import annotations
 import asyncio
+import json
 import tempfile
 from pathlib import Path
 from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
@@ -93,6 +94,117 @@ HELP = (
 )
 
 
+async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Import one locally consolidated legacy bundle without replacing live records."""
+    message = update.effective_message
+    user = update.effective_user
+    if message is None or user is None or message.document is None:
+        return
+    permissions: Permissions | None = context.bot_data.get("permissions")
+    if permissions is None or not permissions.is_owner(user.id) or message.chat.type != "private":
+        return
+
+    document = message.document
+    filename = Path(document.file_name or "").name
+    if not (filename.startswith("zevix_bulk_merge_") and filename.lower().endswith(".fernet")):
+        await message.reply_text(
+            "❌ Expected the consolidated <code>zevix_bulk_merge_*.fernet</code> file from the ZEVIX recovery scanner.",
+            parse_mode="HTML",
+        )
+        return
+
+    max_download_bytes = 20 * 1024 * 1024
+    if document.file_size is not None and document.file_size > max_download_bytes:
+        await message.reply_text(
+            "❌ The consolidated import exceeds Telegram Bot API's 20 MB download limit. "
+            "No records were changed."
+        )
+        return
+
+    backup = context.bot_data.get("backup_service")
+    records = context.bot_data.get("records")
+    storage = getattr(records, "storage", None)
+    if backup is None or not backup.enabled or storage is None:
+        await message.reply_text("❌ Encrypted merge is unavailable; no records were changed.")
+        return
+
+    incoming_dir = Path(backup.backup_dir) / "legacy-imports"
+    incoming_dir.mkdir(parents=True, exist_ok=True)
+    incoming_dir.chmod(0o700)
+    saved_path = incoming_dir / f"{int(asyncio.get_running_loop().time() * 1000)}-{filename}"
+
+    try:
+        telegram_file = await context.bot.get_file(document.file_id)
+        remote_size = getattr(telegram_file, "file_size", None)
+        if remote_size is not None and remote_size > max_download_bytes:
+            await message.reply_text("❌ Telegram reports this import is over 20 MB. No records were changed.")
+            return
+        await telegram_file.download_to_drive(custom_path=str(saved_path))
+        saved_path.chmod(0o600)
+
+        payload = backup.decrypt_backup_payload(str(saved_path))
+        if payload.get("format") != "zevix_bulk_merge_v1":
+            raise ValueError("Unsupported bulk-merge bundle format")
+        manifest = payload.get("manifest")
+        if not isinstance(manifest, dict) or manifest.get("all_sources_complete") is not True:
+            raise ValueError("The recovery scanner did not verify every source file/message")
+        if int(manifest.get("backup_files_count", 0)) < 1:
+            raise ValueError("The bundle contains no validated encrypted backups")
+        if int(manifest.get("backup_file_failures", 0)) or int(manifest.get("storage_record_parse_failures", 0)):
+            raise ValueError("The bundle reports incomplete source processing")
+
+        merge_result = await storage.merge_snapshot_records(payload["records"])
+
+        manifest_path = Path(backup.backup_dir) / (
+            f"legacy-migration-{int(asyncio.get_running_loop().time() * 1000)}.json"
+        )
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        manifest_path.chmod(0o600)
+
+        audit = context.bot_data.get("audit_service")
+        if audit is not None:
+            await audit.log(
+                "legacy_bulk_backup_merged",
+                user.id,
+                details={
+                    "filename": filename,
+                    "backup_files": int(manifest.get("backup_files_count", 0)),
+                    "storage_record_messages": int(manifest.get("storage_record_messages", 0)),
+                    "source_records": int(merge_result.get("source_records", 0)),
+                    "added": int(merge_result.get("added", 0)),
+                    "updated": int(merge_result.get("updated", 0)),
+                    "protected_active_giveaway_records": int(
+                        merge_result.get("protected_active_giveaway_records", 0)
+                    ),
+                },
+            )
+
+        context.user_data.pop("awaiting_bulk_backup_merge", None)
+        await message.reply_text(
+            "✅ <b>LEGACY BULK MERGE COMPLETE</b>\n\n"
+            f"Backup files validated: <b>{int(manifest.get('backup_files_count', 0))}</b>\n"
+            f"Storage record messages processed: <b>{int(manifest.get('storage_record_messages', 0))}</b>\n"
+            f"Records added: <b>{int(merge_result.get('added', 0))}</b>\n"
+            f"Records updated: <b>{int(merge_result.get('updated', 0))}</b>\n"
+            f"Already present: <b>{int(merge_result.get('unchanged', 0))}</b>\n"
+            f"Active-giveaway records protected: <b>{int(merge_result.get('protected_active_giveaway_records', 0))}</b>\n"
+            f"Conflicts preserved from Railway: <b>{int(merge_result.get('type_conflicts', 0))}</b>\n\n"
+            "The Railway snapshot was preserved before merge. Existing records belonging to active giveaways were not overwritten. "
+            "The encrypted import and migration manifest were retained on the runtime volume.",
+            parse_mode="HTML",
+        )
+    except Exception as exc:
+        await message.reply_text(
+            "❌ Bulk merge refused/failed safely: "
+            f"<code>{esc(type(exc).__name__)}</code>. "
+            "The current Railway snapshot was not replaced; check the scanner manifest and encryption key.",
+            parse_mode="HTML",
+        )
+
+
 async def restore_backup_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Owner-only import of an encrypted snapshot forwarded from the configured storage chat.
 
@@ -103,6 +215,9 @@ async def restore_backup_document(update: Update, context: ContextTypes.DEFAULT_
     message = update.effective_message
     user = update.effective_user
     if message is None or user is None or message.document is None:
+        return
+    if context.user_data.get("awaiting_bulk_backup_merge"):
+        await _merge_bulk_backup_document(update, context)
         return
 
     permissions: Permissions | None = context.bot_data.get("permissions")
@@ -1409,6 +1524,27 @@ async def _backup_dashboard(update, context, rest):
     backup = context.bot_data.get("backup_service")
     if backup is None:
         await update.message.reply_text("Encrypted backup service is not initialized.")
+        return
+    if rest and rest[0].lower() == "merge":
+        permissions: Permissions = context.bot_data["permissions"]
+        if not permissions.is_owner(update.effective_user.id):
+            await update.message.reply_text("❌ Only the main Owner can merge a legacy backup.")
+            return
+        if update.effective_chat.type != "private":
+            await update.message.reply_text("❌ Arm the bulk merge in the Bot's private chat.")
+            return
+        if not backup.enabled:
+            await update.message.reply_text("❌ Bulk merge requires BACKUP_ENCRYPTION_KEY to be configured.")
+            return
+        context.user_data["awaiting_bulk_backup_merge"] = True
+        await update.message.reply_text(
+            "🔐 <b>LEGACY BULK MERGE ARMED</b>\n\n"
+            "Send the single consolidated <code>zevix_bulk_merge_*.fernet</code> file created by the local ZEVIX recovery scanner. "
+            "The scanner reads all old storage-channel backups and STORAGE_RECORD history using your own Telegram account session.\n\n"
+            "This command merges records; it does NOT replace the Railway snapshot. Existing records for active giveaways are protected. "
+            "The Bot API 20 MB download limit applies to the consolidated file.",
+            parse_mode="HTML",
+        )
         return
     if rest and rest[0].lower() == "restore":
         permissions: Permissions = context.bot_data["permissions"]
