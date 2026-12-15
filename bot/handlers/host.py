@@ -588,7 +588,13 @@ async def handle_disqualify_id_text(update: Update, context: ContextTypes.DEFAUL
                 parse_mode="HTML", reply_markup=host_dashboard(giveaway_id),
             )
             return True
-        await participant_service.disqualify(participant.id, update.effective_user.id)
+        updated_participant = await participant_service.disqualify(participant.id, update.effective_user.id)
+        creator_sync = context.bot_data.get("creator_sync")
+        if creator_sync is not None and updated_participant is not None:
+            try:
+                await creator_sync.enqueue_participant_state(giveaway_id, updated_participant)
+            except Exception:
+                logger.warning("Creator disqualification update could not be queued", exc_info=True)
         if contestant_service is not None:
             await contestant_service.mark_disqualified(context.bot, participant.id)
         await update.message.reply_text(
@@ -603,7 +609,13 @@ async def handle_disqualify_id_text(update: Update, context: ContextTypes.DEFAUL
                 parse_mode="HTML", reply_markup=host_dashboard(giveaway_id),
             )
             return True
-        await participant_service.undisqualify(participant.id, update.effective_user.id)
+        updated_participant = await participant_service.undisqualify(participant.id, update.effective_user.id)
+        creator_sync = context.bot_data.get("creator_sync")
+        if creator_sync is not None and updated_participant is not None:
+            try:
+                await creator_sync.enqueue_participant_state(giveaway_id, updated_participant)
+            except Exception:
+                logger.warning("Creator requalification update could not be queued", exc_info=True)
         if contestant_service is not None:
             await contestant_service.mark_requalified(context.bot, participant.id)
         await update.message.reply_text(
