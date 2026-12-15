@@ -1427,9 +1427,10 @@ def ingest_participant(giveaway_id: str, payload: ParticipantEvent, _: None = De
             "display_name=excluded.display_name,username=excluded.username,profile_photo_url=excluded.profile_photo_url, "
             "outcome=excluded.outcome,eligible_voter_count=COALESCE(excluded.eligible_voter_count,giveaway_participants.eligible_voter_count), "
             "name_moderation_status=excluded.name_moderation_status,"
-            "is_disqualified=COALESCE(excluded.is_disqualified,giveaway_participants.is_disqualified)",
+            "is_disqualified=CASE WHEN ? IS NULL THEN giveaway_participants.is_disqualified ELSE excluded.is_disqualified END",
             (str(uuid.uuid4()), giveaway_id, payload.telegram_user_id, payload.display_name, payload.username, photo,
              payload.outcome, payload.eligible_voter_count, now, payload.name_moderation_status,
+             int(payload.is_disqualified) if payload.is_disqualified is not None else None,
              int(payload.is_disqualified) if payload.is_disqualified is not None else None),
         )
         count = db.execute(
