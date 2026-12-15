@@ -1,3 +1,5 @@
+"""Regression coverage for reconciled manual vote totals and live channel boards."""
+
 from __future__ import annotations
 
 import asyncio
