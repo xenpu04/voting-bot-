@@ -112,12 +112,12 @@ async def test_bulk_merge_protects_active_giveaway_and_existing_children(records
         missing_participant.id: missing_participant.to_wire(),
     })
 
-    assert result["protected_active_giveaway_records"] == 3
-    assert result["added"] == 1
+    assert result["protected_active_giveaway_records"] == 4
+    assert result["added"] == 0
     assert (await records.get(giveaway.id)).data["state"] == "ACTIVE"
     assert (await records.get(participant.id)).data["votes"] == 4
     assert (await records.get(vote.id)).status == "valid"
-    assert (await records.get(missing_participant.id)) is not None
+    assert await records.get(missing_participant.id) is None
 
 
 @pytest.mark.asyncio
@@ -167,3 +167,36 @@ async def test_bulk_merge_preserves_current_record_on_type_conflict(records, sto
     actual = await records.get(current.id)
     assert actual.type == "USER"
     assert actual.data["telegram_id"] == 5001
+
+
+
+@pytest.mark.asyncio
+async def test_bulk_merge_archives_old_active_giveaways_instead_of_resuming(records, storage):
+    old_giveaway = Record(
+        type="GIVEAWAY",
+        id="old-vps-active-giveaway",
+        version=3,
+        status="ACTIVE",
+        data={"state": "ACTIVE", "title": "Old VPS campaign", "host_id": 7001},
+    )
+    old_participant = Record(
+        type="PARTICIPANT",
+        id="old-vps-participant",
+        version=2,
+        status="approved",
+        data={"giveaway_id": old_giveaway.id, "telegram_id": 7002, "votes": 5},
+    )
+
+    result = await storage.merge_snapshot_records({
+        old_giveaway.id: old_giveaway.to_wire(),
+        old_participant.id: old_participant.to_wire(),
+    })
+
+    restored_giveaway = await records.get(old_giveaway.id)
+    assert result["archived_legacy_active_giveaways"] == 1
+    assert restored_giveaway.status == "ENDED"
+    assert restored_giveaway.data["state"] == "ENDED"
+    assert restored_giveaway.data["legacy_original_state"] == "ACTIVE"
+    assert restored_giveaway.data["legacy_imported_as_historical"] is True
+    # The participant/vote history is retained, but the old campaign does not resume.
+    assert (await records.get(old_participant.id)).data["votes"] == 5
