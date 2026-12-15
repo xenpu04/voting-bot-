@@ -471,9 +471,18 @@ def _maintenance_allows_live_giveaway_update(update: Update, context: ContextTyp
     message = getattr(update, "effective_message", None)
     text = str(getattr(message, "text", "") or "").strip()
     if text.startswith("/"):
-        raw_command = text.split(maxsplit=1)[0][1:]
+        parts = text.split(maxsplit=1)
+        raw_command = parts[0][1:]
         command = raw_command.split("@", 1)[0].casefold()
-        return command in _MAINTENANCE_LIVE_COMMANDS
+        if command not in _MAINTENANCE_LIVE_COMMANDS:
+            return False
+        # /start deep links can also launch new setup or channel-link flows.
+        # Keep giveaway-ID deep links available for joining, but pause setup.
+        if command == "start" and len(parts) > 1:
+            start_parameter = parts[1].strip().split(maxsplit=1)[0].casefold()
+            if start_parameter in {"creategiveaway", "newgiveaway", "channels"}:
+                return False
+        return True
 
     user_data = getattr(context, "user_data", {}) or {}
     # Finish a participant's already-started entry/name flow and existing
