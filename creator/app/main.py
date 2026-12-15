@@ -119,6 +119,7 @@ def init_db() -> None:
                 eligible_voter_count INTEGER,
                 votes_received INTEGER NOT NULL DEFAULT 0,
                 votes_version INTEGER NOT NULL DEFAULT 0,
+                is_disqualified INTEGER NOT NULL DEFAULT 0,
                 joined_at TEXT NOT NULL,
                 UNIQUE(giveaway_id, telegram_user_id),
                 FOREIGN KEY(giveaway_id) REFERENCES giveaways(giveaway_id) ON DELETE CASCADE
@@ -287,6 +288,8 @@ def init_db() -> None:
             db.execute("ALTER TABLE giveaway_participants ADD COLUMN votes_received INTEGER NOT NULL DEFAULT 0")
         if "votes_version" not in participant_columns:
             db.execute("ALTER TABLE giveaway_participants ADD COLUMN votes_version INTEGER NOT NULL DEFAULT 0")
+        if "is_disqualified" not in participant_columns:
+            db.execute("ALTER TABLE giveaway_participants ADD COLUMN is_disqualified INTEGER NOT NULL DEFAULT 0")
         creator_columns = {row[1] for row in db.execute("PRAGMA table_info(creators)").fetchall()}
         if "profile_photo_url" not in creator_columns:
             db.execute("ALTER TABLE creators ADD COLUMN profile_photo_url TEXT")
@@ -442,6 +445,7 @@ class ParticipantEvent(BaseModel):
     eligible_voter_count: int | None = Field(default=None, ge=0, le=10_000_000)
     # Only trusted moderation/worker events can approve a display name for voter identity display.
     name_moderation_status: Literal["approved", "rejected", "manual_review", "pending"] = "pending"
+    is_disqualified: bool = False
 
 
 class ParticipantVotesSnapshot(BaseModel):
@@ -742,7 +746,7 @@ def participant_standing(
         "CASE WHEN p.votes_version>0 THEN p.votes_received ELSE COUNT(v.vote_id) END AS votes_received "
         "FROM giveaway_participants p LEFT JOIN giveaway_votes v "
         "ON v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id "
-        "WHERE p.giveaway_id=? AND p.name_moderation_status='approved' AND p.outcome!='disqualified' "
+        "WHERE p.giveaway_id=? AND p.name_moderation_status='approved' AND p.outcome!='disqualified' AND p.is_disqualified=0 "
         "GROUP BY p.telegram_user_id,p.votes_received,p.votes_version "
         "ORDER BY votes_received DESC,p.joined_at ASC,p.telegram_user_id ASC",
         (giveaway_id,),
@@ -1193,7 +1197,7 @@ def creator_participations(
         ).fetchone()[0]
         total = int(stats["participated"] or 0)
         rows = db.execute(
-            "SELECT p.participant_id,p.giveaway_id,p.display_name,p.name_moderation_status,p.outcome,p.joined_at,p.eligible_voter_count, "
+            "SELECT p.participant_id,p.giveaway_id,p.display_name,p.name_moderation_status,p.outcome,p.joined_at,p.eligible_voter_count,p.is_disqualified, "
             "p.votes_version,g.title,g.channel_username,g.bot_username,g.ends_at,g.status,g.voting_visibility,g.max_winners, "
             "CASE WHEN p.votes_version>0 THEN p.votes_received ELSE "
             "(SELECT COUNT(*) FROM giveaway_votes v WHERE v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id) END AS votes_received, "
@@ -1418,13 +1422,13 @@ def ingest_participant(giveaway_id: str, payload: ParticipantEvent, _: None = De
         ).fetchone()
         previous_outcome = previous["outcome"] if previous else None
         db.execute(
-            "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,username,profile_photo_url,outcome,eligible_voter_count,joined_at,name_moderation_status) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(giveaway_id,telegram_user_id) DO UPDATE SET "
+            "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,username,profile_photo_url,outcome,eligible_voter_count,joined_at,name_moderation_status,is_disqualified) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(giveaway_id,telegram_user_id) DO UPDATE SET "
             "display_name=excluded.display_name,username=excluded.username,profile_photo_url=excluded.profile_photo_url, "
             "outcome=excluded.outcome,eligible_voter_count=COALESCE(excluded.eligible_voter_count,giveaway_participants.eligible_voter_count), "
-            "name_moderation_status=excluded.name_moderation_status",
+            "name_moderation_status=excluded.name_moderation_status,is_disqualified=excluded.is_disqualified",
             (str(uuid.uuid4()), giveaway_id, payload.telegram_user_id, payload.display_name, payload.username, photo,
-             payload.outcome, payload.eligible_voter_count, now, payload.name_moderation_status),
+             payload.outcome, payload.eligible_voter_count, now, payload.name_moderation_status,int(payload.is_disqualified)),
         )
         count = db.execute(
             "SELECT COUNT(*) FROM giveaway_participants WHERE giveaway_id=? AND name_moderation_status='approved'",
