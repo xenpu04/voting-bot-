@@ -109,7 +109,9 @@ class CreatorSyncService:
             datetime.fromtimestamp(float(expires_at), timezone.utc).isoformat()
             if expires_at is not None else None
         )
-        stable_expiry = str(int(float(expires_at))) if expires_at is not None else "revoked"
+        # Every grant/revoke/expiry event needs its own durable outbox ID.
+        # Repeated revoke events must not collide with an earlier delivered
+        # "revoked" event after an intervening re-grant.
         await self.enqueue(
             f"/api/internal/users/{int(telegram_user_id)}/premium",
             {
@@ -118,7 +120,6 @@ class CreatorSyncService:
                 "first_name": str(first_name or "Telegram user")[:80],
                 "username": str(username or "")[:64] or None,
             },
-            event_id=f"premium:{int(telegram_user_id)}:{stable_expiry}",
         )
 
     async def enqueue_giveaway(self, rec, host, bot_username: str, channel=None) -> None:
