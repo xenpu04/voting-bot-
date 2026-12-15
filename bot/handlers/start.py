@@ -128,6 +128,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Referral and Creator Studio deep-links are not giveaway IDs.
     # Registration is idempotent; the inviter's reward is only issued after
     # this user gets their first approved giveaway entry.
+    launch_new_giveaway = False
     if context.args:
         start_parameter = str(context.args[0]).strip()
         if start_parameter.startswith("ref_"):
@@ -142,6 +143,9 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.args = []
         elif start_parameter in {"creator", "home", "menu"}:
             context.args = []
+        elif start_parameter in {"creategiveaway", "newgiveaway"}:
+            context.args = []
+            launch_new_giveaway = True
 
     # Real, live Telegram verification — never assume a click means the
     # user actually joined.
@@ -155,6 +159,11 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _gate_text(unavailable=membership_status == "unknown"),
             parse_mode="HTML", reply_markup=membership_gate_keyboard(_join_url())
         )
+        return
+
+    if launch_new_giveaway:
+        from handlers.giveaway_wizard import start_wizard
+        await start_wizard(update, context)
         return
 
     if context.args:
