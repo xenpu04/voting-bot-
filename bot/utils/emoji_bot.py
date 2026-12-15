@@ -239,6 +239,11 @@ class PremiumEmojiBot(ExtBot):
         for attempt in range(3):
             try:
                 return await super().answer_callback_query(*args, **kwargs)
+            except BadRequest:
+                # BadRequest is not a transport failure and must retain the
+                # normal Telegram error/fallback behavior, even if PTB's
+                # exception hierarchy overlaps NetworkError.
+                raise
             except NetworkError as exc:
                 if attempt == 2:
                     logger.warning(
@@ -247,15 +252,6 @@ class PremiumEmojiBot(ExtBot):
                     )
                     return False
                 await asyncio.sleep(0.15 * (2 ** attempt))
-            except BadRequest:
-                # If the first request reached Telegram but its response was
-                # lost, a retry can legitimately report that the callback
-                # query has already expired/been answered. The acknowledgement
-                # is optional; do not turn that into a failed user operation.
-                if attempt > 0:
-                    logger.debug("Callback acknowledgement expired after a network retry.")
-                    return False
-                raise
 
     async def send_video(self, *args, **kwargs):
         args, kwargs = _guard_argument(args, kwargs, "caption", 6)
