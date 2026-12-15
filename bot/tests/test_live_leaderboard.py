@@ -188,3 +188,37 @@ async def test_participant_vote_adjustments_are_atomic_under_concurrency(records
     )
     stored = await records.get(participant.id)
     assert stored.data["votes"] == 75
+
+
+
+@pytest.mark.asyncio
+async def test_manual_vote_refreshes_live_board_even_without_contestant_card(records, audit):
+    await records.save(
+        "GIVEAWAY",
+        {"title": "Unpublished Entry", "channel_id": -100777, "state": "ACTIVE"},
+        record_id="unpublished-giveaway",
+    )
+    participant = await records.save(
+        "PARTICIPANT",
+        {
+            "giveaway_id": "unpublished-giveaway",
+            "telegram_id": 9005,
+            "name": "Unpublished",
+            "votes": 0,
+        },
+        status="approved",
+    )
+    giveaway_service = GiveawayService(records, audit)
+    contestant_service = ContestantService(
+        records, giveaway_service, SimpleNamespace(records=records)
+    )
+    bot = FakeLeaderboardBot()
+    await VoteService(records, audit).add_manual_vote(
+        "unpublished-giveaway", participant.id, host_id=1, amount=37
+    )
+
+    refreshed = await contestant_service.refresh_card(bot, participant.id)
+
+    assert refreshed is False  # no individual channel card exists yet
+    assert len(bot.sent) == 1
+    assert "37</b> votes" in bot.sent[0][1]

@@ -217,14 +217,18 @@ class ContestantService:
         participant = await self.records.get(participant_id)
         if participant is None or participant.type != "PARTICIPANT":
             return False
-        channel_id = participant.data.get("channel_id")
-        message_id = participant.data.get("message_id")
-        if not channel_id or not message_id:
-            return False  # never published (or publish failed) — nothing to refresh
 
+        # The aggregate board must refresh even when this entry has no
+        # individual channel card (for example, a host manually adds votes).
         giveaway_id = str(participant.data.get("giveaway_id") or "")
         if giveaway_id:
             await self.refresh_live_leaderboard(bot, giveaway_id)
+
+        channel_id = participant.data.get("channel_id")
+        message_id = participant.data.get("message_id")
+        if not channel_id or not message_id:
+            return False  # no individual contestant card to refresh
+
         votes = await self.leaderboard.vote_count(giveaway_id, participant_id) if giveaway_id else 0
         try:
             await bot.edit_message_reply_markup(
@@ -324,14 +328,17 @@ class ContestantService:
         participant = await self.records.get(participant_id)
         if participant is None or participant.type != "PARTICIPANT":
             return False
-        channel_id = participant.data.get("channel_id")
-        message_id = participant.data.get("message_id")
-        if not channel_id or not message_id:
-            return False  # never published — nothing in the channel to update
 
+        # Keep the aggregate ranking current even if no contestant card exists.
         giveaway_id = str(participant.data.get("giveaway_id") or "")
         if giveaway_id:
             await self.refresh_live_leaderboard(bot, giveaway_id)
+
+        channel_id = participant.data.get("channel_id")
+        message_id = participant.data.get("message_id")
+        if not channel_id or not message_id:
+            return False  # no individual contestant card to update
+
         votes = await self.leaderboard.vote_count(giveaway_id, participant_id) if giveaway_id else 0
         name = participant.data.get("name", "")
         telegram_id = participant.data.get("telegram_id")
