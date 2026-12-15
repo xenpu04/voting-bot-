@@ -445,7 +445,7 @@ class ParticipantEvent(BaseModel):
 
 
 class ParticipantVotesSnapshot(BaseModel):
-    telegram_user_id: str = Field(min_length=1, max_length=32, pattern=r"^\\d+$")
+    telegram_user_id: str = Field(min_length=1, max_length=32, pattern=r"^\d+$")
     votes_received: int = Field(ge=0, le=100_000_000)
     votes_version: int = Field(ge=1, le=2_000_000_000)
     event_id: str = Field(min_length=1, max_length=180)
