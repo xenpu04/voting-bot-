@@ -1402,8 +1402,15 @@ async def _maintenance_toggle(update, context, rest):
         update.effective_user.id,
     )
     await update.message.reply_text(
-        "🛠 Maintenance mode is now ON. Non-admin private interactions are paused."
-        if enabled else "✅ Maintenance mode is OFF. User interactions have resumed."
+        (
+            "🛠 <b>Maintenance mode is ON.</b> New giveaway setup and configuration "
+            "actions are paused. Existing giveaways remain live: joins, Force Join "
+            "verification, votes, standings, host dashboards and auto-end jobs continue. "
+            "Turn it OFF after the update with <code>/admin maintenance off</code>."
+        )
+        if enabled else
+        "✅ <b>Maintenance mode is OFF.</b> New setup and configuration actions have resumed.",
+        parse_mode="HTML",
     )
 
 
