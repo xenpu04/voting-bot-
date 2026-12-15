@@ -1074,6 +1074,21 @@ def discovery_giveaways(q: str = "", channel: str = "", limit: int = 60) -> list
     return [dict(row) for row in rows]
 
 
+@app.get("/api/discovery/giveaways/{giveaway_id}")
+def discovery_giveaway(giveaway_id: str) -> dict[str, Any]:
+    """Return a preview only for currently public, live giveaways."""
+    with db_conn() as db:
+        row = db.execute(
+            "SELECT giveaway_id,bot_username,channel_username,title,description,prize_label,ends_at,"
+            "participant_count,max_winners,status "
+            "FROM giveaways WHERE giveaway_id=? AND discoverable=1 AND status='live' AND ends_at>?",
+            (giveaway_id, utc_now().isoformat()),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "This giveaway is not public, may have ended, or is unavailable.")
+    return dict(row)
+
+
 @app.get("/api/creator/overview")
 def creator_overview(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
     tg_id = user["telegram_user_id"]
