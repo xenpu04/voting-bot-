@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from telegram.ext import ApplicationHandlerStop
@@ -101,7 +102,7 @@ def test_maintenance_does_not_allow_unrelated_free_text():
 
 @pytest.mark.asyncio
 async def test_maintenance_guard_returns_without_stopping_live_vote_callback():
-    query = SimpleNamespace(data="vote:g1:p1", answer=pytest.AsyncMock())
+    query = SimpleNamespace(data="vote:g1:p1", answer=AsyncMock())
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=501),
         channel_post=None,
