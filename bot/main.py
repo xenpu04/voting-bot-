@@ -68,6 +68,12 @@ from services.backup_service import BackupService
 from services.health_monitor import HealthMonitorService
 from services.creator_sync import CreatorSyncService
 from services.user_ban_service import PersistentUserBanService
+from storage.release_state import (
+    DEFAULT_RELEASE_STATE_PATH,
+    ReleaseStateError,
+    verify_release_state,
+    write_release_state,
+)
 
 from security.ban_guard import persistent_user_ban_guard
 
@@ -270,7 +276,13 @@ async def post_init(application: Application) -> None:
             await creator_sync.enqueue_giveaway_state(active_giveaway, bot, records=records)
         except Exception:
             logger.warning("Could not queue startup projection for an active giveaway.")
+    release_checkpoint = None
     try:
+        release_checkpoint = verify_release_state(
+            active_giveaways,
+            state_path=DEFAULT_RELEASE_STATE_PATH,
+            consume=False,
+        )
         ensure_active_giveaway_restore(
             active_giveaways,
             required=CONFIG.require_active_giveaway_restore,
@@ -279,7 +291,7 @@ async def post_init(application: Application) -> None:
                 if CONFIG.expected_active_giveaway_count >= 0 else None
             ),
         )
-    except ActiveGiveawayRestoreRequired as exc:
+    except (ActiveGiveawayRestoreRequired, ReleaseStateError) as exc:
         await notify_owner(
             "🚨 <b>STARTUP BLOCKED — RESTORE REQUIRED</b>\\n\\n"
             f"{esc(str(exc))}\\n\\n"
@@ -293,6 +305,17 @@ async def post_init(application: Application) -> None:
         raise
 
     register_jobs(application)
+    if release_checkpoint is not None:
+        # Consume the one-shot manifest only after the snapshot and active
+        # giveaway set have been verified and background jobs are registered.
+        try:
+            DEFAULT_RELEASE_STATE_PATH.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Verified release checkpoint could not be removed; it will be rechecked next boot.")
+        logger.info(
+            "Previous release checkpoint verified: %d existing giveaway(s) retained.",
+            release_checkpoint["active_giveaways"],
+        )
     # Telegram account capability and owner preference are separate switches:
     # this probe checks account support; BotSettingsService controls ON/OFF.
     await _probe_premium_icon_support(bot)
@@ -318,15 +341,34 @@ async def post_init(application: Application) -> None:
 
 
 async def post_shutdown(application: Application) -> None:
-    """Runs once as the bot shuts down (Ctrl+C, SIGTERM, etc.), before the
-    event loop closes. Nothing previously called TelegramStorage.stop(),
-    so its background writer task was simply abandoned mid-`await
-    queue.get()` every time the bot stopped — harmless in effect (the
-    queue is empty at that point almost every time), but it logged an
-    ugly 'Task was destroyed but it is pending!' / 'RuntimeError: Event
-    loop is closed' on every shutdown. Stopping it properly here — after
-    the JobQueue/scheduler has already stopped producing new writes —
-    lets it drain and exit cleanly instead."""
+    """Gracefully checkpoint live giveaways before the polling process exits.
+
+    The persistent snapshot is written synchronously on every record change.
+    We first give the secondary Telegram audit mirror a bounded drain window,
+    then record the exact snapshot hash and active giveaway IDs. The next clean
+    startup verifies that checkpoint before it starts polling. A broken or
+    replaced volume therefore fails closed instead of silently creating new
+    campaigns or losing votes.
+    """
+    storage = application.bot_data.get("storage")
+    giveaway_service = application.bot_data.get("giveaway_service")
+    if storage is not None:
+        try:
+            await storage.stop(timeout_seconds=15.0)
+            if giveaway_service is not None:
+                active_giveaways = await giveaway_service.list_active()
+                checkpoint = write_release_state(active_giveaways)
+                logger.info(
+                    "Graceful release checkpoint saved: %d active giveaway(s), snapshot sha256=%s",
+                    len(active_giveaways),
+                    checkpoint["snapshot_sha256"],
+                )
+        except Exception:
+            # Never rewrite campaign data during shutdown. A missing checkpoint
+            # is visible in logs; the synchronously persisted snapshot remains
+            # the primary recovery source.
+            logger.exception("Could not write graceful release checkpoint")
+
     ai = application.bot_data.get("ai_moderation")
     if ai is not None:
         try:
@@ -339,12 +381,6 @@ async def post_shutdown(application: Application) -> None:
             await creator_sync.close()
         except Exception:
             logger.exception("Error stopping Creator sync outbox")
-    storage = application.bot_data.get("storage")
-    if storage is not None:
-        try:
-            await storage.stop()
-        except Exception:
-            logger.exception("Error stopping storage writer during shutdown")
 
 
 
@@ -406,9 +442,63 @@ async def _probe_premium_icon_support(bot) -> None:
 
 _maintenance_reply_limiter = RateLimiter(max_calls=1, per_seconds=30)
 
+# During maintenance, pause new setup/configuration work but keep every
+# already-running giveaway usable. The bot remains a single poller; this gate
+# is not a process shutdown and does not stop the JobQueue or vote handlers.
+_MAINTENANCE_LIVE_COMMANDS = {
+    "start", "join", "mygiveaways", "dashboard", "publish",
+    "addvote", "removevote", "undo", "end", "export",
+    "votingdetails", "leaderboard", "cancel",
+}
+_MAINTENANCE_LIVE_CALLBACKS = {
+    "check_membership", "check_giveaway_membership",
+    "vote", "vote_confirm", "vote_membership",
+    "tiepick", "tieconfirm",
+    "gw_manage",
+    "pg_dash", "pg_publish", "pg_addv", "pg_remv", "pg_undo", "pg_end", "pg_lb",
+    "pp_addv", "pp_remv",
+}
+
+
+def _maintenance_allows_live_giveaway_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Return True only for flows needed to keep already-running campaigns live."""
+    query = getattr(update, "callback_query", None)
+    if query is not None:
+        data = str(getattr(query, "data", "") or "")
+        prefix = data.split(":", 1)[0]
+        return prefix in _MAINTENANCE_LIVE_CALLBACKS or prefix.startswith("h_")
+
+    message = getattr(update, "effective_message", None)
+    text = str(getattr(message, "text", "") or "").strip()
+    if text.startswith("/"):
+        parts = text.split(maxsplit=1)
+        raw_command = parts[0][1:]
+        command = raw_command.split("@", 1)[0].casefold()
+        if command not in _MAINTENANCE_LIVE_COMMANDS:
+            return False
+        # /start deep links can also launch new setup or channel-link flows.
+        # Keep giveaway-ID deep links available for joining, but pause setup.
+        if command == "start" and len(parts) > 1:
+            start_parameter = parts[1].strip().split(maxsplit=1)[0].casefold()
+            if start_parameter in {"creategiveaway", "newgiveaway", "channels"}:
+                return False
+        return True
+
+    user_data = getattr(context, "user_data", {}) or {}
+    # Finish a participant's already-started entry/name flow and existing
+    # host review/adjustment flows. New giveaway wizard free-text state is
+    # intentionally not included.
+    live_text_states = (
+        "awaiting_name_for",
+        "awaiting_vote_amount",
+        "awaiting_disqualify_id",
+        "awaiting_user_vote_lookup",
+    )
+    return bool(text and any(user_data.get(key) for key in live_text_states))
+
 
 async def maintenance_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Block non-admin user interactions while persistent maintenance is ON."""
+    """Pause new setup work without pausing existing giveaway participation/voting."""
     if update.effective_user is None or update.channel_post is not None:
         return
     settings = context.bot_data.get("bot_settings")
@@ -417,9 +507,14 @@ async def maintenance_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
     if permissions is not None and permissions.is_bot_admin(update.effective_user.id):
         return
-    # Channel posts continue through the independent channel moderation flow;
-    # all other non-admin interactions (private chats, groups and callbacks) pause.
-    notice = "🛠 ZEVIX Voting Bot is temporarily under maintenance. Please try again later."
+    if _maintenance_allows_live_giveaway_update(update, context):
+        return
+
+    notice = (
+        "🛠 ZEVIX is under maintenance for new setup and configuration. "
+        "Existing live giveaways remain available: you can still join, verify "
+        "membership and vote. Please try this action again later."
+    )
     if update.callback_query:
         await update.callback_query.answer(notice, show_alert=True)
     elif update.effective_message and _maintenance_reply_limiter.allow(str(update.effective_user.id)):

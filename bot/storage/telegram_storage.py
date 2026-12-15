@@ -117,29 +117,52 @@ class TelegramStorage:
         if self._writer_task is None or self._writer_task.done():
             self._writer_task = asyncio.create_task(self._writer_loop())
 
-    async def stop(self) -> None:
-        """Drain the queue and stop the worker (best-effort, for clean shutdown).
+    async def stop(self, timeout_seconds: float = 15.0) -> None:
+        """Drain the audit mirror queue, but never let a network outage hang deploys.
 
-        Cancelling the task alone only *schedules* the cancellation — the
-        task is still "pending" until the event loop actually runs it one
-        more time to deliver the CancelledError. If nothing awaits it
-        after cancel(), the loop can close first (e.g. right after
-        Application.shutdown()), which is exactly what produced:
-            Task was destroyed but it is pending!
-            ...
-            RuntimeError: Event loop is closed
-        Awaiting the task here (swallowing the expected CancelledError)
-        makes sure it actually finishes before the loop goes away.
+        Every application record is synchronously checkpointed to the local
+        snapshot before this queue is used. The Telegram storage-chat copy is
+        a secondary audit mirror. During shutdown we give that mirror a bounded
+        drain window, then cancel the worker and discard only the remaining
+        mirror copies; the authoritative snapshot is left untouched.
         """
-        if self._writer_task is not None:
-            await self._write_queue.join()
-            self._writer_task.cancel()
+        task = self._writer_task
+        if task is None:
+            return
+
+        try:
+            await asyncio.wait_for(self._write_queue.join(), timeout=max(0.1, float(timeout_seconds)))
+        except asyncio.TimeoutError:
+            queued = self._write_queue.qsize()
+            logger.warning(
+                "Telegram audit mirror drain timed out with %d queued item(s); "
+                "the synchronous local snapshot remains authoritative.",
+                queued,
+            )
+            self._dropped_writes += queued
+
+        if not task.done():
+            task.cancel()
+        try:
+            await asyncio.wait_for(task, timeout=2.0)
+        except asyncio.CancelledError:
+            pass
+        except asyncio.TimeoutError:
+            logger.error("Telegram audit writer did not stop within the final shutdown grace period.")
+        except Exception:
+            logger.exception("Writer task raised during shutdown")
+
+        # The process is exiting; acknowledge any mirror-only items left in
+        # the bounded queue so Queue.join() cannot remain permanently blocked
+        # if shutdown cleanup is invoked again by a host wrapper.
+        while True:
             try:
-                await self._writer_task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                logger.exception("Writer task raised during shutdown")
+                self._write_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            else:
+                self._pending_writes = max(0, self._pending_writes - 1)
+                self._write_queue.task_done()
 
     # ------------------------------------------------------------------
     # Startup / recovery

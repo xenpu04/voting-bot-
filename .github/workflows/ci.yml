@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, integration/**, feature/**]
   pull_request:
-    branches: [main, feature/premium-miniapp-owner-upgrade]
+    branches: [main, feature/**]
 
 permissions:
   contents: read
