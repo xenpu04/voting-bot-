@@ -387,3 +387,111 @@ def test_internal_campaign_projection_rejects_self_voting_when_disabled(monkeypa
         headers=headers,
     )
     assert response.status_code == 400
+
+
+
+def test_internal_single_vote_projection_moves_existing_vote_and_rejects_stale_versions(monkeypatch):
+    import uuid
+
+    from app.main import CampaignSyncEvent, ParticipantEvent, VoteEvent
+
+    ingest_key = "creator-vote-switch-test-key"
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", ingest_key)
+    headers = {"X-ZEVIX-INGEST-KEY": ingest_key}
+    suffix = uuid.uuid4().hex[:12]
+    owner_id = str(781234500 + int(suffix[:6], 16) % 100000)
+    voter_id = str(int(owner_id) + 5)
+    first_id = str(int(owner_id) + 1)
+    second_id = str(int(owner_id) + 2)
+    giveaway_id = f"GW-SWITCH-{suffix}"
+
+    campaign = CampaignSyncEvent(
+        host_telegram_user_id=owner_id,
+        host_first_name="Switch Owner",
+        bot_username="zevixvote_bot",
+        title="Single vote switch campaign",
+        multi_vote_enabled=False,
+        allow_self_vote=False,
+    )
+    response = client.post(
+        f"/api/internal/giveaways/{giveaway_id}",
+        json=campaign.model_dump(),
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+    for telegram_id, name in ((first_id, "First"), (second_id, "Second")):
+        participant = ParticipantEvent(
+            telegram_user_id=telegram_id,
+            display_name=name,
+            outcome="pending",
+            name_moderation_status="approved",
+        )
+        response = client.post(
+            f"/api/internal/giveaways/{giveaway_id}/participants",
+            json=participant.model_dump(),
+            headers=headers,
+        )
+        assert response.status_code == 200, response.text
+
+    first_vote = VoteEvent(
+        event_id=f"vote-{suffix}:v1",
+        vote_version=1,
+        candidate_telegram_user_id=first_id,
+        voter_telegram_user_id=voter_id,
+        voter_display_name="Switch Voter",
+    )
+    response = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/votes",
+        json=first_vote.model_dump(),
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+    second_vote = VoteEvent(
+        event_id=f"vote-{suffix}:v2",
+        vote_version=2,
+        candidate_telegram_user_id=second_id,
+        voter_telegram_user_id=voter_id,
+        voter_display_name="Switch Voter",
+    )
+    response = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/votes",
+        json=second_vote.model_dump(),
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["vote_switched"] is True
+
+    delayed_old_event = VoteEvent(
+        event_id=f"vote-{suffix}:delayed-v1",
+        vote_version=1,
+        candidate_telegram_user_id=first_id,
+        voter_telegram_user_id=voter_id,
+        voter_display_name="Switch Voter",
+    )
+    stale_response = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/votes",
+        json=delayed_old_event.model_dump(),
+        headers=headers,
+    )
+    assert stale_response.status_code == 200, stale_response.text
+    assert stale_response.json()["stale"] is True
+
+    retry_response = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/votes",
+        json=second_vote.model_dump(),
+        headers=headers,
+    )
+    assert retry_response.status_code == 200, retry_response.text
+    assert retry_response.json()["duplicate_event"] is True
+
+    with main.db_conn() as db:
+        rows = db.execute(
+            "SELECT candidate_telegram_user_id,event_id,vote_version FROM giveaway_votes WHERE giveaway_id=?",
+            (giveaway_id,),
+        ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["candidate_telegram_user_id"] == second_id
+    assert rows[0]["event_id"] == f"vote-{suffix}:v2"
+    assert rows[0]["vote_version"] == 2
