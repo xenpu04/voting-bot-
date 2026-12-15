@@ -274,6 +274,16 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
         await _overview(panel_update, context)
     elif action == "storage":
         await _storage(panel_update, context)
+    elif action == "ai_filter":
+        await panel_update.message.reply_text(
+            "🤖 <b>AI & FILTERS</b>\\n\\nChoose the AI health view or manage local filter terms.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [_owner_button("AI moderation status", "owner_panel:ai")],
+                [_owner_button("View / edit filter terms", "owner_panel:filter")],
+                [_owner_button("↩ OWNER PANEL", "owner_panel")],
+            ]),
+        )
     elif action == "ai":
         await _ai(panel_update, context)
     elif action == "filter":
@@ -304,14 +314,16 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
         )
     elif action == "operations":
         await panel_update.message.reply_text(
-            "🧰 <b>OPERATIONS</b>\n\n"
-            "Backup status: <code>/admin backup</code>\n"
-            "Create backup: <code>/admin backup now</code>\n"
-            "Arm restore: <code>/admin backup restore</code>\n"
-            "Maintenance: <code>/admin maintenance on|off</code>\n"
-            "System health: <code>/admin health</code>\n"
-            "Welcome banner: <code>/admin banner</code>",
+            "🧰 <b>OPERATIONS</b>\\n\\nChoose one system operation.",
             parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [_owner_button("System health", "owner_panel:health")],
+                [_owner_button("Backup status", "owner_panel:backup")],
+                [_owner_button("Create backup now", "owner_panel:backup_now")],
+                [_owner_button("Restore backup", "owner_panel:backup_restore")],
+                [_owner_button("Maintenance controls", "owner_panel:maintenance")],
+                [_owner_button("↩ OWNER PANEL", "owner_panel")],
+            ]),
         )
     elif action == "bot_admins":
         permissions = context.bot_data["permissions"]
@@ -346,6 +358,16 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
         await _transactions(panel_update, context, [])
     elif action == "voters":
         await _voters(panel_update, context, [])
+    elif action == "audit_security":
+        await panel_update.message.reply_text(
+            "📜 <b>AUDIT & SECURITY</b>\\n\\nChoose the event history you want to inspect.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [_owner_button("Owner audit log", "owner_panel:audit")],
+                [_owner_button("Security events", "owner_panel:security")],
+                [_owner_button("↩ OWNER PANEL", "owner_panel")],
+            ]),
+        )
     elif action == "audit":
         await _audit(panel_update, context)
     elif action == "security":
