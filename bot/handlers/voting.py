@@ -271,6 +271,14 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
             await creator_sync.enqueue_vote_details(giveaway_id, participant, user, vote_record.id)
         except Exception:
             pass
+        try:
+            latest_participant = await vote_service.records.get(participant_id)
+            if latest_participant is not None:
+                await creator_sync.enqueue_participant_snapshot(giveaway_id, latest_participant)
+        except Exception:
+            # Creator standings are a projection; never roll back or block an
+            # accepted Telegram vote because the optional projection is down.
+            pass
 
     await query.message.reply_text("✅ Your vote has been recorded successfully.")
 
