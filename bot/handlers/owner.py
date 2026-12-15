@@ -13,6 +13,7 @@ import io
 import os
 import json
 import re
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -227,6 +228,9 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
         total_bytes = sum(int(row.get("bytes", 0)) for row in received.values())
         if total_bytes <= 0 or total_bytes > 512 * 1024 * 1024:
             raise ValueError("Combined recovery bundle is empty or exceeds the 512 MiB safety limit")
+        free_before_assembly = shutil.disk_usage(backup_root).free
+        if free_before_assembly < total_bytes + 32 * 1024 * 1024:
+            raise ValueError("Not enough free runtime-volume space to assemble the bundle safely")
         with open(combined_path.with_suffix(".fernet.tmp"), "wb") as output:
             for index in range(1, total_parts + 1):
                 source = bundle_dir / f"part_{index:04d}.bin"
@@ -301,6 +305,11 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
         manifest_path = backup_root / f"legacy-migration-{stamp}.json"
         history_path = incoming_dir / f"legacy-history-{bundle_id}.json.gz"
         channels_path = incoming_dir / f"legacy-channels-{bundle_id}.json"
+        required_archive_bytes = len(history_blob) + len(
+            json.dumps(channel_inventory, ensure_ascii=False, default=str).encode("utf-8")
+        ) + len(json.dumps(manifest, ensure_ascii=False, default=str).encode("utf-8")) + 16 * 1024 * 1024
+        if shutil.disk_usage(backup_root).free < required_archive_bytes:
+            raise ValueError("Not enough free runtime-volume space to preserve all recovery history safely")
         manifest_tmp = manifest_path.with_suffix(".json.tmp")
         manifest_tmp.write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2, default=str),
@@ -336,6 +345,12 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
         completed_tmp.chmod(0o600)
         os.replace(completed_tmp, completed_path)
 
+        # The source backup files are already preserved on the owner's PC.
+        # Keep only the merged audit archive, manifest, channel report and
+        # completion marker on Railway; remove temporary transport parts.
+        for temporary in bundle_dir.glob("part_*.bin"):
+            temporary.unlink(missing_ok=True)
+        combined_path.unlink(missing_ok=True)
         context.user_data.pop("awaiting_bulk_backup_merge", None)
         audit_warning = ""
         audit = context.bot_data.get("audit_service")
