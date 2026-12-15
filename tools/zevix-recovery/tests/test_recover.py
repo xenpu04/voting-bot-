@@ -62,7 +62,7 @@ class RecoveryScannerTests(unittest.TestCase):
 
         choose_latest_record(latest, first, 100.0, conflict_counter=conflicts)
         choose_latest_record(latest, newer, 110.0, conflict_counter=conflicts)
-        choose_latest_record(latest, conflicting, 120.0, conflict_counter=conflicts)
+        choose_latest_record(latest, conflicting, 110.0, conflict_counter=conflicts)
 
         self.assertEqual(latest["user-1"][1]["data"]["name"], "Second")
         self.assertEqual(conflicts["same_version_conflicts"], 1)
