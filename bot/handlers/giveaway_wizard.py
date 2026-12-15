@@ -302,12 +302,12 @@ async def giveaway_setup_mode_callback(update: Update, context: ContextTypes.DEF
         "min_votes": 0,
         "max_winners": 1,
         "allow_self_vote": True,
-        "multi_vote_enabled": True,
         "manual_mode": True,
         "creation_mode": "quick",
-        "step": "creating",
+        "step": "voting",
     })
-    await _create_giveaway_from_pending(update, context, multi_vote_enabled=True)
+    # Even the one-tap Quick Link path must explicitly choose its voting rule.
+    await _send_current_step(update, pending)
 
 
 async def handle_giveaway_details_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -448,6 +448,15 @@ async def giveaway_back_callback(update: Update, context: ContextTypes.DEFAULT_T
         )
         return
 
+    if current == "voting" and pending.get("creation_mode") == "quick":
+        pending["step"] = "setup_mode"
+        await query.answer()
+        await query.message.reply_text(
+            _setup_mode_prompt(), parse_mode="HTML",
+            reply_markup=giveaway_setup_mode_keyboard(pending["creation_key"]),
+        )
+        return
+
     if current == "title":
         pending["step"] = "setup_mode"
         await query.answer()
@@ -584,7 +593,7 @@ async def _create_giveaway_from_pending(
         # Keep the same creation key and filled-in values. A retry cannot
         # create a duplicate even when storage succeeded before an audit
         # or network-side operation failed.
-        pending["step"] = "setup_mode" if pending.get("creation_mode") == "quick" else "voting"
+        pending["step"] = "voting"
         logger.exception("Giveaway creation failed for host %s", user.id)
         await query.answer("Creation failed. Your setup is saved; tap the option again to retry.", show_alert=True)
         return
@@ -655,6 +664,12 @@ async def multi_vote_setting_callback(update: Update, context: ContextTypes.DEFA
         await query.answer("Invalid voting mode.", show_alert=True)
         return
     pending["multi_vote_enabled"] = mode == "on"
+    if pending.get("creation_mode") == "quick":
+        pending["step"] = "creating"
+        await _create_giveaway_from_pending(
+            update, context, multi_vote_enabled=bool(pending["multi_vote_enabled"])
+        )
+        return
     pending["step"] = "self_voting"
     await _send_current_step(update, pending)
 
