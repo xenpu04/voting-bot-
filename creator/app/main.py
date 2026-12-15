@@ -1824,16 +1824,150 @@ def active_bot(user: dict[str, Any] = Depends(require_premium)) -> dict[str, Any
 
 
 
+@app.get("/api/master/users")
+def master_users(
+    q: str = "",
+    limit: int = 40,
+    offset: int = 0,
+    owner: dict[str, Any] = Depends(require_owner),
+) -> list[dict[str, Any]]:
+    """Search registered Creator accounts; this is a private owner directory."""
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
+    query = q.strip()[:100]
+    sql = (
+        "SELECT c.creator_id,c.telegram_user_id,c.username,c.first_name,c.created_at,c.premium_until,"
+        "c.access_suspended_until,c.access_suspension_reason,"
+        "(SELECT COUNT(*) FROM giveaways g WHERE g.creator_id=c.creator_id) AS hosted_count,"
+        "(SELECT COUNT(*) FROM giveaway_participants p WHERE p.telegram_user_id=c.telegram_user_id) AS joined_count "
+        "FROM creators c"
+    )
+    params: list[Any] = []
+    if query:
+        sql += " WHERE c.telegram_user_id=? OR lower(c.username) LIKE ? OR lower(c.first_name) LIKE ? OR lower(c.creator_id)=?"
+        params.extend([query, f"%{query.lstrip('@').lower()}%", f"%{query.lower()}%", query.upper()])
+    sql += " ORDER BY c.created_at DESC LIMIT ? OFFSET ?"
+    params.extend([limit, offset])
+    now = utc_now().isoformat()
+    with db_conn() as db:
+        rows = db.execute(sql, params).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        premium_until = item.get("premium_until")
+        suspended_until = item.get("access_suspended_until")
+        item["is_premium"] = bool(premium_until and premium_until > now)
+        item["is_suspended"] = bool(
+            suspended_until == "permanent" or (suspended_until and suspended_until > now)
+        )
+        item.pop("access_suspension_reason", None)
+        result.append(item)
+    return result
+
+
 @app.post("/api/master/premium/grant")
 def grant_premium(payload: PremiumGrant, owner: dict[str, Any] = Depends(require_owner)) -> dict[str, Any]:
-    until = utc_now() + timedelta(days=payload.days)
+    now = utc_now()
     with db_conn() as db:
-        creator = db.execute("SELECT creator_id FROM creators WHERE telegram_user_id=?", (payload.telegram_user_id,)).fetchone()
+        creator = db.execute(
+            "SELECT creator_id,premium_until FROM creators WHERE telegram_user_id=?",
+            (payload.telegram_user_id,),
+        ).fetchone()
         if not creator:
             raise HTTPException(404, "Creator account not found")
-        db.execute("UPDATE creators SET premium_until=? WHERE telegram_user_id=?", (until.isoformat(), payload.telegram_user_id))
+        base = now
+        current_until = creator["premium_until"]
+        if current_until:
+            try:
+                existing_until = datetime.fromisoformat(current_until)
+                if existing_until > base:
+                    base = existing_until
+            except ValueError:
+                pass
+        until = base + timedelta(days=payload.days)
+        db.execute(
+            "UPDATE creators SET premium_until=? WHERE telegram_user_id=?",
+            (until.isoformat(), payload.telegram_user_id),
+        )
+        insert_notification(
+            db,
+            payload.telegram_user_id,
+            "premium",
+            "Premium access updated",
+            f"Your ZEVIX Premium access is active until {until.date().isoformat()}.",
+        )
     log_audit(owner["telegram_user_id"], "premium_granted_by_master", creator["creator_id"], {"days": payload.days, "until": until.isoformat()})
     return {"ok": True, "creator_id": creator["creator_id"], "premium_until": until.isoformat()}
+
+
+@app.post("/api/master/premium/revoke")
+def revoke_premium(payload: PremiumRevoke, owner: dict[str, Any] = Depends(require_owner)) -> dict[str, Any]:
+    with db_conn() as db:
+        creator = db.execute(
+            "SELECT creator_id FROM creators WHERE telegram_user_id=?",
+            (payload.telegram_user_id,),
+        ).fetchone()
+        if not creator:
+            raise HTTPException(404, "Creator account not found")
+        db.execute("UPDATE creators SET premium_until=NULL WHERE telegram_user_id=?", (payload.telegram_user_id,))
+        insert_notification(
+            db,
+            payload.telegram_user_id,
+            "premium",
+            "Premium access changed",
+            "Your ZEVIX Premium entitlement has been deactivated.",
+        )
+    log_audit(owner["telegram_user_id"], "premium_revoked_by_master", creator["creator_id"])
+    return {"ok": True, "creator_id": creator["creator_id"], "is_premium": False}
+
+
+@app.post("/api/master/users/{telegram_user_id}/suspend")
+def suspend_creator_access(
+    telegram_user_id: str,
+    payload: AccountSuspension,
+    owner: dict[str, Any] = Depends(require_owner),
+) -> dict[str, Any]:
+    if not telegram_user_id.isdigit():
+        raise HTTPException(422, "Telegram user ID must be numeric")
+    if telegram_user_id == owner["telegram_user_id"]:
+        raise HTTPException(400, "The main Owner account cannot be suspended")
+    until = "permanent" if payload.days == 0 else (utc_now() + timedelta(days=payload.days)).isoformat()
+    reason = payload.reason.strip()
+    with db_conn() as db:
+        creator = db.execute(
+            "SELECT creator_id FROM creators WHERE telegram_user_id=?",
+            (telegram_user_id,),
+        ).fetchone()
+        if not creator:
+            raise HTTPException(404, "Creator account not found")
+        db.execute(
+            "UPDATE creators SET access_suspended_until=?,access_suspension_reason=? WHERE telegram_user_id=?",
+            (until, reason, telegram_user_id),
+        )
+    log_audit(owner["telegram_user_id"], "creator_access_suspended", creator["creator_id"], {"days": payload.days, "reason": reason})
+    return {"ok": True, "creator_id": creator["creator_id"], "suspended_until": until, "scope": "creator_mini_app_only"}
+
+
+@app.post("/api/master/users/{telegram_user_id}/restore")
+def restore_creator_access(
+    telegram_user_id: str,
+    owner: dict[str, Any] = Depends(require_owner),
+) -> dict[str, Any]:
+    if not telegram_user_id.isdigit():
+        raise HTTPException(422, "Telegram user ID must be numeric")
+    with db_conn() as db:
+        creator = db.execute(
+            "SELECT creator_id FROM creators WHERE telegram_user_id=?",
+            (telegram_user_id,),
+        ).fetchone()
+        if not creator:
+            raise HTTPException(404, "Creator account not found")
+        db.execute(
+            "UPDATE creators SET access_suspended_until=NULL,access_suspension_reason=NULL WHERE telegram_user_id=?",
+            (telegram_user_id,),
+        )
+    log_audit(owner["telegram_user_id"], "creator_access_restored", creator["creator_id"])
+    return {"ok": True, "creator_id": creator["creator_id"], "is_suspended": False}
 
 
 @app.get("/api/master/overview")
