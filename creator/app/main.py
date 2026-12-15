@@ -717,6 +717,51 @@ async def configure_bot_commands(token: str, owner_telegram_id: str, bot_record_
     return {"commands_synced": True, "webhook_configured": webhook_configured}
 
 
+def participant_standing(
+    db: sqlite3.Connection,
+    giveaway_id: str,
+    participant_telegram_user_id: str,
+    max_winners: int = 1,
+) -> dict[str, Any] | None:
+    """Compute competition rank and exact podium gaps from accepted vote rows."""
+    rows = db.execute(
+        "SELECT p.telegram_user_id,COUNT(v.vote_id) AS votes_received "
+        "FROM giveaway_participants p LEFT JOIN giveaway_votes v "
+        "ON v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id "
+        "WHERE p.giveaway_id=? AND p.name_moderation_status='approved' AND p.outcome!='disqualified' "
+        "GROUP BY p.telegram_user_id ORDER BY votes_received DESC,p.joined_at ASC,p.telegram_user_id ASC",
+        (giveaway_id,),
+    ).fetchall()
+    scores = [int(row["votes_received"] or 0) for row in rows]
+    target_index = next(
+        (index for index, row in enumerate(rows) if row["telegram_user_id"] == str(participant_telegram_user_id)),
+        None,
+    )
+    if target_index is None:
+        return None
+
+    own_votes = scores[target_index]
+    rank = 1 + sum(1 for score in scores if score > own_votes)
+    tie_count = sum(1 for score in scores if score == own_votes)
+    podium = {}
+    for place in (1, 2, 3):
+        podium[place] = max(0, scores[place - 1] - own_votes) if len(scores) >= place else None
+
+    winner_slots = max(1, int(max_winners or 1))
+    return {
+        "rank": rank,
+        "rank_label": f"Tied for {rank}" if tie_count > 1 else rank,
+        "tie_count": tie_count,
+        "votes_received": own_votes,
+        "participants_ranked": len(scores),
+        "winner_slots": winner_slots,
+        "inside_winner_slots": rank <= winner_slots,
+        "votes_behind_first": podium[1],
+        "votes_behind_second": podium[2],
+        "votes_behind_third": podium[3],
+    }
+
+
 def result_report_data(giveaway_id: str, include_private_ids: bool = False) -> dict[str, Any] | None:
     with db_conn() as db:
         campaign = db.execute("SELECT giveaway_id,creator_id,bot_username,channel_username,title,description,prize_label,ends_at,status,discoverable FROM giveaways WHERE giveaway_id=?", (giveaway_id,)).fetchone()
@@ -1031,13 +1076,36 @@ def discovery_giveaways(q: str = "", channel: str = "", limit: int = 60) -> list
 
 @app.get("/api/creator/overview")
 def creator_overview(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    tg_id = user["telegram_user_id"]
     with db_conn() as db:
         bot = None
         if user["is_premium"]:
             bot = db.execute("SELECT username,status,created_at FROM bots WHERE creator_id=? AND status='active'", (user["creator_id"],)).fetchone()
         count = db.execute("SELECT COUNT(*) FROM giveaways WHERE creator_id=?", (user["creator_id"],)).fetchone()[0]
         participants = db.execute("SELECT COALESCE(SUM(participant_count),0) FROM giveaways WHERE creator_id=?", (user["creator_id"],)).fetchone()[0]
-    return {"creator_id": user["creator_id"], "bot": dict(bot) if bot else None, "giveaways_created": count, "tracked_participations": participants, "is_premium": user["is_premium"], "premium_until": user["premium_until"]}
+        joined = db.execute("SELECT COUNT(*) FROM giveaway_participants WHERE telegram_user_id=?", (tg_id,)).fetchone()[0]
+        votes_received = db.execute(
+            "SELECT COUNT(*) FROM giveaway_votes WHERE candidate_telegram_user_id=?", (tg_id,)
+        ).fetchone()[0]
+        votes_cast = db.execute(
+            "SELECT COUNT(*) FROM giveaway_votes WHERE voter_telegram_user_id=?", (tg_id,)
+        ).fetchone()[0]
+        live_hosted = db.execute(
+            "SELECT COUNT(*) FROM giveaways WHERE creator_id=? AND status='live' AND ends_at>?",
+            (user["creator_id"], utc_now().isoformat()),
+        ).fetchone()[0]
+    return {
+        "creator_id": user["creator_id"],
+        "bot": dict(bot) if bot else None,
+        "giveaways_created": int(count),
+        "live_giveaways": int(live_hosted),
+        "tracked_participations": int(participants),
+        "joined_giveaways": int(joined),
+        "votes_received": int(votes_received),
+        "votes_cast": int(votes_cast),
+        "is_premium": user["is_premium"],
+        "premium_until": user["premium_until"],
+    }
 
 
 @app.get("/api/creator/profile")
@@ -1085,7 +1153,7 @@ def creator_participations(
         total = int(stats["participated"] or 0)
         rows = db.execute(
             "SELECT p.participant_id,p.giveaway_id,p.display_name,p.name_moderation_status,p.outcome,p.joined_at,p.eligible_voter_count, "
-            "g.title,g.channel_username,g.bot_username,g.ends_at,g.status,g.voting_visibility, "
+            "g.title,g.channel_username,g.bot_username,g.ends_at,g.status,g.voting_visibility,g.max_winners, "
             "(SELECT COUNT(*) FROM giveaway_votes v WHERE v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id) AS votes_received, "
             "(SELECT COUNT(*) FROM giveaway_votes v JOIN giveaway_participants vp ON vp.giveaway_id=v.giveaway_id AND vp.telegram_user_id=v.voter_telegram_user_id "
             "WHERE v.giveaway_id=p.giveaway_id AND v.candidate_telegram_user_id=p.telegram_user_id AND v.voter_visible=1 AND vp.name_moderation_status='approved') AS named_votes, "
@@ -1094,6 +1162,12 @@ def creator_participations(
             "FROM giveaway_participants p JOIN giveaways g ON g.giveaway_id=p.giveaway_id "
             "WHERE p.telegram_user_id=? ORDER BY p.joined_at DESC LIMIT ? OFFSET ?", (tg_id, limit, offset)
         ).fetchall()
+        standings_by_giveaway = {
+            row["giveaway_id"]: participant_standing(
+                db, row["giveaway_id"], tg_id, row["max_winners"]
+            )
+            for row in rows
+        }
     items=[]
     for row in rows:
         item=dict(row)
@@ -1101,6 +1175,8 @@ def creator_participations(
         item["anonymous_votes"]=int(item.get("anonymous_votes") or 0)
         item["hidden_voter_count"]=int(item.get("hidden_voter_count") or 0)
         item["not_voted_count"]=max(0,int(eligible)-int(item["votes_received"])) if eligible is not None else None
+        item["max_winners"] = int(item.get("max_winners") or 1)
+        item["standing"] = standings_by_giveaway.get(item["giveaway_id"])
         items.append(item)
     return {
         "stats": {
