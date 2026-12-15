@@ -7,7 +7,7 @@ Confirms:
   - a second publish attempt (double-tap Approve, a restart, a repeated
     background scan) never creates a duplicate channel post
   - concurrent publish attempts for the same participant still only ever
-    produce ONE channel message
+    produce ONE contestant card, alongside the campaign's single live leaderboard
 """
 from __future__ import annotations
 import asyncio
