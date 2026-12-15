@@ -231,6 +231,31 @@ class CreatorSyncService:
                 event_id=f"result:{giveaway_id}:{participant.id}:{outcome}",
             )
 
+    async def enqueue_participant_snapshot(self, giveaway_id: str, participant) -> None:
+        """Project the authoritative participant vote total after any count change.
+
+        Versioning prevents an older outbox event from overwriting a newer
+        Bot total (e.g. a delayed normal vote arriving after a membership
+        deduction or a host's manual adjustment).
+        """
+        data = participant.data
+        telegram_id = str(data.get("telegram_id") or "")
+        if not telegram_id.isdigit():
+            return
+        version = max(1, int(getattr(participant, "version", 1) or 1))
+        total = max(0, int(data.get("votes", 0) or 0))
+        event_id = f"participant-votes:{giveaway_id}:{participant.id}:{version}"
+        await self.enqueue(
+            f"/api/internal/giveaways/{giveaway_id}/participant-votes",
+            {
+                "telegram_user_id": telegram_id,
+                "votes_received": total,
+                "votes_version": version,
+                "event_id": event_id,
+            },
+            event_id=event_id,
+        )
+
     async def enqueue_vote_details(self, giveaway_id: str, participant, user, vote_id: str | None = None) -> None:
         await self.enqueue(
             f"/api/internal/giveaways/{giveaway_id}/votes",
