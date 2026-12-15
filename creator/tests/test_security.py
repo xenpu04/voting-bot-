@@ -89,12 +89,16 @@ def test_start_profile_sync_is_numeric_id_based_and_idempotent():
     assert rows[0]["username"] == "updated_user"
 
 
-def test_no_legacy_login_or_recovery_navigation_in_current_app():
+def test_current_mini_app_uses_five_telegram_first_destinations_without_legacy_login():
     from pathlib import Path
     html = (Path(main.BASE_DIR) / "static" / "index.html").read_text()
     script = (Path(main.BASE_DIR) / "static" / "app.js").read_text()
-    assert 'id="page-discover"' in html
-    assert 'id="page-overview"' in html
+    for page in ("home", "giveaways", "myvotes", "inbox", "settings"):
+        assert f'id="page-{page}"' in html
+        assert f'data-page="{page}"' in html
+    assert 'id="bottomNav"' in html
+    assert 'id="bottomCreate"' in html
+    assert 'data-page="owner"' in html
     assert 'data-page="recovery"' not in html
     assert 'data-page="login"' not in html
     assert 'data-page="register"' not in html
@@ -152,13 +156,14 @@ def test_production_frontend_has_no_fabricated_demo_data():
     assert "Sample campaign" not in html
 
 
-def test_language_picker_has_manual_retry_and_no_anonymous_fallback():
+def test_mini_app_exposes_four_real_theme_preferences_without_translation_fallback():
     from pathlib import Path
     script = (Path(main.BASE_DIR) / "static" / "app.js").read_text()
     html = (Path(main.BASE_DIR) / "static" / "index.html").read_text()
-    assert 'id="retryLanguagesButton"' in html
-    assert "async function retryLanguageService" in script
-    assert "fetchSupportedLanguages" in script
+    for theme in ("dusk", "light", "dark", "auto"):
+        assert f'data-theme-choice="{theme}"' in html
+    assert '"/api/creator/preferences"' in script
+    assert 'onEvent?.("themeChanged"' in script
     assert "api.mymemory.translated.net" not in script
 
 
