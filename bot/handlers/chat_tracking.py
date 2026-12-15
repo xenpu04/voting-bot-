@@ -184,53 +184,54 @@ async def track_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             continue
 
         try:
-            votes = await vote_service.records.find(
-                "VOTE", giveaway_id=giveaway.id, voter_id=voter_id
-            )
-            pending_votes = [v for v in votes if v.status in {"valid", "deducted"}]
-            if not pending_votes:
-                continue
-
-            # Re-check every required channel. Leaving one gate is enough to
-            # invalidate the vote; rejoining restores it only after all gates
-            # are satisfied again.
-            membership_status, _details = await membership_service.check_membership_of_all(
-                voter_id, required
-            )
-            if membership_status == "unknown":
-                continue
-
-            for vote in pending_votes:
-                participant_id = str(vote.data.get("participant_id") or "")
-                changed = None
-                if vote.status == "valid" and membership_status == "not_member":
-                    changed = await vote_service.deduct_for_membership_leave(
-                        giveaway.id, voter_id, participant_id
-                    )
-                elif vote.status == "deducted" and membership_status == "member":
-                    changed = await vote_service.restore_after_membership_rejoin(
-                        giveaway.id, voter_id, participant_id
-                    )
-                if changed is None:
+            async with vote_service.membership_reconcile_lock(giveaway.id, voter_id):
+                votes = await vote_service.records.find(
+                    "VOTE", giveaway_id=giveaway.id, voter_id=voter_id
+                )
+                pending_votes = [v for v in votes if v.status in {"valid", "deducted"}]
+                if not pending_votes:
                     continue
 
-                if contestant_service is not None:
-                    try:
-                        await contestant_service.refresh_card(context.bot, participant_id)
-                    except Exception:
-                        logger.warning("Could not refresh vote card after membership change")
-                participant = await vote_service.records.get(participant_id)
-                if participant is not None and notifications is not None:
-                    try:
-                        contestant_id = int(participant.data.get("telegram_id") or 0)
-                        if contestant_id:
-                            title = str(giveaway.data.get("title") or "Giveaway")
-                            if changed.status == "deducted":
-                                await notifications.vote_deducted(contestant_id, title)
-                            else:
-                                await notifications.vote_restored(contestant_id, title)
-                    except Exception:
-                        logger.warning("Could not notify contestant about membership vote change")
+                # Re-check every required channel. Leaving one gate is enough to
+                # invalidate the vote; rejoining restores it only after all gates
+                # are satisfied again.
+                membership_status, _details = await membership_service.check_membership_of_all(
+                    voter_id, required
+                )
+                if membership_status == "unknown":
+                    continue
+
+                for vote in pending_votes:
+                    participant_id = str(vote.data.get("participant_id") or "")
+                    changed = None
+                    if vote.status == "valid" and membership_status == "not_member":
+                        changed = await vote_service.deduct_for_membership_leave(
+                            giveaway.id, voter_id, participant_id
+                        )
+                    elif vote.status == "deducted" and membership_status == "member":
+                        changed = await vote_service.restore_after_membership_rejoin(
+                            giveaway.id, voter_id, participant_id
+                        )
+                    if changed is None:
+                        continue
+
+                    if contestant_service is not None:
+                        try:
+                            await contestant_service.refresh_card(context.bot, participant_id)
+                        except Exception:
+                            logger.warning("Could not refresh vote card after membership change")
+                    participant = await vote_service.records.get(participant_id)
+                    if participant is not None and notifications is not None:
+                        try:
+                            contestant_id = int(participant.data.get("telegram_id") or 0)
+                            if contestant_id:
+                                title = str(giveaway.data.get("title") or "Giveaway")
+                                if changed.status == "deducted":
+                                    await notifications.vote_deducted(contestant_id, title)
+                                else:
+                                    await notifications.vote_restored(contestant_id, title)
+                        except Exception:
+                            logger.warning("Could not notify contestant about membership vote change")
         except Exception as exc:
             logger.warning(
                 "Could not reconcile vote membership for giveaway %s, voter %s: %s",
