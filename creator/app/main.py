@@ -763,8 +763,14 @@ def participant_standing(
     rank = 1 + sum(1 for score in scores if score > own_votes)
     tie_count = sum(1 for score in scores if score == own_votes)
     podium = {}
+    score_gaps = {}
     for place in (1, 2, 3):
-        podium[place] = max(0, scores[place - 1] - own_votes) if len(scores) >= place else None
+        if len(scores) >= place:
+            score_gaps[place] = scores[place - 1] - own_votes
+            podium[place] = max(0, score_gaps[place])
+        else:
+            score_gaps[place] = None
+            podium[place] = None
 
     winner_slots = max(1, int(max_winners or 1))
     return {
@@ -778,6 +784,9 @@ def participant_standing(
         "votes_behind_first": podium[1],
         "votes_behind_second": podium[2],
         "votes_behind_third": podium[3],
+        "score_gap_to_first": score_gaps[1],
+        "score_gap_to_second": score_gaps[2],
+        "score_gap_to_third": score_gaps[3],
     }
 
 
