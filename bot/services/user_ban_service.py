@@ -23,6 +23,11 @@ class PersistentUserBanService:
         banned_records = await self.records.list(self.RECORD_TYPE, status=self.PERMANENT_STATUS)
         restored: set[int] = set()
         for record in banned_records:
+            # Only explicit main-Owner actions may become account-wide bot
+            # restrictions. Legacy moderation-origin records are ignored
+            # during restore so a display-name verdict can never re-ban.
+            if record.data.get("source") != "owner_action":
+                continue
             try:
                 user_id = int(record.data["telegram_id"])
             except (KeyError, TypeError, ValueError):
