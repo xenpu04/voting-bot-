@@ -578,6 +578,13 @@
 
   function bindEvents(){
     document.addEventListener("click",event=>{
+      const statTab=event.target.closest("[data-stat-tab]");
+      if(statTab){
+        state.giveawayTab=statTab.dataset.statTab;
+        showPage("giveaways");
+        updateGiveawayTab(state.giveawayTab);
+        return;
+      }
       const page=event.target.closest("[data-page]");
       if(page){event.preventDefault();haptic("light");showPage(page.dataset.page);return;}
       const tab=event.target.closest("[data-giveaway-tab]");
