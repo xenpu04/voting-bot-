@@ -1070,7 +1070,7 @@ async def _channels(update, context):
         (item.get("title") or item.get("username") or item["chat_ref"]).casefold(),
     ))
 
-    page_size = 14
+    page_size = 10
     pages = [inventory[i:i + page_size] for i in range(0, len(inventory), page_size)]
     for page_number, page in enumerate(pages, start=1):
         lines = []
