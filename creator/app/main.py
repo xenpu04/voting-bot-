@@ -401,7 +401,7 @@ def enforce_translation_rate_limit(client_ip: str) -> None:
 
 
 class PremiumSyncEvent(BaseModel):
-    telegram_user_id: str = Field(min_length=1, max_length=32, pattern=r"^\\d+$")
+    telegram_user_id: str = Field(min_length=1, max_length=32, pattern=r"^\d+$")
     premium_until: str | None = Field(default=None, max_length=80)
     first_name: str = Field(default="Telegram user", max_length=80)
     username: str | None = Field(default=None, max_length=64)
