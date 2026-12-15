@@ -1,4 +1,6 @@
 import pytest
+from types import SimpleNamespace
+from services.membership_service import get_vote_required_channels
 from services.vote_service import VoteService, VoteError
 
 
@@ -193,3 +195,17 @@ def test_voting_gate_always_includes_global_and_campaign_channels():
     assert -1001234567890 in required
     assert -1009876543210 in required  # voting channel itself is mandatory
     assert len([item for item in required if str(item) == str(CONFIG.required_channel)]) == 1
+
+
+def test_vote_membership_gate_always_includes_actual_voting_channel_and_deduplicates():
+    giveaway = SimpleNamespace(data={
+        "channel_id": -1001234567890,
+        "required_channels": [-1002222222222, -1001234567890, "@community"],
+    })
+    required = get_vote_required_channels(giveaway, global_channel=-1003333333333)
+    assert required == [
+        -1003333333333,
+        -1002222222222,
+        -1001234567890,
+        "@community",
+    ]
