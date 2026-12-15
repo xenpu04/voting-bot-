@@ -67,6 +67,9 @@ from services.background_tasks import register_jobs
 from services.backup_service import BackupService
 from services.health_monitor import HealthMonitorService
 from services.creator_sync import CreatorSyncService
+from services.user_ban_service import PersistentUserBanService
+
+from security.ban_guard import persistent_user_ban_guard
 
 from security.permissions import Permissions
 from services.bot_settings import BotSettingsService
@@ -144,6 +147,8 @@ async def post_init(application: Application) -> None:
     recovery_result = await safe_boot(storage, owner_notifier=notify_owner, backup_service=backup_service)
 
     records = RecordManager(storage)
+    user_ban_service = PersistentUserBanService(records, exempt_user_ids={CONFIG.owner_id})
+    restored_user_bans = await user_ban_service.load()
     bot_settings = BotSettingsService(records)
     await bot_settings.load()  # restore the persisted Premium Emoji ON/OFF preference
     audit = AuditService(records)
@@ -215,6 +220,7 @@ async def post_init(application: Application) -> None:
     application.bot_data.update({
         "storage": storage,
         "records": records,
+        "user_ban_service": user_ban_service,
         "bot_settings": bot_settings,
         "audit_service": audit,
         "permissions": permissions,
@@ -624,10 +630,13 @@ def build_application() -> Application:
     # pools ApplicationBuilder already wired up — see utils/emoji_bot.py.
     app.bot.__class__ = PremiumEmojiBot
 
+    # Explicit owner-issued bot bans are restored from storage and enforced
+    # before maintenance or normal handlers. Display-name moderation never
+    # creates these records; only the main Owner command does.
+    app.add_handler(TypeHandler(Update, persistent_user_ban_guard), group=-2)
+
     # Persistent maintenance gate runs before every normal handler group.
     app.add_handler(TypeHandler(Update, maintenance_guard), group=-1)
-
-    # Severe name moderation rejects only the submitted entry; no account-wide ban guard is registered.
 
     # Commands
     app.add_handler(CommandHandler("start", start_cmd))
