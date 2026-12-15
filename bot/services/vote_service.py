@@ -105,10 +105,10 @@ class VoteService:
         Self-voting is governed independently by the giveaway's immutable
         allow_self_vote setting (legacy campaigns default to disabled).
 
-        The storage layer performs an atomic find-or-create with the matching
-        unique scope, so rapid double taps and concurrent callbacks cannot
-        create duplicate votes. The Mini App never chooses or overrides this
-        rule; the Telegram Bot's saved giveaway record is authoritative.
+        Multi OFF uses one atomic storage transaction to create or move the
+        voter's single active vote and update the affected contestant totals.
+        Multi ON retains the atomic find-or-create rule per contestant. The
+        Telegram Bot's saved giveaway record remains authoritative.
         """
         participant = await self._get_scoped_participant(giveaway_id, participant_id)
         if participant is None:
