@@ -73,7 +73,8 @@ def init_db() -> None:
                 first_name TEXT NOT NULL,
                 profile_photo_url TEXT,
                 created_at TEXT NOT NULL,
-                premium_until TEXT
+                premium_until TEXT,
+                premium_source TEXT NOT NULL DEFAULT 'legacy'
             );
             CREATE TABLE IF NOT EXISTS bots (
                 bot_record_id TEXT PRIMARY KEY,
@@ -293,6 +294,10 @@ def init_db() -> None:
         creator_columns = {row[1] for row in db.execute("PRAGMA table_info(creators)").fetchall()}
         if "profile_photo_url" not in creator_columns:
             db.execute("ALTER TABLE creators ADD COLUMN profile_photo_url TEXT")
+        if "premium_source" not in creator_columns:
+            # Older Creator-only grants are not authoritative. Users regain
+            # access when the central Bot Premium service syncs their status.
+            db.execute("ALTER TABLE creators ADD COLUMN premium_source TEXT NOT NULL DEFAULT 'legacy'")
         if "theme_preference" not in creator_columns:
             db.execute("ALTER TABLE creators ADD COLUMN theme_preference TEXT NOT NULL DEFAULT 'auto'")
         if "access_suspended_until" not in creator_columns:
@@ -615,7 +620,11 @@ def current_user(
     if is_suspended and not item["is_master_owner"]:
         raise HTTPException(403, "ZEVIX Creator access is suspended. Contact support to request a review.")
     item["is_suspended"] = is_suspended
-    item["is_premium"] = bool(item["premium_until"] and item["premium_until"] > utc_now().isoformat())
+    item["is_premium"] = bool(
+        item.get("premium_source") == "bot"
+        and item["premium_until"]
+        and item["premium_until"] > utc_now().isoformat()
+    )
     return item
 
 
@@ -1387,7 +1396,7 @@ def ingest_premium_access(
             raise HTTPException(500, "Creator identity could not be initialized")
         changed = row["premium_until"] != normalized_expiry
         db.execute(
-            "UPDATE creators SET premium_until=? WHERE telegram_user_id=?",
+            "UPDATE creators SET premium_until=?,premium_source='bot' WHERE telegram_user_id=?",
             (normalized_expiry, telegram_user_id),
         )
         if changed:
@@ -1884,6 +1893,10 @@ def creator_support_create(payload: SupportCreate, user: dict[str, Any] = Depend
 
 @app.post("/api/creator/promo/redeem")
 def creator_promo_redeem(payload: PromoRedeem, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    raise HTTPException(
+        410,
+        "Creator-only promo redemption is paused. Premium is issued by the central Telegram Bot Owner Panel and synced to this app.",
+    )
     code = payload.code.strip().upper()
     now_dt = utc_now()
     now = now_dt.isoformat()
@@ -2187,7 +2200,7 @@ def master_users(
     offset = max(0, offset)
     query = q.strip()[:100]
     sql = (
-        "SELECT c.creator_id,c.telegram_user_id,c.username,c.first_name,c.created_at,c.premium_until,"
+        "SELECT c.creator_id,c.telegram_user_id,c.username,c.first_name,c.created_at,c.premium_until,c.premium_source,"
         "c.access_suspended_until,c.access_suspension_reason,"
         "(SELECT COUNT(*) FROM giveaways g WHERE g.creator_id=c.creator_id) AS hosted_count,"
         "(SELECT COUNT(*) FROM giveaway_participants p WHERE p.telegram_user_id=c.telegram_user_id) AS joined_count "
@@ -2207,7 +2220,9 @@ def master_users(
         item = dict(row)
         premium_until = item.get("premium_until")
         suspended_until = item.get("access_suspended_until")
-        item["is_premium"] = bool(premium_until and premium_until > now)
+        item["is_premium"] = bool(
+            item.get("premium_source") == "bot" and premium_until and premium_until > now
+        )
         item["is_suspended"] = bool(
             suspended_until == "permanent" or (suspended_until and suspended_until > now)
         )
@@ -2218,6 +2233,10 @@ def master_users(
 
 @app.post("/api/master/premium/grant")
 def grant_premium(payload: PremiumGrant, owner: dict[str, Any] = Depends(require_owner)) -> dict[str, Any]:
+    raise HTTPException(
+        409,
+        "Premium is managed by the central Telegram Bot Premium service. Use /admin premium grant USER_ID DAYS in the private Owner Panel.",
+    )
     now = utc_now()
     with db_conn() as db:
         creator = db.execute(
@@ -2253,6 +2272,10 @@ def grant_premium(payload: PremiumGrant, owner: dict[str, Any] = Depends(require
 
 @app.post("/api/master/premium/revoke")
 def revoke_premium(payload: PremiumRevoke, owner: dict[str, Any] = Depends(require_owner)) -> dict[str, Any]:
+    raise HTTPException(
+        409,
+        "Premium is managed by the central Telegram Bot Premium service. Use /admin premium revoke USER_ID in the private Owner Panel.",
+    )
     with db_conn() as db:
         creator = db.execute(
             "SELECT creator_id FROM creators WHERE telegram_user_id=?",
@@ -2327,7 +2350,7 @@ def master_overview(owner: dict[str, Any] = Depends(require_owner)) -> dict[str,
         creators = db.execute("SELECT COUNT(*) FROM creators").fetchone()[0]
         active_bots = db.execute("SELECT COUNT(*) FROM bots WHERE status='active'").fetchone()[0]
         live_public = db.execute("SELECT COUNT(*) FROM giveaways WHERE status='live' AND discoverable=1 AND ends_at>?", (utc_now().isoformat(),)).fetchone()[0]
-        premium = db.execute("SELECT COUNT(*) FROM creators WHERE premium_until>?", (utc_now().isoformat(),)).fetchone()[0]
+        premium = db.execute("SELECT COUNT(*) FROM creators WHERE premium_source='bot' AND premium_until>?", (utc_now().isoformat(),)).fetchone()[0]
         connected_channels = db.execute("SELECT COUNT(*) FROM creator_channels WHERE status='connected'").fetchone()[0]
         tracked_chats = db.execute("SELECT COUNT(*) FROM tracked_chats").fetchone()[0]
         active_tracked_chats = db.execute("SELECT COUNT(*) FROM tracked_chats WHERE bot_is_present=1").fetchone()[0]
