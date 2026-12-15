@@ -8,6 +8,28 @@ from services.creator_sync import CreatorSyncService
 
 
 @pytest.mark.asyncio
+async def test_repeated_premium_revocations_get_distinct_outbox_ids(tmp_path):
+    """A second revoke after a re-grant must not be deduplicated as an old revoke."""
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+
+    await service.enqueue_premium_access(12345, None, first_name="Alice")
+    await service.enqueue_premium_access(12345, None, first_name="Alice")
+
+    db = service._connect()
+    try:
+        rows = db.execute(
+            "SELECT event_id,path,payload FROM creator_outbox ORDER BY id"
+        ).fetchall()
+    finally:
+        db.close()
+
+    assert len(rows) == 2
+    assert rows[0]["event_id"] != rows[1]["event_id"]
+    assert rows[0]["path"] == "/api/internal/users/12345/premium"
+    assert rows[1]["path"] == "/api/internal/users/12345/premium"
+
+
+@pytest.mark.asyncio
 async def test_participant_vote_snapshot_uses_bot_total_and_monotonic_version(tmp_path):
     service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
     captured = []
