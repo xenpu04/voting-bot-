@@ -26,6 +26,20 @@ class RecordManager:
         """Atomic compare-and-swap — see TelegramStorage.try_transition."""
         return await self.storage.try_transition(record_id, expected_status, new_status, data=data)
 
+    async def try_transition_and_adjust_votes(
+        self,
+        record_id: str,
+        expected_status: str,
+        new_status: str,
+        participant_id: str,
+        votes_delta: int,
+        data: dict[str, Any] | None = None,
+    ) -> tuple[Record | None, Record | None]:
+        """Atomically transition a vote and adjust its participant count."""
+        return await self.storage.try_transition_and_adjust_votes(
+            record_id, expected_status, new_status, participant_id, votes_delta, data=data
+        )
+
     async def save_if_unique(
         self, type_: str, unique_fields: dict[str, Any], data: dict[str, Any], status: str = "active"
     ) -> tuple[Record, bool]:
