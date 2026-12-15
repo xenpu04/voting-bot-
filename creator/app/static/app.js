@@ -265,9 +265,9 @@
     const id=item.giveaway_id||"";
     const name=item.title||id||"Giveaway";
     const channel=item.channel_title||(item.channel_username?"@"+item.channel_username:"Telegram channel");
-    const stateLabel=item.status||item.outcome||item.name_moderation_status||"active";
+    const stateLabel=item.is_disqualified?"disqualified":(item.status||item.outcome||item.name_moderation_status||"active");
     const details=mode==="participating"?
-      `<div class="giveaway-meta"><span>${number(item.votes_received)} votes received</span><span>Joined ${escapeHtml(date(item.joined_at))}</span></div>${renderStanding(item.standing)}`:
+      `<div class="giveaway-meta"><span>${number(item.votes_received)} votes received</span><span>Joined ${escapeHtml(date(item.joined_at))}</span></div>${item.is_disqualified?'<p class="body-muted">This entry is disqualified and no longer appears in live standings.</p>':renderStanding(item.standing)}`:
       `<div class="giveaway-meta"><span>${number(item.participant_count)} participants</span><span>Ends ${escapeHtml(date(item.ends_at))}</span><span>${Number(item.max_winners||1)} winner slot(s)</span></div>`;
     return `<article class="giveaway-card" data-giveaway-id="${escapeHtml(id)}">
       <div class="giveaway-card-top">${badge(stateLabel)}<span class="campaign-code">${escapeHtml(id)}</span></div>
