@@ -654,8 +654,7 @@ def build_application() -> Application:
     app.add_handler(CommandHandler("channels", channels_cmd))
     app.add_handler(CommandHandler(["broadcast", "boadcast"], broadcast_cmd))
 
-    # Record Bot additions, removals and administrator-right changes in chats.
-    # Only MY_CHAT_MEMBER is subscribed here; this is not a member directory.
+    # Track the Bot's own presence and permissions in chats.
     app.add_handler(ChatMemberHandler(track_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     # Requires the Bot to be an admin in the giveaway channel to receive voter join/leave updates.
     app.add_handler(ChatMemberHandler(track_chat_member, ChatMemberHandler.CHAT_MEMBER))
