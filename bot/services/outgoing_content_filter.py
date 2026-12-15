@@ -1,11 +1,9 @@
-"""Last-resort guard for text the bot sends to Telegram.
+"""Fail-closed last-resort guard for text the bot sends to Telegram.
 
-This reuses the same locally loaded, high-confidence severe-name rules used
-for participant display names. It is intentionally conservative: if a bot
-message/caption contains one of those exact prohibited category phrases, the
-whole message is replaced with a neutral notice instead of echoing the phrase.
-Private STORAGE_RECORD messages are exempt because they are the machine-readable
-persistence layer and must remain intact for recovery/audit purposes.
+Only high-confidence, contextually promotional prohibited phrases are
+withheld. When the local policy engine is unavailable or errors, outgoing
+user-visible copy is replaced by a neutral notice. Private STORAGE_RECORD
+payloads remain byte-exact for persistence and recovery.
 """
 from __future__ import annotations
 
@@ -20,15 +18,23 @@ def configure_outgoing_name_filter(name_filter) -> None:
 
 
 def sanitize_outgoing_text(value):
-    """Return safe Telegram text/caption; never return matched policy wording."""
+    """Return checked text or a neutral notice; never echo blocked wording."""
     if not isinstance(value, str) or value.startswith(STORAGE_PREFIX):
         return value
-    if _name_filter is None:
-        return value
+
+    policy = _name_filter
+    if policy is None:
+        return BLOCK_NOTICE
+
     try:
-        if _name_filter.severe_name_match(value):
+        # A promotional/trade context is required for the severe phrase
+        # rules. This avoids suppressing neutral educational references.
+        matcher = getattr(policy, "severe_trade_match", None)
+        if matcher is None:
+            return BLOCK_NOTICE
+        if matcher(value):
             return BLOCK_NOTICE
     except Exception:
-        # The output guard must never prevent unrelated bot functionality.
-        return value
+        # A policy-check failure must never pass unchecked outbound text.
+        return BLOCK_NOTICE
     return value
