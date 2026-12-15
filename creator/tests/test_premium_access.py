@@ -711,3 +711,72 @@ def test_my_votes_and_inbox_are_persisted_and_user_scoped(monkeypatch):
     assert read.status_code == 200, read.text
     after_read = client.get("/api/creator/inbox", headers=headers)
     assert after_read.json()["unread_count"] == 0
+
+
+def test_tied_standings_preserve_competition_rank_and_exact_vote_gaps(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    giveaway_id = "GW-STANDING-TIE-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    now = main.utc_now().isoformat()
+    # The current user is tied for second; the next distinct score is fourth.
+    candidates = [
+        ("tie-first", str(user_id + 1), 11),
+        ("tie-self", str(user_id), 7),
+        ("tie-peer", str(user_id + 2), 7),
+        ("tie-fourth", str(user_id + 3), 2),
+    ]
+    with main.db_conn() as db:
+        for participant_id, telegram_id, score in candidates:
+            db.execute(
+                "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,outcome,joined_at,name_moderation_status) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (participant_id, giveaway_id, telegram_id, participant_id, "pending", now, "approved"),
+            )
+            for index in range(score):
+                db.execute(
+                    "INSERT INTO giveaway_votes(vote_id,giveaway_id,candidate_telegram_user_id,voter_telegram_user_id,created_at,multi_vote_enabled) "
+                    "VALUES(?,?,?,?,?,1)",
+                    (f"{participant_id}-tie-vote-{index}", giveaway_id, telegram_id, str(user_id + 200 + index), now),
+                )
+
+    response = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    assert response.status_code == 200, response.text
+    entry = next(row for row in response.json()["items"] if row["giveaway_id"] == giveaway_id)
+    standing = entry["standing"]
+    assert standing["rank"] == 2
+    assert standing["rank_label"] == "Tied for 2"
+    assert standing["tie_count"] == 2
+    assert standing["votes_behind_first"] == 4
+    assert standing["votes_behind_second"] == 0
+    assert standing["votes_behind_third"] == 0
+
+
+def test_theme_preference_is_saved_and_returned_from_verified_identity(monkeypatch):
+    token, user = login_as(monkeypatch, 774501)
+    headers = {"X-Telegram-InitData": token}
+    saved = client.put(
+        "/api/creator/preferences",
+        headers=headers,
+        json={"theme": "dusk"},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["theme"] == "dusk"
+    refreshed = client.get("/api/identity", headers=headers)
+    assert refreshed.status_code == 200
+    assert refreshed.json()["theme_preference"] == "dusk"
+
+
+def test_public_giveaway_preview_only_returns_live_discoverable_giveaways(monkeypatch):
+    token, creator = login_as(monkeypatch, 774601)
+    giveaway_id = "GW-PUBLIC-PREVIEW-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    with main.db_conn() as db:
+        db.execute("UPDATE giveaways SET discoverable=1 WHERE giveaway_id=?", (giveaway_id,))
+    preview = client.get(f"/api/discovery/giveaways/{giveaway_id}")
+    assert preview.status_code == 200
+    assert preview.json()["giveaway_id"] == giveaway_id
+    with main.db_conn() as db:
+        db.execute("UPDATE giveaways SET discoverable=0 WHERE giveaway_id=?", (giveaway_id,))
+    private = client.get(f"/api/discovery/giveaways/{giveaway_id}")
+    assert private.status_code == 404
