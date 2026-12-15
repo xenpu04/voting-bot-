@@ -67,6 +67,9 @@ HELP = (
     "<code>/admin plan remove &lt;plan_id&gt;</code>\n"
     "<code>/admin premium grant &lt;user_id&gt; &lt;days&gt;</code>\n"
     "<code>/admin premium revoke &lt;user_id&gt;</code>\n"
+    "<code>/admin user &lt;telegram_id&gt;</code> — inspect registered user access\n"
+    "<code>/admin ban &lt;telegram_id&gt; [reason_code]</code> — main Owner only\n"
+    "<code>/admin unban &lt;telegram_id&gt;</code> — main Owner only\n"
     "<code>/admin payadmin add|remove &lt;user_id&gt;</code>\n"
     "<code>/admin admins add|remove &lt;user_id&gt;</code> — grant/revoke /admin access "
     "(main-admin only; the main admin itself can never be removed)\n"
@@ -281,11 +284,27 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
         await _premiumemoji(panel_update, context, [])
     elif action == "plans":
         await _plan(panel_update, context, ["list"])
-    elif action == "premium_access":
+    elif action == "users":
         await panel_update.message.reply_text(
-            "🎟 <b>PREMIUM ACCESS</b>\n\n"
-            "Grant: <code>/admin premium grant USER_ID DAYS</code>\n"
-            "Revoke: <code>/admin premium revoke USER_ID</code>",
+            "👥 <b>USERS & PREMIUM</b>\n\n"
+            "Find a registered user: <code>/admin user TELEGRAM_ID</code>\n"
+            "Grant/extend Premium: <code>/admin premium grant TELEGRAM_ID DAYS</code>\n"
+            "Revoke Premium: <code>/admin premium revoke TELEGRAM_ID</code>\n"
+            "Ban this bot: <code>/admin ban TELEGRAM_ID reason_code</code>\n"
+            "Restore bot access: <code>/admin unban TELEGRAM_ID</code>\n\n"
+            "Only the main Owner can perform Premium and ban changes. "
+            "A bot ban is separate from display-name moderation and survives restarts.",
+            parse_mode="HTML",
+        )
+    elif action == "operations":
+        await panel_update.message.reply_text(
+            "🧰 <b>OPERATIONS</b>\n\n"
+            "Backup status: <code>/admin backup</code>\n"
+            "Create backup: <code>/admin backup now</code>\n"
+            "Arm restore: <code>/admin backup restore</code>\n"
+            "Maintenance: <code>/admin maintenance on|off</code>\n"
+            "System health: <code>/admin health</code>\n"
+            "Welcome banner: <code>/admin banner</code>",
             parse_mode="HTML",
         )
     elif action == "bot_admins":
@@ -373,7 +392,16 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     sub = args[0].lower()
     rest = args[1:]
 
-    if sub == "rewards":
+    # User bans and Premium entitlements are main-Owner operations only.
+    # Other delegated Bot Admins retain the operational tools, not account
+    # punishment or entitlement authority.
+    if sub in {"user", "ban", "unban", "premium"} and not permissions.is_owner(update.effective_user.id):
+        await update.message.reply_text("❌ Only the main Owner can manage user access and Premium.")
+        return
+
+    if sub in {"user", "ban", "unban"}:
+        await _user_access(update, context, sub, rest)
+    elif sub == "rewards":
         await _community_rewards(update, context, rest)
     elif sub == "overview":
         await _overview(update, context)
@@ -419,6 +447,92 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _paymentqr_start(update, context)
     else:
         await update.message.reply_text(HELP, parse_mode="HTML")
+
+
+async def _user_access(update, context, action: str, rest: list[str]) -> None:
+    """Main-Owner-only user lookup and explicit bot-wide ban lifecycle."""
+    message = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+    if message is None or user is None or chat is None:
+        return
+    if chat.type != "private" or user.id != CONFIG.owner_id:
+        await message.reply_text("❌ Run user access controls in the private chat as the configured main Owner.")
+        return
+    if not rest:
+        await message.reply_text(
+            "Usage: /admin user TELEGRAM_ID · /admin ban TELEGRAM_ID [reason_code] · /admin unban TELEGRAM_ID"
+        )
+        return
+
+    valid, target_id, error = validate_telegram_id(rest[0])
+    if not valid:
+        await message.reply_text(f"❌ {esc(error)}")
+        return
+
+    records = context.bot_data["records"]
+    ban_service = context.bot_data.get("user_ban_service")
+    if action == "user":
+        tracked = await records.find_one("BOT_USER", user_id=target_id)
+        premium_service = context.bot_data.get("premium_service")
+        premium_active = await premium_service.is_active(target_id) if premium_service else False
+        premium_record = await premium_service.get_account(target_id) if premium_service else None
+        expiry = premium_record.data.get("expires_at") if premium_record and premium_record.data else None
+        lines = [
+            "👤 <b>USER ACCESS</b>",
+            f"Telegram ID: <code>{target_id}</code>",
+            f"Bot started: <b>{'Yes' if tracked else 'Not recorded'}</b>",
+            f"Bot access: <b>{'BANNED' if ban_service and ban_service.is_banned(target_id) else 'Active'}</b>",
+            f"Premium: <b>{'Active' if premium_active else 'Inactive'}</b>",
+        ]
+        if tracked:
+            name = " ".join(filter(None, [tracked.data.get("first_name"), tracked.data.get("last_name")]))
+            lines.append(f"Name: {esc(name or 'Unknown')}")
+            if tracked.data.get("username"):
+                lines.append(f"Username: @{esc(tracked.data['username'])}")
+        if expiry:
+            lines.append(f"Premium expiry: <code>{esc(fmt_time(expiry))}</code>")
+        lines.extend([
+            "",
+            f"Grant Premium: <code>/admin premium grant {target_id} DAYS</code>",
+            f"Revoke Premium: <code>/admin premium revoke {target_id}</code>",
+            f"Bot ban: <code>/admin ban {target_id} reason_code</code>",
+            f"Restore: <code>/admin unban {target_id}</code>",
+        ])
+        await message.reply_text("\n".join(lines), parse_mode="HTML")
+        return
+
+    if ban_service is None:
+        await message.reply_text("❌ Persistent user access controls are not ready.")
+        return
+
+    audit: AuditService = context.bot_data["audit_service"]
+    if action == "ban":
+        raw_reason = "_".join(rest[1:]).strip().casefold() if len(rest) > 1 else "owner_action"
+        reason_code = raw_reason[:40]
+        if not reason_code or any(not (ch.isalnum() or ch in "_-") for ch in reason_code):
+            await message.reply_text("❌ Use a short reason code containing letters, numbers, _ or - only.")
+            return
+        applied = await ban_service.ban_user(target_id, reason_code, actor_id=user.id)
+        if not applied:
+            await message.reply_text("❌ The configured main Owner cannot be banned.")
+            return
+        await audit.log("user_bot_banned", user.id, details={"target_telegram_id": target_id, "reason_code": reason_code})
+        await message.reply_text(
+            f"⛔ Bot access for <code>{target_id}</code> is now blocked. This action is persistent and can be reversed with /admin unban.",
+            parse_mode="HTML",
+        )
+        return
+
+    restored = await ban_service.unban_user(target_id, actor_id=user.id)
+    if not restored:
+        await message.reply_text("ℹ️ No active ban record exists for that user.")
+        return
+    await audit.log("user_bot_unbanned", user.id, details={"target_telegram_id": target_id})
+    await message.reply_text(
+        f"✅ Bot access for <code>{target_id}</code> has been restored.",
+        parse_mode="HTML",
+    )
 
 
 async def _premiumemoji(update, context, rest):
