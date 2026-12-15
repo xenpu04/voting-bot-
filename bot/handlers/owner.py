@@ -228,14 +228,21 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
         with open(combined_path.with_suffix(".fernet.tmp"), "wb") as output:
             for index in range(1, total_parts + 1):
                 source = bundle_dir / f"part_{index:04d}.bin"
-                if not source.exists():
+                metadata_entry = received.get(str(index))
+                if not source.exists() or not isinstance(metadata_entry, dict):
                     raise ValueError(f"Part {index}/{total_parts} is missing from the local recovery folder")
+                digest = hashlib.sha256()
+                byte_count = 0
                 with open(source, "rb") as part:
                     while True:
                         block = part.read(1024 * 1024)
                         if not block:
                             break
+                        digest.update(block)
+                        byte_count += len(block)
                         output.write(block)
+                if digest.hexdigest() != metadata_entry.get("sha256") or byte_count != int(metadata_entry.get("bytes", -1)):
+                    raise ValueError(f"Part {index}/{total_parts} failed its stored SHA-256/size check")
             output.flush()
             os.fsync(output.fileno())
         combined_path.with_suffix(".fernet.tmp").chmod(0o600)
@@ -250,8 +257,8 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
         backup_count = int(manifest.get("backup_files_count", 0))
         if backup_count < 1 or int(manifest.get("backup_file_failures", 0)):
             raise ValueError("The bundle reports missing, corrupt or incompatible backup files")
-        if int(manifest.get("backup_file_failures", 0)) != 0:
-            raise ValueError("At least one encrypted backup failed validation")
+        if int(manifest.get("backup_files_validated", 0)) != backup_count:
+            raise ValueError("The number of validated backup files does not match the inventory")
         if int(manifest.get("storage_record_parse_failures", 0)) != 0:
             raise ValueError("At least one STORAGE_RECORD message failed parsing")
 
@@ -277,11 +284,16 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
         channel_inventory = payload.get("channel_inventory")
         if not isinstance(channel_inventory, list):
             raise ValueError("The account channel inventory is missing or malformed")
+        if len(channel_inventory) != int(manifest.get("channel_dialogs_scanned", -1)):
+            raise ValueError("The channel inventory count does not match the manifest")
+        if len(incoming_records) != int(manifest.get("merged_record_count", -1)):
+            raise ValueError("The merged record count does not match the manifest")
 
         # Persist audit evidence first; it does not touch the live database.
         stamp = int(time.time())
         manifest_path = backup.backup_dir / f"legacy-migration-{stamp}.json"
         history_path = incoming_dir / f"legacy-history-{bundle_id}.json.gz"
+        channels_path = incoming_dir / f"legacy-channels-{bundle_id}.json"
         manifest_tmp = manifest_path.with_suffix(".json.tmp")
         manifest_tmp.write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2, default=str),
@@ -293,6 +305,13 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
         history_tmp.write_bytes(history_blob)
         history_tmp.chmod(0o600)
         os.replace(history_tmp, history_path)
+        channels_tmp = channels_path.with_suffix(".json.tmp")
+        channels_tmp.write_text(
+            json.dumps(channel_inventory, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        channels_tmp.chmod(0o600)
+        os.replace(channels_tmp, channels_path)
 
         merge_result = await storage.merge_snapshot_records(incoming_records)
         completion = {
@@ -302,6 +321,7 @@ async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFA
             "completed_at": time.time(),
             "manifest_file": str(manifest_path.name),
             "history_archive": str(history_path.name),
+            "channel_inventory_archive": str(channels_path.name),
             "merge_result": merge_result,
         }
         completed_tmp = completed_path.with_suffix(".json.tmp")
