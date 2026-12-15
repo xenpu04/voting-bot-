@@ -133,3 +133,70 @@ async def test_giveaway_projection_carries_authoritative_self_vote_setting(tmp_p
     assert path == "/api/internal/giveaways/GW-SELF-VOTE"
     assert payload["allow_self_vote"] is True
     assert payload["multi_vote_enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_creator_outbox_permanently_discards_http_400_without_retry_loop(tmp_path):
+    service = CreatorSyncService(
+        "https://creator.example",
+        "test-ingest-key",
+        str(tmp_path / "outbox.sqlite"),
+    )
+    await service.enqueue("/api/internal/giveaways/GW-1/votes", {"event_id": "bad-event"}, event_id="bad-event")
+
+    class RejectingClient:
+        calls = 0
+
+        async def post(self, *args, **kwargs):
+            self.calls += 1
+            return SimpleNamespace(status_code=400)
+
+    client = RejectingClient()
+    service._client = client
+
+    assert await service.flush_once() == 0
+    db = service._connect()
+    try:
+        row = db.execute(
+            "SELECT sent_at,discarded_at,attempts,last_error FROM creator_outbox WHERE event_id=?",
+            ("bad-event",),
+        ).fetchone()
+    finally:
+        db.close()
+
+    assert row["sent_at"] is None
+    assert row["discarded_at"] is not None
+    assert row["attempts"] == 1
+    assert "HTTP 400" in row["last_error"]
+    assert await service.flush_once() == 0
+    assert client.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_creator_outbox_keeps_http_404_retryable_for_out_of_order_projection(tmp_path):
+    service = CreatorSyncService(
+        "https://creator.example",
+        "test-ingest-key",
+        str(tmp_path / "outbox.sqlite"),
+    )
+    await service.enqueue("/api/internal/giveaways/GW-1/votes", {"event_id": "late-event"}, event_id="late-event")
+
+    class MissingResourceClient:
+        async def post(self, *args, **kwargs):
+            return SimpleNamespace(status_code=404)
+
+    service._client = MissingResourceClient()
+    assert await service.flush_once() == 0
+
+    db = service._connect()
+    try:
+        row = db.execute(
+            "SELECT discarded_at,attempts,last_error FROM creator_outbox WHERE event_id=?",
+            ("late-event",),
+        ).fetchone()
+    finally:
+        db.close()
+
+    assert row["discarded_at"] is None
+    assert row["attempts"] == 1
+    assert "HTTP 404" in row["last_error"]

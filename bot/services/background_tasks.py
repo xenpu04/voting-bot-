@@ -272,6 +272,29 @@ async def job_cleanup_expired_giveaways(context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+async def job_creator_startup_reconciliation(context: ContextTypes.DEFAULT_TYPE):
+    """Re-project active campaign settings after a coordinated multi-service deploy.
+
+    The Bot and Creator services can restart a few seconds apart. This delayed
+    pass ensures the Creator schema migration has completed before the Bot
+    re-sends authoritative campaign voting settings.
+    """
+    creator_sync = context.bot_data.get("creator_sync")
+    giveaway_service = context.bot_data.get("giveaway_service")
+    records = context.bot_data.get("records")
+    if creator_sync is None or not creator_sync.enabled or giveaway_service is None:
+        return
+    active_giveaways = await giveaway_service.list_active()
+    queued = 0
+    for giveaway in active_giveaways:
+        try:
+            await creator_sync.enqueue_giveaway_state(giveaway, context.bot, records=records)
+            queued += 1
+        except Exception:
+            logger.warning("Could not queue delayed Creator reconciliation for giveaway %s.", giveaway.id)
+    logger.info("Delayed Creator reconciliation queued for %d active giveaway(s).", queued)
+
+
 def register_jobs(application) -> None:
     jq = application.job_queue
     # The storage snapshot is restored in post_init before jobs are registered.
@@ -282,6 +305,9 @@ def register_jobs(application) -> None:
     jq.run_repeating(job_premium_expiry, interval=3600, first=60, name="premium_expiry")
     jq.run_repeating(job_premium_expiry_warnings, interval=21600, first=90, name="premium_expiry_warnings")
     jq.run_repeating(job_cleanup_expired_giveaways, interval=21600, first=120, name="cleanup_expired_giveaways")
+    # Run after the Creator service has had time to finish its own container
+    # restart and additive schema migration during a coordinated rollout.
+    jq.run_once(job_creator_startup_reconciliation, when=90, name="creator_startup_reconciliation")
     from config import CONFIG
     if CONFIG.backup_encryption_key:
         jq.run_repeating(

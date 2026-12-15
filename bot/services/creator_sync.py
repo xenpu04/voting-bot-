@@ -46,10 +46,14 @@ class CreatorSyncService:
                 next_attempt_at REAL NOT NULL DEFAULT 0,
                 created_at REAL NOT NULL,
                 sent_at REAL,
-                last_error TEXT
+                last_error TEXT,
+                discarded_at REAL
             )
         """)
-        db.execute("CREATE INDEX IF NOT EXISTS idx_creator_outbox_pending ON creator_outbox(sent_at,next_attempt_at,id)")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(creator_outbox)").fetchall()}
+        if "discarded_at" not in columns:
+            db.execute("ALTER TABLE creator_outbox ADD COLUMN discarded_at REAL")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_creator_outbox_pending_v2 ON creator_outbox(sent_at,discarded_at,next_attempt_at,id)")
         db.commit()
         return db
 
@@ -343,7 +347,7 @@ class CreatorSyncService:
             db = self._connect()
             try:
                 rows = db.execute(
-                    "SELECT * FROM creator_outbox WHERE sent_at IS NULL AND next_attempt_at<=? ORDER BY id LIMIT ?",
+                    "SELECT * FROM creator_outbox WHERE sent_at IS NULL AND discarded_at IS NULL AND next_attempt_at<=? ORDER BY id LIMIT ?",
                     (time.time(), limit),
                 ).fetchall()
                 return [dict(r) for r in rows]
@@ -358,6 +362,28 @@ class CreatorSyncService:
                     json=json.loads(row["payload"]),
                     headers={"X-ZEVIX-INGEST-KEY": self.ingest_key},
                 )
+                if response.status_code == 400:
+                    # A deterministic validation/business rejection cannot
+                    # recover through retries (for example, a legacy self-vote
+                    # event after the campaign policy has changed). Keep the
+                    # event and its reason for diagnosis, but remove it from
+                    # the hot retry queue so it cannot waste worker capacity.
+                    def mark_discarded():
+                        db = self._connect()
+                        try:
+                            db.execute(
+                                "UPDATE creator_outbox SET attempts=attempts+1,discarded_at=?,last_error=? WHERE id=?",
+                                (time.time(), "Creator API HTTP 400 (permanent rejection)", row["id"]),
+                            )
+                            db.commit()
+                        finally:
+                            db.close()
+                    await asyncio.to_thread(mark_discarded)
+                    logger.warning(
+                        "Creator sync event %s permanently rejected (HTTP 400); removed from retry queue",
+                        row["event_id"],
+                    )
+                    continue
                 if response.status_code >= 400:
                     raise RuntimeError(f"Creator API HTTP {response.status_code}")
                 def mark_sent():
