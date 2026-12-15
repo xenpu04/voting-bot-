@@ -91,6 +91,36 @@ class CreatorSyncService:
                 db.close()
         await asyncio.to_thread(write)
 
+    async def enqueue_premium_access(
+        self,
+        telegram_user_id: int,
+        expires_at: float | None,
+        first_name: str = "Telegram user",
+        username: str | None = None,
+    ) -> None:
+        """Project the Bot's authoritative Premium entitlement into Creator.
+
+        The Bot Premium service remains the source of truth. This event is
+        durable/retried by the existing outbox; it never carries a bot token.
+        """
+        from datetime import datetime, timezone
+
+        expiry_iso = (
+            datetime.fromtimestamp(float(expires_at), timezone.utc).isoformat()
+            if expires_at is not None else None
+        )
+        stable_expiry = str(int(float(expires_at))) if expires_at is not None else "revoked"
+        await self.enqueue(
+            f"/api/internal/users/{int(telegram_user_id)}/premium",
+            {
+                "telegram_user_id": str(int(telegram_user_id)),
+                "premium_until": expiry_iso,
+                "first_name": str(first_name or "Telegram user")[:80],
+                "username": str(username or "")[:64] or None,
+            },
+            event_id=f"premium:{int(telegram_user_id)}:{stable_expiry}",
+        )
+
     async def enqueue_giveaway(self, rec, host, bot_username: str, channel=None) -> None:
         data = rec.data
         channel_id = data.get("channel_id")
@@ -114,7 +144,7 @@ class CreatorSyncService:
                     if data.get("end_time") else ""
                 ),
                 "status": str(data.get("state") or "ACTIVE").lower(),
-                "discoverable": False,
+                "discoverable": bool(data.get("discoverable", True)),
                 "multi_vote_enabled": bool(data.get("multi_vote_enabled", True)),
                 "max_winners": max(1, min(100, int(data.get("max_winners", 1) or 1))),
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(getattr(rec, "created_at", time.time()) or time.time())),
