@@ -127,6 +127,10 @@ logger = logging.getLogger("main")
 async def post_init(application: Application) -> None:
     """Runs once after the bot connects, before polling starts (spec section 5)."""
     bot = application.bot
+    # Initialize the deterministic outbound content guard before any startup
+    # notification can be sent. It is local-only and does not need Groq.
+    name_filter = NameFilter()
+    set_outbound_name_filter(name_filter)
     set_bot_username(getattr(bot, "username", None))  # card header links to the bot
     storage = TelegramStorage(bot, CONFIG.storage_chat_id)
     storage.start()  # background writer: keeps Telegram audit writes off the hot path (see storage/telegram_storage.py)
@@ -175,8 +179,6 @@ async def post_init(application: Application) -> None:
     )
     ai = AiModerationService(pool)
     image_moderation = ImageModerationService(bot, pool, client_factory=ai.client_for_key)
-    name_filter = NameFilter()
-    set_outbound_name_filter(name_filter)
     pipeline = ModerationPipeline(name_filter, ai)
 
     giveaway_service = GiveawayService(records, audit)
