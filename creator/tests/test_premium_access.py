@@ -582,3 +582,132 @@ def test_non_owner_cannot_read_observed_chat_inventory(monkeypatch):
     token, _ = login_as(monkeypatch, 773312)
     response = client.get("/api/master/chats", headers={"X-Telegram-InitData": token})
     assert response.status_code == 403
+
+
+def test_owner_can_search_revoke_premium_and_suspend_restore_creator_access(monkeypatch):
+    monkeypatch.setattr(main, "MASTER_OWNER_TG_ID", "774001")
+    owner_token, _ = login_as(monkeypatch, 774001)
+    target_token, target = login_as(monkeypatch, 774002)
+    owner_headers = {"X-Telegram-InitData": owner_token}
+    target_headers = {"X-Telegram-InitData": target_token}
+
+    found = client.get("/api/master/users?q=774002", headers=owner_headers)
+    assert found.status_code == 200, found.text
+    assert any(row["telegram_user_id"] == "774002" for row in found.json())
+
+    grant = client.post(
+        "/api/master/premium/grant",
+        headers=owner_headers,
+        json={"telegram_user_id": "774002", "days": 45},
+    )
+    assert grant.status_code == 200, grant.text
+    revoke = client.post(
+        "/api/master/premium/revoke",
+        headers=owner_headers,
+        json={"telegram_user_id": "774002"},
+    )
+    assert revoke.status_code == 200, revoke.text
+    assert client.get("/api/identity", headers=target_headers).json()["is_premium"] is False
+
+    suspend = client.post(
+        "/api/master/users/774002/suspend",
+        headers=owner_headers,
+        json={"days": 0, "reason": "policy_abuse"},
+    )
+    assert suspend.status_code == 200, suspend.text
+    blocked = client.get("/api/identity", headers=target_headers)
+    assert blocked.status_code == 403
+
+    restore = client.post("/api/master/users/774002/restore", headers=owner_headers)
+    assert restore.status_code == 200, restore.text
+    assert client.get("/api/identity", headers=target_headers).status_code == 200
+
+
+def test_non_owner_cannot_search_or_suspend_creator_accounts(monkeypatch):
+    monkeypatch.setattr(main, "MASTER_OWNER_TG_ID", "774101")
+    token, _ = login_as(monkeypatch, 774102)
+    login_as(monkeypatch, 774103)
+    headers = {"X-Telegram-InitData": token}
+
+    listing = client.get("/api/master/users?q=774103", headers=headers)
+    suspend = client.post(
+        "/api/master/users/774103/suspend",
+        headers=headers,
+        json={"days": 30, "reason": "abuse"},
+    )
+    assert listing.status_code == 403
+    assert suspend.status_code == 403
+
+
+def test_participation_standings_report_exact_rank_and_podium_gaps(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    giveaway_id = "GW-STANDINGS-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    now = main.utc_now().isoformat()
+
+    participants = [
+        ("standing-self", str(user_id), "Self Candidate", 5),
+        ("standing-second", str(user_id + 1), "Second Candidate", 8),
+        ("standing-first", str(user_id + 2), "First Candidate", 12),
+    ]
+    with main.db_conn() as db:
+        for participant_id, telegram_id, name, count in participants:
+            db.execute(
+                "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,outcome,joined_at,name_moderation_status) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (participant_id, giveaway_id, telegram_id, name, "pending", now, "approved"),
+            )
+            for index in range(count):
+                db.execute(
+                    "INSERT INTO giveaway_votes(vote_id,giveaway_id,candidate_telegram_user_id,voter_telegram_user_id,created_at,multi_vote_enabled) "
+                    "VALUES(?,?,?,?,?,1)",
+                    (f"{participant_id}-vote-{index}", giveaway_id, telegram_id, str(user_id + 100 + index), now),
+                )
+
+    response = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    assert response.status_code == 200, response.text
+    self_entry = next(row for row in response.json()["items"] if row["giveaway_id"] == giveaway_id)
+    standing = self_entry["standing"]
+    assert standing["rank"] == 3
+    assert standing["votes_received"] == 5
+    assert standing["votes_behind_first"] == 7
+    assert standing["votes_behind_second"] == 3
+    assert standing["votes_behind_third"] == 0
+
+
+def test_my_votes_and_inbox_are_persisted_and_user_scoped(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    giveaway_id = "GW-MY-VOTES-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    now = main.utc_now().isoformat()
+    with main.db_conn() as db:
+        db.execute(
+            "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,outcome,joined_at,name_moderation_status) "
+            "VALUES(?,?,?,?,?,?,?)",
+            ("candidate-row", giveaway_id, str(user_id + 1), "Approved Candidate", "pending", now, "approved"),
+        )
+        db.execute(
+            "INSERT INTO giveaway_votes(vote_id,giveaway_id,candidate_telegram_user_id,voter_telegram_user_id,created_at,multi_vote_enabled) "
+            "VALUES(?,?,?,?,?,1)",
+            ("my-vote-row", giveaway_id, str(user_id + 1), str(user_id), now, 1),
+        )
+        db.execute(
+            "INSERT INTO notifications(notification_id,creator_id,kind,title,message,giveaway_id,created_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            ("inbox-row", creator["creator_id"], "system", "Update", "A saved notification.", giveaway_id, now),
+        )
+
+    headers = {"X-Telegram-InitData": token}
+    votes = client.get("/api/creator/my-votes", headers=headers)
+    assert votes.status_code == 200, votes.text
+    assert votes.json()["items"][0]["candidate_display_name"] == "Approved Candidate"
+
+    inbox = client.get("/api/creator/inbox", headers=headers)
+    assert inbox.status_code == 200, inbox.text
+    assert inbox.json()["unread_count"] == 1
+    read = client.post("/api/creator/inbox/inbox-row/read", headers=headers)
+    assert read.status_code == 200, read.text
+    after_read = client.get("/api/creator/inbox", headers=headers)
+    assert after_read.json()["unread_count"] == 0
