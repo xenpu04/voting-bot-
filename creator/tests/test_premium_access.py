@@ -691,12 +691,12 @@ def test_my_votes_and_inbox_are_persisted_and_user_scoped(monkeypatch):
         db.execute(
             "INSERT INTO giveaway_votes(vote_id,giveaway_id,candidate_telegram_user_id,voter_telegram_user_id,created_at,multi_vote_enabled) "
             "VALUES(?,?,?,?,?,1)",
-            ("my-vote-row", giveaway_id, str(user_id + 1), str(user_id), now, 1),
+            ("my-vote-row", giveaway_id, str(user_id + 1), str(user_id), now),
         )
         db.execute(
-            "INSERT INTO notifications(notification_id,creator_id,kind,title,message,giveaway_id,created_at) "
-            "VALUES(?,?,?,?,?,?,?)",
-            ("inbox-row", creator["creator_id"], "system", "Update", "A saved notification.", giveaway_id, now),
+            "INSERT INTO notifications(notification_id,creator_id,telegram_user_id,kind,title,message,giveaway_id,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            ("inbox-row", creator["creator_id"], str(user_id), "system", "Update", "A saved notification.", giveaway_id, now),
         )
 
     headers = {"X-Telegram-InitData": token}
