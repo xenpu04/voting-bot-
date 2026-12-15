@@ -657,9 +657,18 @@ class TelegramStorage:
                     conflicts += 1
                     continue
 
-                if current.type == "GIVEAWAY" and current.id in active_giveaway_ids:
-                    protected += 1
-                    continue
+                if current.type == "GIVEAWAY":
+                    current_state = str(
+                        current.data.get("state") or current.status
+                    ).upper()
+                    if current.id in active_giveaway_ids:
+                        protected += 1
+                        continue
+                    if incoming_state in {"ACTIVE", "RUNNING", "OPEN"} and current_state not in {"ACTIVE", "RUNNING", "OPEN"}:
+                        # A historical snapshot must never reactivate a campaign
+                        # that Railway has already paused or ended.
+                        unchanged += 1
+                        continue
                 if str(current.data.get("giveaway_id") or "") in active_giveaway_ids:
                     protected += 1
                     continue
