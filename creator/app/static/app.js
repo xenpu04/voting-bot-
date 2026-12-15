@@ -581,8 +581,8 @@
       const statTab=event.target.closest("[data-stat-tab]");
       if(statTab){
         state.giveawayTab=statTab.dataset.statTab;
+        document.querySelectorAll("[data-giveaway-tab]").forEach(button=>button.classList.toggle("active",button.dataset.giveawayTab===state.giveawayTab));
         showPage("giveaways");
-        updateGiveawayTab(state.giveawayTab);
         return;
       }
       const page=event.target.closest("[data-page]");
@@ -645,7 +645,7 @@
   document.addEventListener("DOMContentLoaded",async()=>{
     document.querySelectorAll("[data-icon]").forEach(el=>{el.innerHTML=icon(el.dataset.icon,el.classList.contains("nav-item")?18:17);});
     bindEvents();
-    if(localStorage.getItem("zevix_announcement_dismissed")==="1")$("announcementCard").classList.add("hidden");
+    try{if(localStorage.getItem("zevix_announcement_dismissed")==="1")$("announcementCard").classList.add("hidden");}catch(_){}
     state.tg=window.Telegram?.WebApp||null;
     if(state.tg){
       try{
