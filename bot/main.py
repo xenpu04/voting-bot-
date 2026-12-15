@@ -431,7 +431,7 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
         logger.info("Skipped update for a chat that has blocked/removed the bot: %s", context.error)
         return
 
-    if isinstance(context.error, NetworkError):
+    if isinstance(context.error, NetworkError) and not isinstance(context.error, BadRequest):
         # Short Telegram transport interruptions are not application crashes.
         # The callback acknowledgement path retries locally; other transient
         # request failures are recorded without noisy owner/user error replies.
