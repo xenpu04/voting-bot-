@@ -81,6 +81,20 @@ async def dashboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def _sync_participant_vote_snapshot(context, giveaway_id: str, participant_id: str) -> None:
+    """Queue the current Bot-authoritative vote count without blocking host actions."""
+    creator_sync = context.bot_data.get("creator_sync")
+    records = context.bot_data.get("records")
+    if creator_sync is None or records is None:
+        return
+    try:
+        participant = await records.get(participant_id)
+        if participant is not None:
+            await creator_sync.enqueue_participant_snapshot(giveaway_id, participant)
+    except Exception:
+        logger.warning("Creator vote-count snapshot could not be queued", exc_info=True)
+
+
 async def addvote_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _mutate_vote(update, context, direction="add")
 
@@ -109,6 +123,7 @@ async def _mutate_vote(update: Update, context: ContextTypes.DEFAULT_TYPE, direc
             await vote_service.add_manual_vote(giveaway_id, participant_id, update.effective_user.id, amount)
         else:
             await vote_service.remove_manual_vote(giveaway_id, participant_id, update.effective_user.id, amount)
+        await _sync_participant_vote_snapshot(context, giveaway_id, participant_id)
         # Keep the "Vote - N" button in the channel in sync — vote_service
         # only updates storage, it never touches the live channel message.
         contestant_service = context.bot_data.get("contestant_service")
@@ -133,6 +148,7 @@ async def undo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     vote_service: VoteService = context.bot_data["vote_service"]
     try:
         _, participant_id = await vote_service.undo_last_manual_action(giveaway_id, update.effective_user.id)
+        await _sync_participant_vote_snapshot(context, giveaway_id, participant_id)
         contestant_service = context.bot_data.get("contestant_service")
         if contestant_service is not None:
             await contestant_service.refresh_card(context.bot, participant_id)
