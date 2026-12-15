@@ -45,7 +45,8 @@ async def test_bulk_merge_adds_missing_records_and_updates_newer_non_live_record
     assert (await records.get(current.id)).data["display_name"] == "Recovered newer"
     assert (await records.get(added_user.id)).data["telegram_id"] == 1002
 
-    preserved = json.loads(open(result["preserved_snapshot"], encoding="utf-8").read())
+    from pathlib import Path
+    preserved = json.loads(Path(result["preserved_snapshot"]).read_text(encoding="utf-8"))
     assert current.id in preserved["records"]
 
 
@@ -200,3 +201,31 @@ async def test_bulk_merge_archives_old_active_giveaways_instead_of_resuming(reco
     assert restored_giveaway.data["legacy_imported_as_historical"] is True
     # The participant/vote history is retained, but the old campaign does not resume.
     assert (await records.get(old_participant.id)).data["votes"] == 5
+
+
+
+@pytest.mark.asyncio
+async def test_legacy_active_snapshot_never_reactivates_current_ended_giveaway(records, storage):
+    current = await records.save(
+        "GIVEAWAY",
+        {"state": "ENDED", "title": "Already ended on Railway"},
+        record_id="ended-on-railway",
+        status="ENDED",
+    )
+    old_active = Record(
+        type="GIVEAWAY",
+        id=current.id,
+        version=999,
+        status="ACTIVE",
+        data={"state": "ACTIVE", "title": "Old active copy"},
+        created_at=current.created_at,
+        updated_at=current.updated_at + 9999,
+    )
+
+    result = await storage.merge_snapshot_records({old_active.id: old_active.to_wire()})
+
+    after = await records.get(current.id)
+    assert result["updated"] == 0
+    assert result["unchanged"] == 1
+    assert after.status == "ENDED"
+    assert after.data["state"] == "ENDED"
