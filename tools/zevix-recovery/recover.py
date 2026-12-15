@@ -258,6 +258,24 @@ async def scan_account_dialogs(
     return inventory, tracked_records
 
 
+async def resolve_storage_entity(client: TelegramClient, storage_chat: str) -> Any:
+    """Resolve a numeric private channel ID from the signed-in account's dialogs."""
+    value = str(storage_chat).strip()
+    if value.lstrip("-").isdigit():
+        wanted = int(value)
+        async for dialog in client.iter_dialogs():
+            try:
+                if int(utils.get_peer_id(dialog.entity)) == wanted:
+                    return dialog.entity
+            except Exception:
+                continue
+        raise RuntimeError(
+            "The configured STORAGE_CHAT_ID was not found in this account's Telegram dialogs. "
+            "Make sure this account can still open the private storage channel."
+        )
+    return await client.get_entity(value)
+
+
 async def scan_storage_history(
     client: TelegramClient,
     storage_chat: str,
@@ -267,7 +285,7 @@ async def scan_storage_history(
     """Process every .fernet document and STORAGE_RECORD message in chat history."""
     source_dir.mkdir(parents=True, exist_ok=True)
     source_dir.chmod(0o700)
-    storage_entity = await client.get_entity(storage_chat)
+    storage_entity = await resolve_storage_entity(client, storage_chat)
 
     latest: dict[str, tuple[tuple[int, float, float], dict[str, Any]]] = {}
     snapshot_history: list[dict[str, Any]] = []
