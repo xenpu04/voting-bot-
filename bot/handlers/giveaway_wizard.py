@@ -703,21 +703,22 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _finish_creation(update, context, user, channel_id, [CONFIG.required_channel])
         return
 
+    premium_service = context.bot_data.get("premium_service")
+    is_premium = (
+        int(user.id) == int(CONFIG.owner_id)
+        or bool(premium_service and await premium_service.is_active(user.id))
+    )
+    if not is_premium:
+        # Free hosts use the configured shared channel even if they have
+        # older personal-channel records from a previous Premium period.
+        await _finish_creation(
+            update, context, user, _resolve_channel_id(giveaway_service),
+            [CONFIG.required_channel],
+        )
+        return
+
     owned = await channel_service.list_for_owner(user.id)
     if not owned:
-        premium_service = context.bot_data.get("premium_service")
-        is_premium = (
-            int(user.id) == int(CONFIG.owner_id)
-            or bool(premium_service and await premium_service.is_active(user.id))
-        )
-        if not is_premium:
-            # Free hosts use the configured shared channel. Connecting a
-            # personal hosting / Force Join channel is Premium-only.
-            await _finish_creation(
-                update, context, user, _resolve_channel_id(giveaway_service),
-                [CONFIG.required_channel],
-            )
-            return
         clear_awaiting_states(context.user_data)
         context.user_data["awaiting_channel_input"] = True
         await _reply(update, host_requires_channel_text(), add_channel_keyboard())
@@ -752,6 +753,15 @@ async def host_channel_selected_callback(update: Update, context: ContextTypes.D
     ):
         await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
         return
+    premium_service = context.bot_data.get("premium_service")
+    is_premium = (
+        int(user.id) == int(CONFIG.owner_id)
+        or bool(premium_service and await premium_service.is_active(user.id))
+    )
+    if not is_premium:
+        await query.answer("Premium is required to use a personal hosting / Force Join channel.", show_alert=True)
+        return
+
     channel_service = context.bot_data["channel_service"]
     owned = await channel_service.get_owned(channel_record_id, user.id)
     if owned is None:
@@ -799,6 +809,14 @@ async def join_channel_same_callback(update: Update, context: ContextTypes.DEFAU
     ):
         await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
         return
+    premium_service = context.bot_data.get("premium_service")
+    is_premium = (
+        int(user.id) == int(CONFIG.owner_id)
+        or bool(premium_service and await premium_service.is_active(user.id))
+    )
+    if not is_premium:
+        await query.answer("Premium expired. Restart giveaway setup to use the shared channel.", show_alert=True)
+        return
     channel_service = context.bot_data["channel_service"]
     owned = None if channel_record_id is None else await channel_service.get_owned(channel_record_id, user.id)
     if owned is None:
@@ -828,6 +846,14 @@ async def join_channel_selected_callback(update: Update, context: ContextTypes.D
         or not _channel_session_is_current(context, session_key)
     ):
         await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
+        return
+    premium_service = context.bot_data.get("premium_service")
+    is_premium = (
+        int(user.id) == int(CONFIG.owner_id)
+        or bool(premium_service and await premium_service.is_active(user.id))
+    )
+    if not is_premium:
+        await query.answer("Premium expired. Restart giveaway setup to use the shared channel.", show_alert=True)
         return
     channel_service = context.bot_data["channel_service"]
     host_channel_record_id = context.user_data.get("gw_pending_host_channel_id")
