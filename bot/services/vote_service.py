@@ -66,6 +66,71 @@ class VoteService:
 
     async def has_voted(self, giveaway_id: str, participant_id: str, voter_id: int) -> bool:
         multi_enabled = await self.multi_vote_enabled(giveaway_id)
+        scope = (
+            {"giveaway_id": giveaway_id, "participant_id": participant_id, "voter_id": voter_id}
+            if multi_enabled
+            else {"giveaway_id": giveaway_id, "voter_id": voter_id}
+        )
+        existing = await self.records.find_one("VOTE", **scope)
+        return existing is not None and existing.status == "valid"
+
+    async def _get_scoped_participant(self, giveaway_id: str, participant_id: str):
+        """Loophole close: callback_data (and /addvote's typed participant_id)
+        both carry a giveaway_id and a participant_id as two SEPARATE, unlinked
+        values. Without this check, nothing stops a forged callback_query — or
+        a host running /addvote with a participant_id copied from someone
+        else's giveaway — from crediting votes to a participant who doesn't
+        actually belong to that giveaway, or who was never approved. Every
+        vote mutation must go through here rather than trusting the pair as
+        given."""
+        participant = await self.records.get(participant_id)
+        if participant is None or participant.type != "PARTICIPANT":
+            return None
+        if participant.data.get("giveaway_id") != giveaway_id:
+            return None
+        return participant
+
+    async def cast_vote(
+        self,
+        giveaway_id: str,
+        participant_id: str,
+        voter_id: int,
+        voter_name: str | None = None,
+        voter_username: str | None = None,
+    ):
+        """
+        Enforce the host-selected rule stored on this giveaway. Multi ON
+        permits one vote per contestant per Telegram account; Multi OFF
+        permits one total vote per Telegram account in this giveaway.
+        Self-voting is governed independently by the giveaway's immutable
+        allow_self_vote setting (legacy campaigns default to disabled).
+
+        The storage layer performs an atomic find-or-create with the matching
+        unique scope, so rapid double taps and concurrent callbacks cannot
+        create duplicate votes. The Mini App never chooses or overrides this
+        rule; the Telegram Bot's saved giveaway record is authoritative.
+        """
+        participant = await self._get_scoped_participant(giveaway_id, participant_id)
+        if participant is None:
+            raise VoteError("invalid_participant")
+        if participant.status != "approved":
+            # Blocks voting for a still-pending or already-rejected entry —
+            # a forged/replayed callback pointing at one of those must not
+            # count, even if the giveaway_id/participant_id pair is real.
+            raise VoteError("not_approved")
+        if participant.data.get("disqualified"):
+            # Host caught this contestant cheating and disqualified them
+            # via the dashboard — their channel button is already swapped
+            # to a non-voting one, but this is the actual enforcement in
+            # case of a forged/replayed callback_query.
+            raise VoteError("disqualified")
+        if (
+            participant.data.get("telegram_id") == voter_id
+            and not await self.self_voting_enabled(giveaway_id)
+        ):
+            raise VoteError("self_vote")
+
+        multi_enabled = await self.multi_vote_enabled(giveaway_id)
         vote_data = {
             "giveaway_id": giveaway_id,
             "participant_id": participant_id,
