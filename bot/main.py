@@ -117,6 +117,8 @@ from handlers.owner import (
     handle_user_vote_lookup_text, voter_lookup_start_callback, voter_lookup_page_callback,
     premium_emoji_toggle_callback, restore_backup_document,
     owner_panel_callback, owner_panel_action_callback,
+    owner_user_access_action_callback, owner_user_access_cancel_callback,
+    handle_owner_user_access_text,
 )
 from handlers.admin import payments_cmd
 from handlers.image_protection import submitphoto_cmd, handle_photo_message
@@ -554,6 +556,9 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     """
     if update.effective_user is None or update.channel_post is not None:
         return
+    if context.user_data.get("owner_user_access_pending"):
+        if await handle_owner_user_access_text(update, context):
+            return
     if context.user_data.get("gw_pending_create"):
         if await handle_giveaway_details_text(update, context):
             return
@@ -672,6 +677,8 @@ def build_application() -> Application:
     # Callback queries (button presses) — routed by action prefix
     app.add_handler(CallbackQueryHandler(owner_panel_callback, pattern=r"^owner_panel$"))
     app.add_handler(CallbackQueryHandler(owner_panel_action_callback, pattern=r"^owner_panel:"))
+    app.add_handler(CallbackQueryHandler(owner_user_access_action_callback, pattern=r"^owner_user:(lookup|grant|revoke|ban|unban)$"))
+    app.add_handler(CallbackQueryHandler(owner_user_access_cancel_callback, pattern=r"^owner_user:cancel$"))
     app.add_handler(CallbackQueryHandler(community_action_callback, pattern=r"^community:"))
     app.add_handler(CallbackQueryHandler(community_credit_request_callback, pattern=r"^community_req:"))
     app.add_handler(CallbackQueryHandler(home_callback, pattern=r"^home(:|$)"))
