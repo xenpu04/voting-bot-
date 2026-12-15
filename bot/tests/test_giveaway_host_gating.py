@@ -209,35 +209,33 @@ async def test_host_with_multiple_channels_must_pick_before_creating(giveaway_se
 
 
 @pytest.mark.asyncio
-async def test_non_premium_host_picking_channel_continues_to_details_with_only_that_channel(giveaway_service, channel_service, channel_bot):
-    """Non-Premium hosts never get a join-gate choice: required_channels
-    is always just the one channel they picked to host in."""
+async def test_non_premium_host_cannot_use_personal_channel_after_expiry(giveaway_service, channel_service, channel_bot):
+    """A Free account cannot keep using a personal channel by replaying an old picker."""
     class NotPremium:
         async def is_active(self, user_id):
             return False
 
     channel_bot.register_channel(-100111, "alice_channel", ALICE)
-    channel_bot.register_channel(-100222, "alice_second", ALICE)
     await channel_service.add_channel(ALICE, "@alice_channel")
-    await channel_service.add_channel(ALICE, "@alice_second")
 
-    bot_data = {"giveaway_service": giveaway_service, "channel_service": channel_service, "premium_service": NotPremium()}
-    context = FakeContext(bot_data, {
-        "gw_channel_session": "nonpremium-session",
-        "gw_channel_session_created_at": __import__("time").time(),
-    }, channel_bot)
+    context = FakeContext(
+        {"giveaway_service": giveaway_service, "channel_service": channel_service, "premium_service": NotPremium()},
+        {
+            "gw_channel_session": "nonpremium-session",
+            "gw_channel_session_created_at": __import__("time").time(),
+        },
+        channel_bot,
+    )
     channels = await channel_service.list_for_owner(ALICE)
-    host_channel = next(c for c in channels if c.data["chat_id"] == -100111)
-
+    host_channel = channels[0]
     cq_update = FakeCallbackUpdate(encode("gw_host_pick", host_channel.id, "nonpremium-session"), ALICE)
+
     await wizard.host_channel_selected_callback(cq_update, context)
 
+    assert cq_update.callback_query.answers
+    assert cq_update.callback_query.answers[0][1] is True
+    assert "gw_pending_create" not in context.user_data
     assert len(await giveaway_service.list_by_host(ALICE)) == 0
-    pending = context.user_data["gw_pending_create"]
-    assert pending["step"] == "setup_mode"
-    assert pending["channel_id"] == -100111
-    assert pending["required_channels"] == [-100111]
-
 
 @pytest.mark.asyncio
 async def test_premium_host_with_multiple_channels_is_asked_for_join_gate_channel(giveaway_service, channel_service, channel_bot):
