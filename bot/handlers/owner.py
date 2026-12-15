@@ -16,6 +16,7 @@ from services.premium_service import PremiumService
 from services.analytics import AnalyticsService
 from services.audit_service import AuditService
 from services.voter_lookup_service import VoterLookupService
+from services.channel_inventory import inspect_known_channels
 from security.permissions import Permissions
 from security.validation import validate_telegram_id
 from security.callbacks import decode
@@ -55,6 +56,7 @@ HELP = (
     "<code>/admin filter view|add &lt;term&gt;|remove &lt;term&gt;</code>\n"
     "<code>/admin moderation</code> — list channel post-scanning status\n"
     "<code>/admin moderation &lt;bootstrap|chat_id|@handle&gt; on|off</code>\n"
+    "<code>/admin channels</code> — check live membership in all known chats (main Owner only)\n"
     "<code>/admin premiumemoji</code> — turn premium custom emoji on/off\n"
     "<code>/admin rewards</code> — view reward settings (main Owner only)\n"
     "<code>/admin rewards daily &lt;amount|on|off&gt;</code>\n"
@@ -537,6 +539,11 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _filter(update, context, rest)
     elif sub == "moderation":
         await _moderation(update, context, rest)
+    elif sub == "channels":
+        if not permissions.is_owner(update.effective_user.id):
+            await update.message.reply_text("❌ Only the main Owner can view the full channel inventory.")
+        else:
+            await _channels(update, context)
     elif sub == "premiumemoji":
         await _premiumemoji(update, context, rest)
     elif sub == "plan":
@@ -1010,6 +1017,89 @@ async def _moderation(update, context, rest):
         f"giveaway entry — that stays on for everyone and can't be switched off.",
         parse_mode="HTML",
     )
+
+
+async def _channels(update, context):
+    """Show live Bot membership for every channel/chat ID known to local records."""
+    if update.effective_chat.type != "private":
+        await update.message.reply_text("🔒 Run this inventory in the Bot's private chat.")
+        return
+
+    records = context.bot_data.get("records")
+    if records is None:
+        await update.message.reply_text("❌ Storage is not initialized; channel inventory is unavailable.")
+        return
+
+    try:
+        record_groups = {
+            record_type: await records.list(record_type)
+            for record_type in ("TRACKED_CHAT", "CHANNEL", "GIVEAWAY", "MODERATION_ALERT")
+        }
+        inventory = await inspect_known_channels(context.bot, record_groups, CONFIG)
+    except Exception as exc:
+        await update.message.reply_text(
+            f"❌ Channel inventory failed safely ({esc(type(exc).__name__)}). No data was changed."
+        )
+        return
+
+    counts = {
+        status: sum(1 for item in inventory if item["status"] == status)
+        for status in ("ADMIN", "MEMBER", "REMOVED", "UNKNOWN")
+    }
+    header = (
+        "📡 <b>ZEVIX BOT · CHANNEL INVENTORY</b>\n\n"
+        f"Known chats: <b>{len(inventory)}</b>\n"
+        f"👑 Admin: <b>{counts['ADMIN']}</b> · "
+        f"Member: <b>{counts['MEMBER']}</b>\n"
+        f"⛔ Removed: <b>{counts['REMOVED']}</b> · "
+        f"❔ Unknown: <b>{counts['UNKNOWN']}</b>\n\n"
+        "<i>Live check of IDs found in tracking, connected-channel, giveaway and moderation records.</i>\n"
+    )
+    if not inventory:
+        await update.message.reply_text(
+            header
+            + "\nNo known channel IDs were found. Telegram's Bot API cannot discover "
+            "channels that were never recorded; this is not a global Telegram account list.",
+            parse_mode="HTML",
+        )
+        return
+
+    priority = {"ADMIN": 0, "MEMBER": 1, "UNKNOWN": 2, "REMOVED": 3}
+    inventory.sort(key=lambda item: (
+        priority.get(item["status"], 9),
+        (item.get("title") or item.get("username") or item["chat_ref"]).casefold(),
+    ))
+
+    page_size = 14
+    pages = [inventory[i:i + page_size] for i in range(0, len(inventory), page_size)]
+    for page_number, page in enumerate(pages, start=1):
+        lines = []
+        for item in page:
+            if item.get("username"):
+                label = "@" + item["username"].lstrip("@")
+            else:
+                label = item.get("title") or item["chat_ref"]
+            status = item["status"]
+            icon = {"ADMIN": "👑", "MEMBER": "✅", "REMOVED": "⛔", "UNKNOWN": "❔"}.get(status, "❔")
+            sources = ", ".join(item["sources"])
+            detail = f" · <code>{esc(item['detail'])}</code>" if item.get("detail") else ""
+            lines.append(
+                f"{icon} <b>{esc(label[:100])}</b> — <b>{status}</b>\n"
+                f"   <code>{esc(item['chat_ref'])}</code> · {esc(sources)}{detail}"
+            )
+        page_header = header if page_number == 1 else (
+            f"📡 <b>ZEVIX BOT · CHANNEL INVENTORY ({page_number}/{len(pages)})</b>\n\n"
+        )
+        footer = (
+            "\n\n<i>UNKNOWN means Telegram did not confirm the status; it is not counted as removed.</i>\n"
+            "<i>Only known IDs can be checked. Never-recorded channels require a separate account-level scan.</i>"
+        ) if page_number == len(pages) else f"\n\n<i>Page {page_number}/{len(pages)}</i>"
+        await update.message.reply_text(
+            page_header + "\n\n".join(lines) + footer,
+            parse_mode="HTML",
+        )
+        if page_number < len(pages):
+            await asyncio.sleep(0.15)
 
 
 async def _plan(update, context, rest):
