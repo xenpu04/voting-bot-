@@ -85,7 +85,7 @@ HELP = (
     "<code>/admin analytics [days]</code> — cross-giveaway analytics\n"
     "<code>/admin health</code> — VPS health metrics\n"
     "<code>/admin backup [now]</code> — encrypted backup status/create\n"
-    "<code>/admin maintenance on|off</code> — pause/resume user interactions\n"
+    "<code>/admin maintenance on|off</code> — pause new setup; live giveaways continue\n"
     "<code>/broadcast</code> — reply to any message with this to DM-copy "
     "it to everyone who has ever started the bot\n"
 )
