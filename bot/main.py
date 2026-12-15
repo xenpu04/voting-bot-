@@ -190,7 +190,12 @@ async def post_init(application: Application) -> None:
     anti_abuse = AntiAbuseService()
     leaderboard = LeaderboardService(records)
     winner_service = WinnerService(records, audit)
-    premium_service = PremiumService(records, audit)
+    creator_sync = CreatorSyncService(
+        api_url=CONFIG.creator_api_url,
+        ingest_key=CONFIG.creator_event_ingest_key,
+        db_path=CONFIG.creator_outbox_path,
+    )
+    premium_service = PremiumService(records, audit, creator_sync=creator_sync)
     payment_service = PaymentService(records, audit, premium_service)
     notifications = NotificationService(bot)
     moderation_event_notifier = ModerationEventNotifier(
@@ -206,12 +211,10 @@ async def post_init(application: Application) -> None:
     channel_service = ChannelService(bot, records, audit)
     cleanup_service = CleanupService(records)
     voter_lookup_service = VoterLookupService(records)
-    creator_sync = CreatorSyncService(
-        api_url=CONFIG.creator_api_url,
-        ingest_key=CONFIG.creator_event_ingest_key,
-        db_path=CONFIG.creator_outbox_path,
-    )
     await creator_sync.start()
+    synced_premium_accounts = await premium_service.sync_all_accounts_to_creator()
+    if synced_premium_accounts:
+        logger.info("Queued %s Bot Premium entitlement projections for Creator.", synced_premium_accounts)
     health_monitor = HealthMonitorService(
         bot=bot,
         owner_id=CONFIG.owner_id,
@@ -259,6 +262,14 @@ async def post_init(application: Application) -> None:
     })
 
     active_giveaways = await giveaway_service.list_active()
+    # Reconcile already-running Bot giveaways after a Creator deployment.
+    # Telegram storage remains authoritative; this only rebuilds the public
+    # Mini App projection and the durable outbox retries any API outage.
+    for active_giveaway in active_giveaways:
+        try:
+            await creator_sync.enqueue_giveaway_state(active_giveaway, bot, records=records)
+        except Exception:
+            logger.warning("Could not queue startup projection for an active giveaway.")
     try:
         ensure_active_giveaway_restore(
             active_giveaways,

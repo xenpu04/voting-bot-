@@ -164,16 +164,11 @@ async def test_stale_add_channel_flag_no_longer_hijacks_display_name(records, wi
     bot_data, channel_bot = wired_bot_data
     context = FakeContext(bot_data, channel_bot)
 
-    # 1. Alice tries to create a giveaway with zero connected channels —
-    #    this sets awaiting_channel_input and shows "Add Channel", but she
-    #    never actually sends one (abandoned mid-flow).
-    create_update = FakeUpdate(ALICE)
-    await wizard.start_wizard(create_update, context)
-    assert context.user_data.get("awaiting_channel_input") is True
+    # A context left behind by an older version may still have this flag.
+    # Opening a new join flow must clear it before accepting the next text.
+    context.user_data["awaiting_channel_input"] = True
 
-    # 2. Some time later she opens a (different) giveaway's join link.
-    #    Before the fix, the stale awaiting_channel_input flag above would
-    #    still be sitting in user_data at this point.
+    # Alice opens a giveaway's join link.
     giveaway = await bot_data["giveaway_service"].create_giveaway(
         host_id=9999999, channel_id=-100999,
         config={"title": "Some Giveaway", "required_channels": [-100999]},
@@ -214,9 +209,7 @@ async def test_stale_add_channel_flag_no_longer_hijacks_display_name(records, wi
 
 @pytest.mark.asyncio
 async def test_starting_add_channel_flow_clears_a_stale_name_flag(records, wired_bot_data):
-    """Symmetric case: if a participant name-entry flow was left hanging,
-    starting Add Channel afterwards must not let a later channel username
-    get mistaken for a display name either."""
+    """A denied Free-user Add Channel action still clears stale text state."""
     from handlers.channel import add_channel_start_callback
 
     bot_data, channel_bot = wired_bot_data
@@ -230,7 +223,8 @@ async def test_starting_add_channel_flow_clears_a_stale_name_flag(records, wired
             self.edited_markup = None
 
         async def answer(self, text=None, show_alert=False):
-            pass
+            self.answer_text = text
+            self.show_alert = show_alert
 
         async def edit_message_text(self, text, parse_mode=None, reply_markup=None):
             self.edited_text = text
@@ -245,7 +239,9 @@ async def test_starting_add_channel_flow_clears_a_stale_name_flag(records, wired
     await add_channel_start_callback(update, context)
 
     assert context.user_data.get("awaiting_name_for") is None
-    assert context.user_data.get("awaiting_channel_input") is True
+    assert context.user_data.get("awaiting_channel_input") is not True
+    assert update.callback_query.show_alert is True
+    assert "Premium" in update.callback_query.answer_text
 
 
 def test_clear_awaiting_states_removes_every_known_flag():

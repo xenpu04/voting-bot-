@@ -2,9 +2,9 @@ name: ZEVIX CI
 
 on:
   push:
-    branches: [main, integration/**]
+    branches: [main, integration/**, feature/**]
   pull_request:
-    branches: [main]
+    branches: [main, feature/premium-miniapp-owner-upgrade]
 
 permissions:
   contents: read

@@ -129,6 +129,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Registration is idempotent; the inviter's reward is only issued after
     # this user gets their first approved giveaway entry.
     launch_new_giveaway = False
+    launch_channels = False
     if context.args:
         start_parameter = str(context.args[0]).strip()
         if start_parameter.startswith("ref_"):
@@ -146,6 +147,9 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif start_parameter in {"creategiveaway", "newgiveaway"}:
             context.args = []
             launch_new_giveaway = True
+        elif start_parameter == "channels":
+            context.args = []
+            launch_channels = True
 
     # Real, live Telegram verification — never assume a click means the
     # user actually joined.
@@ -164,6 +168,11 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if launch_new_giveaway:
         from handlers.giveaway_wizard import start_wizard
         await start_wizard(update, context)
+        return
+
+    if launch_channels:
+        from handlers.channel import channels_cmd
+        await channels_cmd(update, context)
         return
 
     if context.args:

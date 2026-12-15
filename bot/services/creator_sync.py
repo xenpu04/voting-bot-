@@ -91,6 +91,37 @@ class CreatorSyncService:
                 db.close()
         await asyncio.to_thread(write)
 
+    async def enqueue_premium_access(
+        self,
+        telegram_user_id: int,
+        expires_at: float | None,
+        first_name: str = "Telegram user",
+        username: str | None = None,
+    ) -> None:
+        """Project the Bot's authoritative Premium entitlement into Creator.
+
+        The Bot Premium service remains the source of truth. This event is
+        durable/retried by the existing outbox; it never carries a bot token.
+        """
+        from datetime import datetime, timezone
+
+        expiry_iso = (
+            datetime.fromtimestamp(float(expires_at), timezone.utc).isoformat()
+            if expires_at is not None else None
+        )
+        # Every grant/revoke/expiry event needs its own durable outbox ID.
+        # Repeated revoke events must not collide with an earlier delivered
+        # "revoked" event after an intervening re-grant.
+        await self.enqueue(
+            f"/api/internal/users/{int(telegram_user_id)}/premium",
+            {
+                "telegram_user_id": str(int(telegram_user_id)),
+                "premium_until": expiry_iso,
+                "first_name": str(first_name or "Telegram user")[:80],
+                "username": str(username or "")[:64] or None,
+            },
+        )
+
     async def enqueue_giveaway(self, rec, host, bot_username: str, channel=None) -> None:
         data = rec.data
         channel_id = data.get("channel_id")
@@ -114,20 +145,29 @@ class CreatorSyncService:
                     if data.get("end_time") else ""
                 ),
                 "status": str(data.get("state") or "ACTIVE").lower(),
-                "discoverable": False,
+                "discoverable": bool(data.get("discoverable", True)),
                 "multi_vote_enabled": bool(data.get("multi_vote_enabled", True)),
                 "max_winners": max(1, min(100, int(data.get("max_winners", 1) or 1))),
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(getattr(rec, "created_at", time.time()) or time.time())),
             },
         )
 
-    async def enqueue_giveaway_state(self, rec, bot) -> None:
-        """Re-project a campaign after a state transition such as manual/automatic end."""
+    async def enqueue_giveaway_state(self, rec, bot, records=None) -> None:
+        """Re-project a campaign after a state transition or startup reconciliation."""
         from types import SimpleNamespace
         host_id = rec.data.get("host_id")
         if not host_id:
             return
-        host = SimpleNamespace(id=host_id, first_name="Telegram creator", username=None)
+        first_name, username = "Telegram creator", None
+        if records is not None:
+            try:
+                profile = await records.find_one("BOT_USER", user_id=int(host_id))
+                if profile is not None:
+                    first_name = str(profile.data.get("first_name") or first_name)
+                    username = profile.data.get("username")
+            except Exception:
+                logger.warning("Could not load host profile for giveaway projection.")
+        host = SimpleNamespace(id=host_id, first_name=first_name, username=username)
         channel = None
         try:
             channel = await bot.get_chat(rec.data.get("channel_id"))

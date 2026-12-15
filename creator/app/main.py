@@ -5,6 +5,7 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -73,7 +74,8 @@ def init_db() -> None:
                 first_name TEXT NOT NULL,
                 profile_photo_url TEXT,
                 created_at TEXT NOT NULL,
-                premium_until TEXT
+                premium_until TEXT,
+                premium_source TEXT NOT NULL DEFAULT 'legacy'
             );
             CREATE TABLE IF NOT EXISTS bots (
                 bot_record_id TEXT PRIMARY KEY,
@@ -293,6 +295,10 @@ def init_db() -> None:
         creator_columns = {row[1] for row in db.execute("PRAGMA table_info(creators)").fetchall()}
         if "profile_photo_url" not in creator_columns:
             db.execute("ALTER TABLE creators ADD COLUMN profile_photo_url TEXT")
+        if "premium_source" not in creator_columns:
+            # Older Creator-only grants are not authoritative. Users regain
+            # access when the central Bot Premium service syncs their status.
+            db.execute("ALTER TABLE creators ADD COLUMN premium_source TEXT NOT NULL DEFAULT 'legacy'")
         if "theme_preference" not in creator_columns:
             db.execute("ALTER TABLE creators ADD COLUMN theme_preference TEXT NOT NULL DEFAULT 'auto'")
         if "access_suspended_until" not in creator_columns:
@@ -302,6 +308,10 @@ def init_db() -> None:
         giveaway_columns = {row[1] for row in db.execute("PRAGMA table_info(giveaways)").fetchall()}
         if "max_winners" not in giveaway_columns:
             db.execute("ALTER TABLE giveaways ADD COLUMN max_winners INTEGER NOT NULL DEFAULT 1")
+        if "visibility_override" not in giveaway_columns:
+            # Bot sync remains authoritative for campaign data, while an explicit
+            # Mini App privacy choice survives subsequent participant/vote syncs.
+            db.execute("ALTER TABLE giveaways ADD COLUMN visibility_override INTEGER")
         bot_columns = {row[1] for row in db.execute("PRAGMA table_info(bots)").fetchall()}
         if "webhook_secret" not in bot_columns:
             db.execute("ALTER TABLE bots ADD COLUMN webhook_secret TEXT")
@@ -390,6 +400,13 @@ def enforce_translation_rate_limit(client_ip: str) -> None:
     bucket.append(now)
 
 
+class PremiumSyncEvent(BaseModel):
+    telegram_user_id: str = Field(min_length=1, max_length=32, pattern=r"^\d+$")
+    premium_until: str | None = Field(default=None, max_length=80)
+    first_name: str = Field(default="Telegram user", max_length=80)
+    username: str | None = Field(default=None, max_length=64)
+
+
 class CampaignSyncEvent(BaseModel):
     host_telegram_user_id: str = Field(min_length=1, max_length=32, pattern=r"^\d+$")
     host_first_name: str = Field(default="Telegram creator", max_length=80)
@@ -403,7 +420,7 @@ class CampaignSyncEvent(BaseModel):
     prize_label: str = Field(default="", max_length=100)
     ends_at: str = Field(default="", max_length=80)
     status: str = Field(default="live", max_length=20)
-    discoverable: bool = False
+    discoverable: bool = True
     multi_vote_enabled: bool = True
     max_winners: int = Field(default=1, ge=1, le=100)
     created_at: str = Field(default="", max_length=80)
@@ -604,7 +621,11 @@ def current_user(
     if is_suspended and not item["is_master_owner"]:
         raise HTTPException(403, "ZEVIX Creator access is suspended. Contact support to request a review.")
     item["is_suspended"] = is_suspended
-    item["is_premium"] = bool(item["premium_until"] and item["premium_until"] > utc_now().isoformat())
+    item["is_premium"] = bool(
+        item.get("premium_source") == "bot"
+        and item["premium_until"]
+        and item["premium_until"] > utc_now().isoformat()
+    )
     return item
 
 
@@ -773,6 +794,12 @@ def participant_standing(
             podium[place] = None
 
     winner_slots = max(1, int(max_winners or 1))
+    total_votes = sum(scores)
+    vote_share_percent = round((own_votes / total_votes) * 100, 1) if total_votes else 0.0
+    votes_needed_to_enter_winner_slots = 0
+    if rank > winner_slots and len(scores) >= winner_slots:
+        cutoff_votes = scores[winner_slots - 1]
+        votes_needed_to_enter_winner_slots = max(0, cutoff_votes - own_votes + 1)
     return {
         "rank": rank,
         "rank_label": f"Tied for {rank}" if tie_count > 1 else rank,
@@ -781,6 +808,9 @@ def participant_standing(
         "participants_ranked": len(scores),
         "winner_slots": winner_slots,
         "inside_winner_slots": rank <= winner_slots,
+        "total_confirmed_votes": total_votes,
+        "vote_share_percent": vote_share_percent,
+        "votes_needed_to_enter_winner_slots": votes_needed_to_enter_winner_slots,
         "votes_behind_first": podium[1],
         "votes_behind_second": podium[2],
         "votes_behind_third": podium[3],
@@ -1078,12 +1108,28 @@ def telegram_identity(user: dict[str, Any] = Depends(current_user)) -> dict[str,
     }
 
 
+def _discovery_links(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    item = dict(row)
+    bot_username = str(item.get("bot_username") or "").lstrip("@")
+    channel_username = str(item.get("channel_username") or "").lstrip("@")
+    item["join_url"] = (
+        f"https://t.me/{bot_username}?start={item['giveaway_id']}"
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", bot_username) else None
+    )
+    item["channel_url"] = (
+        f"https://t.me/{channel_username}"
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", channel_username) else None
+    )
+    return item
+
+
 @app.get("/api/discovery/stats")
 def discovery_stats() -> dict[str, int]:
+    now = utc_now().isoformat()
     with db_conn() as db:
-        live = db.execute("SELECT COUNT(*) FROM giveaways WHERE status='live' AND discoverable=1 AND ends_at>?", (utc_now().isoformat(),)).fetchone()[0]
-        channels = db.execute("SELECT COUNT(DISTINCT lower(channel_username)) FROM giveaways WHERE status='live' AND discoverable=1 AND ends_at>?", (utc_now().isoformat(),)).fetchone()[0]
-        bots = db.execute("SELECT COUNT(DISTINCT lower(bot_username)) FROM giveaways WHERE status='live' AND discoverable=1 AND ends_at>?", (utc_now().isoformat(),)).fetchone()[0]
+        live = db.execute("SELECT COUNT(*) FROM giveaways WHERE status='live' AND discoverable=1 AND (ends_at='' OR ends_at>?)", (now,)).fetchone()[0]
+        channels = db.execute("SELECT COUNT(DISTINCT lower(channel_username)) FROM giveaways WHERE status='live' AND discoverable=1 AND (ends_at='' OR ends_at>?) AND channel_username!=''", (now,)).fetchone()[0]
+        bots = db.execute("SELECT COUNT(DISTINCT lower(bot_username)) FROM giveaways WHERE status='live' AND discoverable=1 AND (ends_at='' OR ends_at>?)", (now,)).fetchone()[0]
     return {"live_giveaways": live, "channels": channels, "connected_bots": bots}
 
 
@@ -1091,7 +1137,11 @@ def discovery_stats() -> dict[str, int]:
 def discovery_giveaways(q: str = "", channel: str = "", limit: int = 60) -> list[dict[str, Any]]:
     limit = max(1, min(limit, 100))
     now = utc_now().isoformat()
-    sql = "SELECT giveaway_id,bot_username,channel_username,title,description,prize_label,ends_at,participant_count FROM giveaways WHERE status='live' AND discoverable=1 AND ends_at>?"
+    sql = (
+        "SELECT giveaway_id,bot_username,channel_username,channel_title,title,description,prize_label,"
+        "ends_at,participant_count,max_winners,status FROM giveaways "
+        "WHERE status='live' AND discoverable=1 AND (ends_at='' OR ends_at>?)"
+    )
     params: list[Any] = [now]
     if q.strip():
         sql += " AND (lower(title) LIKE ? OR lower(description) LIKE ? OR lower(channel_username) LIKE ?)"
@@ -1100,26 +1150,27 @@ def discovery_giveaways(q: str = "", channel: str = "", limit: int = 60) -> list
     if channel.strip():
         sql += " AND lower(channel_username)=?"
         params.append(channel.strip().lower().lstrip("@"))
-    sql += " ORDER BY ends_at ASC LIMIT ?"
+    sql += " ORDER BY CASE WHEN ends_at='' THEN 1 ELSE 0 END ASC, ends_at ASC LIMIT ?"
     params.append(limit)
     with db_conn() as db:
         rows = db.execute(sql, params).fetchall()
-    return [dict(row) for row in rows]
+    return [_discovery_links(row) for row in rows]
 
 
 @app.get("/api/discovery/giveaways/{giveaway_id}")
 def discovery_giveaway(giveaway_id: str) -> dict[str, Any]:
     """Return a preview only for currently public, live giveaways."""
+    now = utc_now().isoformat()
     with db_conn() as db:
         row = db.execute(
-            "SELECT giveaway_id,bot_username,channel_username,title,description,prize_label,ends_at,"
-            "participant_count,max_winners,status "
-            "FROM giveaways WHERE giveaway_id=? AND discoverable=1 AND status='live' AND ends_at>?",
-            (giveaway_id, utc_now().isoformat()),
+            "SELECT giveaway_id,bot_username,channel_username,channel_title,title,description,prize_label,ends_at,"
+            "participant_count,max_winners,status FROM giveaways "
+            "WHERE giveaway_id=? AND discoverable=1 AND status='live' AND (ends_at='' OR ends_at>?)",
+            (giveaway_id, now),
         ).fetchone()
     if not row:
         raise HTTPException(404, "This giveaway is not public, may have ended, or is unavailable.")
-    return dict(row)
+    return _discovery_links(row)
 
 
 @app.get("/api/creator/overview")
@@ -1312,6 +1363,61 @@ def require_event_ingest_key(x_zevix_ingest_key: str | None = Header(default=Non
         raise HTTPException(401, "Invalid event ingestion credential")
 
 
+@app.post("/api/internal/users/{telegram_user_id}/premium")
+def ingest_premium_access(
+    telegram_user_id: str,
+    payload: PremiumSyncEvent,
+    _: None = Depends(require_event_ingest_key),
+) -> dict[str, Any]:
+    """Project Bot Premium changes into the Mini App's entitlement cache."""
+    if telegram_user_id != payload.telegram_user_id:
+        raise HTTPException(400, "Telegram user ID does not match the event path")
+    normalized_expiry = None
+    if payload.premium_until:
+        try:
+            value = datetime.fromisoformat(payload.premium_until.replace("Z", "+00:00"))
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=timezone.utc)
+            normalized_expiry = value.astimezone(timezone.utc).isoformat()
+        except ValueError as exc:
+            raise HTTPException(422, "premium_until must be a valid ISO-8601 datetime") from exc
+
+    sync_telegram_user_profile({
+        "id": int(telegram_user_id),
+        "first_name": payload.first_name or "Telegram user",
+        "username": payload.username,
+    })
+    changed = False
+    with db_conn() as db:
+        row = db.execute(
+            "SELECT creator_id,premium_until FROM creators WHERE telegram_user_id=?",
+            (telegram_user_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(500, "Creator identity could not be initialized")
+        changed = row["premium_until"] != normalized_expiry
+        db.execute(
+            "UPDATE creators SET premium_until=?,premium_source='bot' WHERE telegram_user_id=?",
+            (normalized_expiry, telegram_user_id),
+        )
+        if changed:
+            active = bool(normalized_expiry and normalized_expiry > utc_now().isoformat())
+            insert_notification(
+                db,
+                telegram_user_id,
+                "premium",
+                "Premium access updated",
+                (
+                    f"Your ZEVIX Premium is active until {normalized_expiry[:10]}."
+                    if active else
+                    "Your ZEVIX Premium access is no longer active."
+                ),
+            )
+    if changed:
+        log_audit("telegram_bot", "bot_premium_projection_updated", telegram_user_id, {"premium_active": bool(normalized_expiry and normalized_expiry > utc_now().isoformat())})
+    return {"ok": True, "telegram_user_id": telegram_user_id, "premium_until": normalized_expiry, "changed": changed}
+
+
 @app.post("/api/internal/giveaways/{giveaway_id}")
 def ingest_campaign(
     giveaway_id: str,
@@ -1337,12 +1443,13 @@ def ingest_campaign(
         if existing:
             db.execute(
                 "UPDATE giveaways SET creator_id=?,bot_username=?,channel_username=?,title=?,description=?,prize_label=?,"
-                "ends_at=?,status=?,channel_id=?,channel_title=?,host_telegram_user_id=?,multi_vote_enabled=? WHERE giveaway_id=?",
+                "ends_at=?,status=?,channel_id=?,channel_title=?,host_telegram_user_id=?,multi_vote_enabled=?,"
+                "discoverable=COALESCE(visibility_override,?) WHERE giveaway_id=?",
                 (
                     creator_id, payload.bot_username.lstrip("@"), payload.channel_username.lstrip("@"),
                     payload.title, payload.description, payload.prize_label, payload.ends_at,
                     status_value, payload.channel_id, payload.channel_title, tg_id,
-                    int(payload.multi_vote_enabled), giveaway_id,
+                    int(payload.multi_vote_enabled), int(payload.discoverable), giveaway_id,
                 ),
             )
         else:
@@ -1787,6 +1894,10 @@ def creator_support_create(payload: SupportCreate, user: dict[str, Any] = Depend
 
 @app.post("/api/creator/promo/redeem")
 def creator_promo_redeem(payload: PromoRedeem, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    raise HTTPException(
+        410,
+        "Creator-only promo redemption is paused. Premium is issued by the central Telegram Bot Owner Panel and synced to this app.",
+    )
     code = payload.code.strip().upper()
     now_dt = utc_now()
     now = now_dt.isoformat()
@@ -1920,17 +2031,20 @@ def update_creator_giveaway_visibility(
         if not row:
             raise HTTPException(404, "Campaign not found in your account")
         if payload.discoverable:
-            try:
-                end_value = datetime.fromisoformat(str(row["ends_at"]).replace("Z", "+00:00"))
-                if end_value.tzinfo is None:
-                    end_value = end_value.replace(tzinfo=timezone.utc)
-            except (TypeError, ValueError):
-                raise HTTPException(409, "Campaign end time is invalid; it cannot be listed")
-            if row["status"] != "live" or end_value <= utc_now():
-                raise HTTPException(409, "Only a live campaign can be listed in Discover")
+            if row["status"] != "live":
+                raise HTTPException(409, "Only a live campaign can be listed publicly")
+            if row["ends_at"]:
+                try:
+                    end_value = datetime.fromisoformat(str(row["ends_at"]).replace("Z", "+00:00"))
+                    if end_value.tzinfo is None:
+                        end_value = end_value.replace(tzinfo=timezone.utc)
+                except (TypeError, ValueError):
+                    raise HTTPException(409, "Campaign end time is invalid; it cannot be listed")
+                if end_value <= utc_now():
+                    raise HTTPException(409, "Only a live campaign can be listed publicly")
         db.execute(
-            "UPDATE giveaways SET discoverable=? WHERE giveaway_id=? AND creator_id=?",
-            (int(payload.discoverable), giveaway_id, user["creator_id"]),
+            "UPDATE giveaways SET discoverable=?,visibility_override=? WHERE giveaway_id=? AND creator_id=?",
+            (int(payload.discoverable), int(payload.discoverable), giveaway_id, user["creator_id"]),
         )
     log_audit(user["telegram_user_id"], "campaign_discoverability_updated", giveaway_id, {"discoverable": payload.discoverable})
     return {"giveaway_id": giveaway_id, "discoverable": payload.discoverable}
@@ -2087,7 +2201,7 @@ def master_users(
     offset = max(0, offset)
     query = q.strip()[:100]
     sql = (
-        "SELECT c.creator_id,c.telegram_user_id,c.username,c.first_name,c.created_at,c.premium_until,"
+        "SELECT c.creator_id,c.telegram_user_id,c.username,c.first_name,c.created_at,c.premium_until,c.premium_source,"
         "c.access_suspended_until,c.access_suspension_reason,"
         "(SELECT COUNT(*) FROM giveaways g WHERE g.creator_id=c.creator_id) AS hosted_count,"
         "(SELECT COUNT(*) FROM giveaway_participants p WHERE p.telegram_user_id=c.telegram_user_id) AS joined_count "
@@ -2107,7 +2221,9 @@ def master_users(
         item = dict(row)
         premium_until = item.get("premium_until")
         suspended_until = item.get("access_suspended_until")
-        item["is_premium"] = bool(premium_until and premium_until > now)
+        item["is_premium"] = bool(
+            item.get("premium_source") == "bot" and premium_until and premium_until > now
+        )
         item["is_suspended"] = bool(
             suspended_until == "permanent" or (suspended_until and suspended_until > now)
         )
@@ -2118,6 +2234,10 @@ def master_users(
 
 @app.post("/api/master/premium/grant")
 def grant_premium(payload: PremiumGrant, owner: dict[str, Any] = Depends(require_owner)) -> dict[str, Any]:
+    raise HTTPException(
+        409,
+        "Premium is managed by the central Telegram Bot Premium service. Use /admin premium grant USER_ID DAYS in the private Owner Panel.",
+    )
     now = utc_now()
     with db_conn() as db:
         creator = db.execute(
@@ -2153,6 +2273,10 @@ def grant_premium(payload: PremiumGrant, owner: dict[str, Any] = Depends(require
 
 @app.post("/api/master/premium/revoke")
 def revoke_premium(payload: PremiumRevoke, owner: dict[str, Any] = Depends(require_owner)) -> dict[str, Any]:
+    raise HTTPException(
+        409,
+        "Premium is managed by the central Telegram Bot Premium service. Use /admin premium revoke USER_ID in the private Owner Panel.",
+    )
     with db_conn() as db:
         creator = db.execute(
             "SELECT creator_id FROM creators WHERE telegram_user_id=?",
@@ -2227,7 +2351,7 @@ def master_overview(owner: dict[str, Any] = Depends(require_owner)) -> dict[str,
         creators = db.execute("SELECT COUNT(*) FROM creators").fetchone()[0]
         active_bots = db.execute("SELECT COUNT(*) FROM bots WHERE status='active'").fetchone()[0]
         live_public = db.execute("SELECT COUNT(*) FROM giveaways WHERE status='live' AND discoverable=1 AND ends_at>?", (utc_now().isoformat(),)).fetchone()[0]
-        premium = db.execute("SELECT COUNT(*) FROM creators WHERE premium_until>?", (utc_now().isoformat(),)).fetchone()[0]
+        premium = db.execute("SELECT COUNT(*) FROM creators WHERE premium_source='bot' AND premium_until>?", (utc_now().isoformat(),)).fetchone()[0]
         connected_channels = db.execute("SELECT COUNT(*) FROM creator_channels WHERE status='connected'").fetchone()[0]
         tracked_chats = db.execute("SELECT COUNT(*) FROM tracked_chats").fetchone()[0]
         active_tracked_chats = db.execute("SELECT COUNT(*) FROM tracked_chats WHERE bot_is_present=1").fetchone()[0]
