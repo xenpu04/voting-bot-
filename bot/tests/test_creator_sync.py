@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from services.creator_sync import CreatorSyncService
+
+
+@pytest.mark.asyncio
+async def test_participant_vote_snapshot_uses_bot_total_and_monotonic_version(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    captured = []
+
+    async def capture(path, payload, event_id=None):
+        captured.append((path, payload, event_id))
+
+    service.enqueue = capture
+    participant = SimpleNamespace(
+        id="PARTICIPANT-123",
+        version=17,
+        data={"telegram_id": 12345, "votes": 9},
+    )
+
+    await service.enqueue_participant_snapshot("GW-123", participant)
+
+    assert len(captured) == 1
+    path, payload, event_id = captured[0]
+    assert path == "/api/internal/giveaways/GW-123/participant-votes"
+    assert payload["telegram_user_id"] == "12345"
+    assert payload["votes_received"] == 9
+    assert payload["votes_version"] == 17
+    assert payload["event_id"] == event_id
+    assert event_id == "participant-votes:GW-123:PARTICIPANT-123:17"
+
+
+@pytest.mark.asyncio
+async def test_participant_vote_snapshot_skips_invalid_telegram_identity(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    called = False
+
+    async def capture(path, payload, event_id=None):
+        nonlocal called
+        called = True
+
+    service.enqueue = capture
+    participant = SimpleNamespace(
+        id="PARTICIPANT-INVALID",
+        version=2,
+        data={"telegram_id": "not-numeric", "votes": 3},
+    )
+
+    await service.enqueue_participant_snapshot("GW-123", participant)
+
+    assert called is False
