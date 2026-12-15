@@ -274,6 +274,7 @@ async def scan_storage_history(
     storage_history: list[dict[str, Any]] = []
     backup_inventory: list[dict[str, Any]] = []
     manifest_counts: Counter = Counter()
+    parse_errors: list[dict[str, Any]] = []
     history_message_count = 0
 
     async for message in client.iter_messages(storage_entity, reverse=True, wait_time=1):
@@ -293,7 +294,7 @@ async def scan_storage_history(
                 choose_latest_record(latest, record, message_timestamp, conflict_counter=manifest_counts)
             except Exception as exc:
                 manifest_counts["storage_record_parse_failures"] += 1
-                manifest_counts["storage_record_parse_errors"].append({
+                parse_errors.append({
                     "message_id": int(message.id),
                     "error": type(exc).__name__,
                 })
@@ -367,7 +368,7 @@ async def scan_storage_history(
         **dict(manifest_counts),
         "history_messages_scanned": history_message_count,
         "backup_files_count": manifest_counts["backup_files_seen"],
-        "storage_record_parse_errors": manifest_counts.get("storage_record_parse_errors", []),
+        "storage_record_parse_errors": parse_errors,
         "all_sources_complete": (
             manifest_counts["backup_files_seen"] > 0
             and manifest_counts["backup_file_failures"] == 0
