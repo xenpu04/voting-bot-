@@ -77,7 +77,7 @@ from handlers.start import (
     check_membership_callback, ownercheck_cmd,
 )
 from handlers.community import community_action_callback, community_credit_request_callback
-from handlers.chat_tracking import track_my_chat_member
+from handlers.chat_tracking import track_my_chat_member, track_chat_member
 from handlers.giveaway import my_giveaways_cmd
 from handlers.giveaway_wizard import (
     start_wizard, host_channel_selected_callback,
@@ -657,6 +657,8 @@ def build_application() -> Application:
     # Record Bot additions, removals and administrator-right changes in chats.
     # Only MY_CHAT_MEMBER is subscribed here; this is not a member directory.
     app.add_handler(ChatMemberHandler(track_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
+    # Requires the Bot to be an admin in the giveaway channel to receive voter join/leave updates.
+    app.add_handler(ChatMemberHandler(track_chat_member, ChatMemberHandler.CHAT_MEMBER))
 
     # Callback queries (button presses) — routed by action prefix
     app.add_handler(CallbackQueryHandler(owner_panel_callback, pattern=r"^owner_panel$"))
