@@ -135,8 +135,9 @@ async def test_giveaway_projection_carries_authoritative_self_vote_setting(tmp_p
     assert payload["multi_vote_enabled"] is False
 
 
+@pytest.mark.parametrize("status_code", [400, 422])
 @pytest.mark.asyncio
-async def test_creator_outbox_permanently_discards_http_400_without_retry_loop(tmp_path):
+async def test_creator_outbox_permanently_discards_validation_errors_without_retry_loop(tmp_path, status_code):
     service = CreatorSyncService(
         "https://creator.example",
         "test-ingest-key",
@@ -149,7 +150,7 @@ async def test_creator_outbox_permanently_discards_http_400_without_retry_loop(t
 
         async def post(self, *args, **kwargs):
             self.calls += 1
-            return SimpleNamespace(status_code=400)
+            return SimpleNamespace(status_code=status_code)
 
     client = RejectingClient()
     service._client = client
@@ -167,7 +168,7 @@ async def test_creator_outbox_permanently_discards_http_400_without_retry_loop(t
     assert row["sent_at"] is None
     assert row["discarded_at"] is not None
     assert row["attempts"] == 1
-    assert "HTTP 400" in row["last_error"]
+    assert f"HTTP {status_code}" in row["last_error"]
     assert await service.flush_once() == 0
     assert client.calls == 1
 
@@ -200,3 +201,53 @@ async def test_creator_outbox_keeps_http_404_retryable_for_out_of_order_projecti
     assert row["discarded_at"] is None
     assert row["attempts"] == 1
     assert "HTTP 404" in row["last_error"]
+
+
+@pytest.mark.asyncio
+async def test_tracked_chat_projection_skips_private_dm_chats(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    captured = []
+
+    async def capture(path, payload, event_id=None):
+        captured.append((path, payload, event_id))
+
+    service.enqueue = capture
+    private_chat = SimpleNamespace(
+        id="PRIVATE-CHAT-1",
+        version=2,
+        data={"chat_id": "9146523985", "chat_type": "private", "title": "Private chat"},
+    )
+
+    await service.enqueue_tracked_chat(private_chat)
+
+    assert captured == []
+
+
+@pytest.mark.asyncio
+async def test_tracked_chat_projection_keeps_group_channels(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    captured = []
+
+    async def capture(path, payload, event_id=None):
+        captured.append((path, payload, event_id))
+
+    service.enqueue = capture
+    group_chat = SimpleNamespace(
+        id="GROUP-CHAT-1",
+        version=3,
+        data={
+            "chat_id": "-1001234567890",
+            "chat_type": "supergroup",
+            "title": "Zevix Group",
+            "bot_status": "administrator",
+            "bot_is_present": True,
+            "bot_is_admin": True,
+            "last_observed_at": "2026-12-15T13:00:00Z",
+        },
+    )
+
+    await service.enqueue_tracked_chat(group_chat)
+
+    assert len(captured) == 1
+    assert captured[0][0] == "/api/internal/tracked-chats"
+    assert captured[0][1]["chat_type"] == "supergroup"

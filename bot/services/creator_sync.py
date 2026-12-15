@@ -231,13 +231,16 @@ class CreatorSyncService:
         """Project a Bot-observed group/channel and its current Bot permissions."""
         data = rec.data
         chat_id = str(data.get("chat_id") or "")
-        if not chat_id:
+        chat_type = str(data.get("chat_type") or "group")
+        # Creator indexes groups/channels only. Private DM membership updates
+        # are normal Bot user activity and are not tracked-chat resources.
+        if not chat_id or chat_type not in {"group", "supergroup", "channel"}:
             return
         await self.enqueue(
             "/api/internal/tracked-chats",
             {
                 "chat_id": chat_id,
-                "chat_type": str(data.get("chat_type") or "group"),
+                "chat_type": chat_type,
                 "title": str(data.get("title") or chat_id)[:160],
                 "username": data.get("username"),
                 "bot_status": str(data.get("bot_status") or "unknown")[:24],
@@ -362,7 +365,7 @@ class CreatorSyncService:
                     json=json.loads(row["payload"]),
                     headers={"X-ZEVIX-INGEST-KEY": self.ingest_key},
                 )
-                if response.status_code == 400:
+                if response.status_code in {400, 422}:
                     # A deterministic validation/business rejection cannot
                     # recover through retries (for example, a legacy self-vote
                     # event after the campaign policy has changed). Keep the
@@ -373,15 +376,15 @@ class CreatorSyncService:
                         try:
                             db.execute(
                                 "UPDATE creator_outbox SET attempts=attempts+1,discarded_at=?,last_error=? WHERE id=?",
-                                (time.time(), "Creator API HTTP 400 (permanent rejection)", row["id"]),
+                                (time.time(), f"Creator API HTTP {response.status_code} (permanent rejection)", row["id"]),
                             )
                             db.commit()
                         finally:
                             db.close()
                     await asyncio.to_thread(mark_discarded)
                     logger.warning(
-                        "Creator sync event %s permanently rejected (HTTP 400); removed from retry queue",
-                        row["event_id"],
+                        "Creator sync event %s permanently rejected (HTTP %s); removed from retry queue",
+                        row["event_id"], response.status_code,
                     )
                     continue
                 if response.status_code >= 400:
