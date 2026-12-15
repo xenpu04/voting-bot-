@@ -1,11 +1,9 @@
 """
 tests/test_giveaway_host_gating.py
 
-Only a host who has connected a channel they themselves administer can
-create a giveaway there (mega-prompt follow-up: "the person who has added
-the bot in channel can only host giveaway... the person who is not admin
-in the channel cannot host... the bot can host in any channel, for that
-it will ask the user to send the channel details").
+Channel access remains owner-verified; personal channels require Premium.
+Free hosts use the configured shared channel. Premium hosts can link
+channels they administer, and the bot verifies its own posting permissions.
 """
 from __future__ import annotations
 import asyncio
