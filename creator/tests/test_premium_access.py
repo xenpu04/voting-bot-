@@ -92,7 +92,7 @@ def test_premium_user_sees_bot_endpoint_after_owner_grant(monkeypatch):
     from datetime import timedelta
     premium_until = (main.utc_now() + timedelta(days=30)).isoformat()
     with main.db_conn() as db:
-        db.execute("UPDATE creators SET premium_until=? WHERE telegram_user_id=?", (premium_until, "772004"))
+        db.execute("UPDATE creators SET premium_until=?,premium_source='bot' WHERE telegram_user_id=?", (premium_until, "772004"))
     # A fresh Telegram auth response reflects the current entitlement.
     token, creator = login_as(monkeypatch, 772004)
     assert creator["is_premium"] is True
@@ -493,22 +493,22 @@ def test_legacy_logout_endpoint_is_not_present():
 
 
 
-def test_master_owner_can_grant_premium_from_owner_api(monkeypatch):
+def test_creator_owner_api_does_not_create_a_second_premium_entitlement(monkeypatch):
     monkeypatch.setattr(main, "MASTER_OWNER_TG_ID", "773001")
     owner_token, _ = login_as(monkeypatch, 773001)
-    _, target = login_as(monkeypatch, 773002)
+    login_as(monkeypatch, 773002)
 
     response = client.post(
         "/api/master/premium/grant",
         headers={"X-Telegram-InitData": owner_token},
         json={"telegram_user_id": "773002", "days": 45},
     )
-    assert response.status_code == 200, response.text
-    assert response.json()["creator_id"] == target["creator_id"]
+    assert response.status_code == 409
+    assert "Telegram Bot Premium service" in response.json()["detail"]
 
     target_profile = client.get("/api/identity", headers={"X-Telegram-InitData": make_init_data(773002)})
     assert target_profile.status_code == 200
-    assert target_profile.json()["is_premium"] is True
+    assert target_profile.json()["is_premium"] is False
 
 
 def test_non_owner_cannot_grant_premium(monkeypatch):
@@ -600,13 +600,13 @@ def test_owner_can_search_revoke_premium_and_suspend_restore_creator_access(monk
         headers=owner_headers,
         json={"telegram_user_id": "774002", "days": 45},
     )
-    assert grant.status_code == 200, grant.text
+    assert grant.status_code == 409, grant.text
     revoke = client.post(
         "/api/master/premium/revoke",
         headers=owner_headers,
         json={"telegram_user_id": "774002"},
     )
-    assert revoke.status_code == 200, revoke.text
+    assert revoke.status_code == 409, revoke.text
     assert client.get("/api/identity", headers=target_headers).json()["is_premium"] is False
 
     suspend = client.post(
@@ -780,6 +780,64 @@ def test_public_giveaway_preview_only_returns_live_discoverable_giveaways(monkey
         db.execute("UPDATE giveaways SET discoverable=0 WHERE giveaway_id=?", (giveaway_id,))
     private = client.get(f"/api/discovery/giveaways/{giveaway_id}")
     assert private.status_code == 404
+
+
+def test_bot_premium_projection_is_the_shared_mini_app_entitlement(monkeypatch):
+    user_id = 779001
+    token, _ = login_as(monkeypatch, user_id)
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", "test-premium-projection-key")
+    expiry = (main.utc_now() + __import__("datetime").timedelta(days=21)).isoformat()
+    headers = {"X-ZEVIX-INGEST-KEY": "test-premium-projection-key"}
+
+    granted = client.post(
+        f"/api/internal/users/{user_id}/premium",
+        headers=headers,
+        json={
+            "telegram_user_id": str(user_id),
+            "premium_until": expiry,
+            "first_name": "Premium Tester",
+            "username": f"tester{user_id}",
+        },
+    )
+    assert granted.status_code == 200, granted.text
+    fresh = client.get("/api/identity", headers={"X-Telegram-InitData": make_init_data(user_id)})
+    assert fresh.status_code == 200
+    assert fresh.json()["is_premium"] is True
+
+    revoked = client.post(
+        f"/api/internal/users/{user_id}/premium",
+        headers=headers,
+        json={
+            "telegram_user_id": str(user_id),
+            "premium_until": None,
+            "first_name": "Premium Tester",
+            "username": f"tester{user_id}",
+        },
+    )
+    assert revoked.status_code == 200, revoked.text
+    fresh = client.get("/api/identity", headers={"X-Telegram-InitData": make_init_data(user_id)})
+    assert fresh.status_code == 200
+    assert fresh.json()["is_premium"] is False
+
+
+def test_public_discovery_includes_manual_end_and_returns_safe_telegram_links(monkeypatch):
+    _, creator = login_as(monkeypatch, 779101)
+    giveaway_id = "GW-MANUAL-PUBLIC-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    with main.db_conn() as db:
+        db.execute(
+            "UPDATE giveaways SET discoverable=1,ends_at='',max_winners=4 WHERE giveaway_id=?",
+            (giveaway_id,),
+        )
+    preview = client.get(f"/api/discovery/giveaways/{giveaway_id}")
+    assert preview.status_code == 200, preview.text
+    item = preview.json()
+    assert item["join_url"] == f"https://t.me/testbot?start={giveaway_id}"
+    assert item["channel_url"] == "https://t.me/testchannel"
+    assert item["max_winners"] == 4
+    listing = client.get("/api/discovery/giveaways")
+    assert listing.status_code == 200
+    assert any(row["giveaway_id"] == giveaway_id for row in listing.json())
 
 
 def test_authoritative_vote_snapshots_override_raw_vote_count_and_ignore_stale_versions(monkeypatch):
