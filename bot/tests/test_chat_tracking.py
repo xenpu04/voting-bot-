@@ -147,11 +147,25 @@ async def test_voter_leave_deducts_vote_and_rejoin_restores_for_any_host_tier(re
         },
         status="approved",
     )
+    second_contestant = await records.save(
+        "PARTICIPANT",
+        {
+            "giveaway_id": "giveaway-membership-test",
+            "telegram_id": contestant_id + 1,
+            "votes": 0,
+            "name": "Second Contestant",
+        },
+        status="approved",
+    )
     vote_service = VoteService(records, audit)
     vote = await vote_service.cast_vote(
         "giveaway-membership-test", participant.id, voter_id=voter_id, voter_name="Voter"
     )
+    second_vote = await vote_service.cast_vote(
+        "giveaway-membership-test", second_contestant.id, voter_id=voter_id, voter_name="Voter"
+    )
     assert (await records.get(participant.id)).data["votes"] == 1
+    assert (await records.get(second_contestant.id)).data["votes"] == 1
 
     current_membership = {"voting_channel": "left"}
 
@@ -178,13 +192,15 @@ async def test_voter_leave_deducts_vote_and_rejoin_restores_for_any_host_tier(re
     deducted = await records.get(vote.id)
     assert deducted.status == "deducted"
     assert (await records.get(participant.id)).data["votes"] == 0
-    assert contestant_service.refreshed == [participant.id]
+    assert (await records.get(second_contestant.id)).data["votes"] == 0
+    assert contestant_service.refreshed == [participant.id, second_contestant.id]
 
     # Repeated leave notifications / polling are idempotent.
     await track_chat_member(
         make_member_update(voting_channel_id, voter_id, "member", "left"), context
     )
     assert (await records.get(participant.id)).data["votes"] == 0
+    assert (await records.get(second_contestant.id)).data["votes"] == 0
 
     current_membership["voting_channel"] = "member"
     await track_chat_member(
@@ -193,6 +209,10 @@ async def test_voter_leave_deducts_vote_and_rejoin_restores_for_any_host_tier(re
     restored = await records.get(vote.id)
     assert restored.status == "valid"
     assert (await records.get(participant.id)).data["votes"] == 1
-    assert contestant_service.refreshed == [participant.id, participant.id]
+    assert (await records.get(second_contestant.id)).data["votes"] == 1
+    assert (await records.get(second_vote.id)).status == "valid"
+    assert contestant_service.refreshed == [
+        participant.id, second_contestant.id, participant.id, second_contestant.id
+    ]
     assert any("Vote deducted" in message for _chat_id, message in fake_bot.sent)
     assert any("Vote restored" in message for _chat_id, message in fake_bot.sent)
