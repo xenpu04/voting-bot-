@@ -68,6 +68,7 @@ async def _show_vote_membership_gate(
         text = (
             "🔒 <b>MEMBERSHIP CHECK UNAVAILABLE</b>\n\n"
             "Telegram could not verify your membership. No vote was counted. "
+            "The Bot must be an administrator in every required channel to verify members. "
             "Tap Check Membership to retry."
         )
     await message.reply_text(
