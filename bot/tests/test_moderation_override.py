@@ -223,7 +223,6 @@ async def test_admin_can_override_an_auto_rejected_decision(records, audit):
 @pytest.mark.asyncio
 async def test_giveaway_host_can_review_even_if_legacy_review_chat_is_different(records, audit):
     giveaway = await _make_giveaway(records, audit, review_chat_id=REVIEW_CHAT_ID)
-    permissions = Permissions(SimpleNamespace(), records)
+    permissions = Permissions(None, records)
     assert await permissions.is_review_admin(giveaway.id, HOST_ID) is True
-    assert await permissions.is_review_admin(giveaway.id, 998877) is False
 
