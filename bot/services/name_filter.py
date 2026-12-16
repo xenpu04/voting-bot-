@@ -188,6 +188,73 @@ class NameFilter:
         return _looks_like_link_or_contact(name)
 
     @staticmethod
+    def _submitted_entry_field(text: str) -> str:
+        """Extract the actual public entry name from labelled identity context."""
+        for line in str(text or "").splitlines():
+            match = re.match(r"(?i)^submitted entry name\s*:\s*(.*)$", line.strip())
+            if match:
+                return match.group(1).strip()
+        return str(text or "").strip()
+
+    def is_plain_display_name(self, text: str) -> bool:
+        """Recognize a conservative, unambiguous personal-name shape offline.
+
+        This is only a fast path after URL, reserved-name, severe-rule and
+        ambiguous-rule checks have run. It is not a semantic substitute for
+        AI review of unusual, promotional, numeric or symbol-heavy names.
+        """
+        value = _strip_invisible(unicodedata.normalize("NFKC", self._submitted_entry_field(text)))
+        value = " ".join(value.split())
+        if not 2 <= len(value) <= 64:
+            return False
+        tokens = value.split(" ")
+        if not 1 <= len(tokens) <= 4:
+            return False
+        allowed_punctuation = {"'", "’", "ʼ", "-", ".", "·"}
+        total_letters = 0
+        saw_cased_latin = False
+        cased_tokens: list[str] = []
+        for token in tokens:
+            if not token or token[0] in allowed_punctuation or token[-1] in allowed_punctuation:
+                return False
+            token_letters = 0
+            previous_punctuation = False
+            for char in token:
+                category = unicodedata.category(char)
+                if category.startswith("L"):
+                    token_letters += 1
+                    if char.lower() != char.upper():
+                        saw_cased_latin = True
+                    previous_punctuation = False
+                elif category.startswith("M"):
+                    if token_letters == 0:
+                        return False
+                    previous_punctuation = False
+                elif char in allowed_punctuation:
+                    if previous_punctuation:
+                        return False
+                    previous_punctuation = True
+                else:
+                    return False
+            if token_letters == 0 or previous_punctuation:
+                return False
+            total_letters += token_letters
+            cased_tokens.append(token)
+        if total_letters < 2:
+            return False
+        # In cased scripts, accept familiar title-cased name tokens but not
+        # camelCase phrases or all-lowercase ordinary-word combinations.
+        # Case-less writing systems remain supported.
+        if saw_cased_latin:
+            for token in cased_tokens:
+                letters = "".join(ch for ch in token if unicodedata.category(ch).startswith("L"))
+                if not letters:
+                    return False
+                if not letters[0].isupper() or any(ch.isupper() for ch in letters[1:]):
+                    return False
+        return True
+
+    @staticmethod
     def _identity_fields(text: str) -> list[str]:
         fields = []
         for line in str(text or "").splitlines():

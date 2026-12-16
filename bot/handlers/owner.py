@@ -7,6 +7,7 @@ never username/display-name/claims.
 from __future__ import annotations
 import asyncio
 import tempfile
+import time
 from pathlib import Path
 from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import ContextTypes
@@ -83,7 +84,9 @@ HELP = (
     "<code>/admin security</code> — recent security/admin events\n"
     "<code>/admin review</code> — moderation review queue\n"
     "<code>/admin analytics [days]</code> — cross-giveaway analytics\n"
-    "<code>/admin health</code> — VPS health metrics\n"
+    "<code>/admin health</code> — VPS health metrics (container CPU-aware)\n"
+    "<code>/admin chats</code> — re-check known chat IDs\n"
+    "<code>/admin broadcast</code> — inspect DM audience and skipped users\n"
     "<code>/admin backup [now]</code> — encrypted backup status/create\n"
     "<code>/admin maintenance on|off</code> — pause new setup; live giveaways continue\n"
     "<code>/broadcast</code> — reply to any message with this to DM-copy "
@@ -519,8 +522,8 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # User bans and Premium entitlements are main-Owner operations only.
     # Other delegated Bot Admins retain the operational tools, not account
     # punishment or entitlement authority.
-    if sub in {"user", "ban", "unban", "premium"} and not permissions.is_owner(update.effective_user.id):
-        await update.message.reply_text("❌ Only the main Owner can manage user access and Premium.")
+    if sub in {"user", "ban", "unban", "premium", "chats", "broadcast"} and not permissions.is_owner(update.effective_user.id):
+        await update.message.reply_text("❌ Only the main Owner can use this operation.")
         return
 
     if sub in {"user", "ban", "unban"}:
@@ -557,6 +560,10 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _analytics_dashboard(update, context, rest)
     elif sub == "health":
         await _health_dashboard(update, context)
+    elif sub == "chats":
+        await _admin_chats(update, context)
+    elif sub == "broadcast":
+        await _admin_broadcast_audience(update, context)
     elif sub == "backup":
         await _backup_dashboard(update, context, rest)
     elif sub == "maintenance":
@@ -1308,11 +1315,90 @@ async def _health_dashboard(update, context):
         f"Memory used: <b>{memory}</b>",
         f"Disk used: <b>{metrics['disk_percent']}%</b>",
         f"Disk free: <b>{metrics['disk_free_bytes'] // (1024 ** 3)} GiB</b>",
-        f"Load per CPU core: <b>{load}</b>",
-        f"CPU cores: <b>{metrics['cpu_count']}</b>",
+        f"Load per effective CPU (5m): <b>{load}</b>",
+        f"Load per effective CPU (1m): <b>{metrics.get('load_1m_per_core', 'n/a')}</b>",
+        f"Effective CPU capacity: <b>{metrics.get('effective_cpu_capacity', metrics['cpu_count'])}</b>",
+        f"Host-visible CPU count: <b>{metrics['cpu_count']}</b>",
         f"Alerts: <b>{', '.join(metrics['alerts']) if metrics['alerts'] else 'none'}</b>",
     ]
     await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+
+
+async def _admin_chats(update, context):
+    """Re-check every chat ID already known from tracked chats, channels or giveaways."""
+    from handlers.chat_tracking import refresh_known_chat_inventory
+
+    rows = await refresh_known_chat_inventory(context.bot, context.bot_data["records"])
+    if not rows:
+        await update.message.reply_text(
+            "📡 <b>KNOWN CHAT INVENTORY</b>\n\nNo chat IDs are recorded yet. "
+            "The Bot API cannot enumerate chats it joined before tracking was enabled.",
+            parse_mode="HTML",
+        )
+        return
+    lines = [
+        "📡 <b>KNOWN CHAT INVENTORY</b>",
+        f"Re-checked known IDs: <b>{len(rows)}</b>",
+        "<i>Only IDs already present in ZEVIX records can be checked.</i>", "",
+    ]
+    for row in rows[:40]:
+        state = row["bot_status"] if row["inventory_status"] == "verified" else "unverified · API lookup failed"
+        lines.append(
+            f"• <b>{esc(row['title'])}</b> ({esc(row['chat_type'])})\n"
+            f"  ID: <code>{esc(row['chat_id'])}</code> · Bot: <code>{esc(state)}</code>\n"
+            f"  Source: {esc(', '.join(row['source_types']))}"
+        )
+    if len(rows) > 40:
+        lines.append(f"\n…and {len(rows) - 40} more known chats.")
+    lines.append(
+        "\nTelegram does not provide a list of every past chat. "
+        "Unknown pre-tracking chats require an older backup or their chat IDs."
+    )
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+def _broadcast_audience(users):
+    """Return one current, DM-eligible record per user plus accurate skip counts."""
+    latest: dict[int, object] = {}
+    for record in users:
+        try:
+            uid = int(record.data.get("user_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if uid <= 0:
+            continue
+        previous = latest.get(uid)
+        if previous is None or record.created_at >= previous.created_at:
+            latest[uid] = record
+    eligible, opted_out, unreachable = [], 0, 0
+    for _uid, record in sorted(latest.items()):
+        if record.data.get("broadcast_opt_out"):
+            opted_out += 1
+        elif record.data.get("broadcast_unreachable"):
+            unreachable += 1
+        else:
+            eligible.append(record)
+    return eligible, {
+        "recorded": len(latest), "eligible": len(eligible),
+        "opted_out": opted_out, "unreachable": unreachable,
+    }
+
+
+async def _admin_broadcast_audience(update, context):
+    users = await context.bot_data["records"].list("BOT_USER")
+    _eligible, counts = _broadcast_audience(users)
+    await update.message.reply_text(
+        "📢 <b>BROADCAST AUDIENCE</b>\n\n"
+        f"Recorded private /start users: <b>{counts['recorded']}</b>\n"
+        f"Currently eligible: <b>{counts['eligible']}</b>\n"
+        f"Opted out: <b>{counts['opted_out']}</b>\n"
+        f"Blocked/unreachable (persistently skipped): <b>{counts['unreachable']}</b>\n\n"
+        "Only private chats that have started the Bot are tracked. If older audience records are missing, "
+        "restore the older valid backup; Telegram cannot enumerate missing users.",
+        parse_mode="HTML",
+    )
 
 
 async def _backup_dashboard(update, context, rest):
@@ -1676,93 +1762,107 @@ async def handle_payment_qr_photo(update: Update, context: ContextTypes.DEFAULT_
 
 
 # ----------------------------------------------------------------------
-# Broadcast — reply to any message with /broadcast (or /boadcast) to
-# DM-copy it to every user who has ever /start'd the bot (see
-# handlers/start.py:_track_bot_user for how that list is built).
+# Broadcast — private-chat users who have not blocked/opted out.
 # ----------------------------------------------------------------------
-_BROADCAST_SEND_DELAY = 0.05  # ~20 msg/s — comfortably under Telegram's
-                               # bot-wide ~30 msg/s cap, leaving headroom
-                               # for whatever else the bot is doing.
+_BROADCAST_SEND_DELAY = 0.05
 
 
 async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != CONFIG.owner_id:
-        # Do not reveal that /broadcast exists differently for non-owners.
         await update.message.reply_text("❌ Unknown command.")
         return
-
     target = update.message.reply_to_message
     if target is None:
         await update.message.reply_text(
-            "📢 Send (or forward) whatever you want to broadcast as a normal "
-            "message first, then reply to THAT message with /broadcast.\n\n"
-            "It gets copied — text, photo, video, whatever it is — into a "
-            "private DM to everyone who has ever started this bot. Never "
-            "posted to any group or channel."
+            "📢 Send or forward the content first, then reply to it with /broadcast.\n\n"
+            "Only users who started the Bot in a private chat and have not opted out "
+            "or been marked blocked/unreachable will receive it."
         )
         return
 
     records = context.bot_data["records"]
     audit: AuditService = context.bot_data["audit_service"]
-
     users = await records.list("BOT_USER")
-    user_ids = sorted({u.data["user_id"] for u in users if u.data.get("user_id")})
-    if not user_ids:
-        await update.message.reply_text("No recorded users to broadcast to yet — nobody has started the bot.")
+    targets, audience = _broadcast_audience(users)
+    if not targets:
+        await update.message.reply_text(
+            "No eligible recipients. "
+            f"Recorded: {audience['recorded']} · opted out: {audience['opted_out']} · "
+            f"blocked/unreachable: {audience['unreachable']}."
+        )
         return
 
-    status = await update.message.reply_text(f"📢 Broadcasting to {len(user_ids)} user(s)... 0 sent so far.")
-
-    sent = 0
-    blocked = 0
-    other_failed = 0
-    for i, uid in enumerate(user_ids, start=1):
-        for attempt in range(2):  # one retry, only for a rate-limit backoff
+    status = await update.message.reply_text(
+        f"📢 Broadcasting to {len(targets)} eligible user(s)... 0 delivered."
+    )
+    sent = newly_unreachable = other_failed = 0
+    for index, record in enumerate(targets, start=1):
+        uid = int(record.data["user_id"])
+        delivered = False
+        last_error = ""
+        for attempt in range(2):
             try:
                 await context.bot.copy_message(
-                    chat_id=uid,
-                    from_chat_id=target.chat_id,
-                    message_id=target.message_id,
+                    chat_id=uid, from_chat_id=target.chat_id, message_id=target.message_id,
                 )
-                sent += 1
+                delivered = True
                 break
-            except RetryAfter as e:
-                await asyncio.sleep(e.retry_after + 0.5)
-                continue
+            except RetryAfter as exc:
+                if attempt == 0:
+                    await asyncio.sleep(float(exc.retry_after) + 0.5)
+                    continue
+                last_error = "rate_limited_after_retry"
             except Forbidden:
-                # User blocked the bot, deleted their account, or never
-                # actually opened a private chat with it (e.g. only ever
-                # hit /start inside a group) — Telegram refuses to let a
-                # bot DM-initiate to that user. Expected and common at
-                # scale; just skip them, never raise.
-                blocked += 1
+                last_error = "forbidden_unreachable"
+                await records.update(record.id, data={
+                    "broadcast_unreachable": True,
+                    "broadcast_unreachable_at": time.time(),
+                    "broadcast_last_error": last_error,
+                })
+                newly_unreachable += 1
                 break
             except BadRequest:
+                last_error = "bad_request"
                 other_failed += 1
                 break
-            except TelegramError:
+            except TelegramError as exc:
+                last_error = type(exc).__name__
                 other_failed += 1
                 break
+        if delivered:
+            sent += 1
+            await records.update(record.id, data={
+                "last_broadcast_sent_at": time.time(), "broadcast_last_error": "",
+            })
+        elif last_error == "rate_limited_after_retry":
+            other_failed += 1
+            await records.update(record.id, data={"broadcast_last_error": last_error})
 
-        if i % 25 == 0 or i == len(user_ids):
+        if index % 25 == 0 or index == len(targets):
             try:
                 await status.edit_text(
-                    f"📢 Broadcasting to {len(user_ids)} user(s)... {sent} sent so far ({i}/{len(user_ids)})."
+                    f"📢 Broadcasting... {sent} delivered · {index}/{len(targets)} processed."
                 )
             except TelegramError:
-                pass  # "message not modified" or similar — never fatal to the broadcast itself
-
+                pass
         await asyncio.sleep(_BROADCAST_SEND_DELAY)
 
     await status.edit_text(
         "📢 <b>BROADCAST COMPLETE</b>\n\n"
         f"✅ Delivered: {sent}\n"
-        f"🚫 Blocked/unreachable: {blocked}\n"
+        f"🚫 Newly blocked/unreachable: {newly_unreachable}\n"
+        f"⏭ Previously blocked/unreachable skipped: {audience['unreachable']}\n"
+        f"🔕 Opted out skipped: {audience['opted_out']}\n"
         f"❌ Other failures: {other_failed}\n"
-        f"👥 Total recorded users: {len(user_ids)}",
+        f"👥 Eligible at start: {len(targets)}",
         parse_mode="HTML",
     )
     await audit.log(
         "broadcast_sent", update.effective_user.id,
-        details={"sent": sent, "blocked": blocked, "other_failed": other_failed, "total": len(user_ids)},
+        details={
+            "sent": sent, "newly_unreachable": newly_unreachable,
+            "skipped_unreachable": audience["unreachable"],
+            "opted_out": audience["opted_out"], "other_failed": other_failed,
+            "total_eligible": len(targets),
+        },
     )

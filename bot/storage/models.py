@@ -11,6 +11,8 @@ from typing import Any
 
 RECORD_TYPES = {
     "USER",
+    "BOT_USER",
+    "TRACKED_CHAT",
     "USER_BAN",
     "GIVEAWAY",
     "PARTICIPANT",
