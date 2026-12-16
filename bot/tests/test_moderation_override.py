@@ -5,6 +5,7 @@ now posts a review card with live buttons, and admins can override ANY
 prior decision — not just ones that were originally "pending_review".
 """
 from __future__ import annotations
+from types import SimpleNamespace
 import pytest
 from services.giveaway_service import GiveawayService
 from services.participant_service import ParticipantService
