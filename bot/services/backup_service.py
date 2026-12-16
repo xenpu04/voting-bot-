@@ -127,17 +127,34 @@ class BackupService:
             except OSError as exc:
                 logger.warning("Could not prune old backup %s: %s", old.name, exc)
 
-    def restore_backup(self, backup_path: str, *, overwrite: bool = False) -> dict[str, Any]:
-        """Decrypt and validate a backup, preserving the current snapshot first."""
+    def decrypt_backup_bytes(self, backup_path: str) -> bytes:
+        """Decrypt a Fernet file and return its original bytes without side effects."""
         if self._fernet is None:
             raise BackupConfigurationError(self.disabled_reason or "Encrypted backup is disabled")
-        source = Path(backup_path)
-        encrypted = source.read_bytes()
+        encrypted = Path(backup_path).read_bytes()
         try:
-            raw = self._fernet.decrypt(encrypted)
+            return self._fernet.decrypt(encrypted)
         except InvalidToken as exc:
             raise ValueError("Backup could not be decrypted; check the backup key") from exc
-        payload = json.loads(raw.decode("utf-8"))
+
+    def decrypt_backup_payload(self, backup_path: str) -> dict[str, Any]:
+        """Decrypt and validate a snapshot without mutating the live snapshot."""
+        raw = self.decrypt_backup_bytes(backup_path)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Decrypted backup is not valid UTF-8 JSON") from exc
+        if not isinstance(payload, dict) or not isinstance(payload.get("records"), dict):
+            raise ValueError("Decrypted backup has an invalid snapshot structure")
+        return payload
+
+    def restore_backup(self, backup_path: str, *, overwrite: bool = False) -> dict[str, Any]:
+        """Decrypt and validate a backup, preserving the current snapshot first."""
+        raw = self.decrypt_backup_bytes(backup_path)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Decrypted backup is not valid UTF-8 JSON") from exc
         if not isinstance(payload, dict) or not isinstance(payload.get("records"), dict):
             raise ValueError("Decrypted backup has an invalid snapshot structure")
 

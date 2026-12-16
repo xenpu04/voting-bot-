@@ -6,6 +6,14 @@ never username/display-name/claims.
 """
 from __future__ import annotations
 import asyncio
+import base64
+import gzip
+import hashlib
+import io
+import os
+import json
+import re
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -17,6 +25,7 @@ from services.premium_service import PremiumService
 from services.analytics import AnalyticsService
 from services.audit_service import AuditService
 from services.voter_lookup_service import VoterLookupService
+from services.channel_inventory import inspect_known_channels
 from security.permissions import Permissions
 from security.validation import validate_telegram_id
 from security.callbacks import decode
@@ -56,6 +65,7 @@ HELP = (
     "<code>/admin filter view|add &lt;term&gt;|remove &lt;term&gt;</code>\n"
     "<code>/admin moderation</code> — list channel post-scanning status\n"
     "<code>/admin moderation &lt;bootstrap|chat_id|@handle&gt; on|off</code>\n"
+    "<code>/admin channels</code> — check live membership in all known chats (main Owner only)\n"
     "<code>/admin premiumemoji</code> — turn premium custom emoji on/off\n"
     "<code>/admin rewards</code> — view reward settings (main Owner only)\n"
     "<code>/admin rewards daily &lt;amount|on|off&gt;</code>\n"
@@ -94,6 +104,301 @@ HELP = (
 )
 
 
+async def _read_limited_gzip(raw: bytes, *, limit_bytes: int = 512 * 1024 * 1024) -> bytes:
+    with gzip.GzipFile(fileobj=io.BytesIO(raw), mode="rb") as handle:
+        result = handle.read(limit_bytes + 1)
+        if len(result) > limit_bytes or handle.read(1):
+            raise ValueError("The compressed legacy archive expands beyond the import safety limit")
+        return result
+
+
+async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Collect multipart ciphertext and merge one fully validated legacy bundle."""
+    message = update.effective_message
+    user = update.effective_user
+    if message is None or user is None or message.document is None:
+        return
+    permissions: Permissions | None = context.bot_data.get("permissions")
+    if permissions is None or not permissions.is_owner(user.id) or message.chat.type != "private":
+        return
+
+    document = message.document
+    filename = Path(document.file_name or "").name
+    match = re.fullmatch(r"zevix_bulk_merge_([a-f0-9]{12})\.part(\d{4})-of-(\d{4})", filename)
+    if not match:
+        await message.reply_text(
+            "❌ Expected a ZEVIX bulk recovery part named "
+            "<code>zevix_bulk_merge_&lt;id&gt;.part0001-of-000N</code>.",
+            parse_mode="HTML",
+        )
+        return
+
+    bundle_id, part_index_text, total_text = match.groups()
+    part_index, total_parts = int(part_index_text), int(total_text)
+    if not (1 <= part_index <= total_parts <= 1000):
+        await message.reply_text("❌ Invalid bulk recovery part numbering. No data was changed.")
+        return
+
+    max_part_bytes = 18 * 1024 * 1024
+    if document.file_size is not None and document.file_size > max_part_bytes:
+        await message.reply_text("❌ This part is over the supported 18 MiB limit. No data was changed.")
+        return
+
+    backup = context.bot_data.get("backup_service")
+    records = context.bot_data.get("records")
+    storage = getattr(records, "storage", None)
+    if backup is None or not backup.enabled or storage is None:
+        await message.reply_text("❌ Encrypted merge is unavailable; no records were changed.")
+        return
+
+    backup_root = Path(backup.backup_dir)
+    incoming_dir = backup_root / "legacy-imports"
+    bundle_dir = incoming_dir / bundle_id
+    incoming_dir.mkdir(parents=True, exist_ok=True)
+    incoming_dir.chmod(0o700)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    bundle_dir.chmod(0o700)
+    completed_path = bundle_dir / "completed.json"
+    if completed_path.exists():
+        await message.reply_text("✅ This recovery bundle has already been imported. No duplicate merge was run.")
+        return
+
+    part_path = bundle_dir / f"part_{part_index:04d}.bin"
+    metadata_path = bundle_dir / "parts.json"
+    try:
+        remote = await context.bot.get_file(document.file_id)
+        remote_size = getattr(remote, "file_size", None)
+        if remote_size is not None and remote_size > max_part_bytes:
+            raise ValueError("Telegram reports this part is over 18 MiB")
+        temp_path = bundle_dir / f"part_{part_index:04d}.download.tmp"
+        await remote.download_to_drive(custom_path=str(temp_path))
+        temp_path.chmod(0o600)
+        part_bytes = temp_path.read_bytes()
+        part_hash = hashlib.sha256(part_bytes).hexdigest()
+
+        if metadata_path.exists():
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if int(metadata.get("total_parts", 0)) != total_parts:
+                raise ValueError("This bundle ID was previously used with a different part count")
+        else:
+            metadata = {
+                "bundle_id": bundle_id,
+                "total_parts": total_parts,
+                "owner_id": int(user.id),
+                "received": {},
+                "created_at": time.time(),
+            }
+
+        if int(metadata.get("owner_id", 0)) != int(user.id):
+            raise ValueError("Bundle part owner does not match the original sender")
+
+        received = metadata.setdefault("received", {})
+        existing = received.get(str(part_index))
+        if existing:
+            if existing.get("sha256") != part_hash:
+                raise ValueError("A different file was already stored for this part number")
+            temp_path.unlink(missing_ok=True)
+        else:
+            os.replace(temp_path, part_path)
+            received[str(part_index)] = {
+                "sha256": part_hash,
+                "bytes": len(part_bytes),
+            }
+
+        metadata_tmp = metadata_path.with_suffix(".json.tmp")
+        metadata_tmp.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+        metadata_tmp.chmod(0o600)
+        os.replace(metadata_tmp, metadata_path)
+
+        received_count = len(received)
+        if received_count < total_parts:
+            missing = [
+                str(index).zfill(4)
+                for index in range(1, total_parts + 1)
+                if str(index) not in received
+            ]
+            await message.reply_text(
+                f"📦 Recovery part saved: <b>{received_count}/{total_parts}</b>. "
+                f"Missing part(s): <code>{', '.join(missing[:20])}</code>."
+                + (" …" if len(missing) > 20 else "")
+                + "\nSend the remaining parts; no live records have been changed.",
+                parse_mode="HTML",
+            )
+            return
+
+        combined_path = bundle_dir / f"zevix_bulk_merge_{bundle_id}.fernet"
+        total_bytes = sum(int(row.get("bytes", 0)) for row in received.values())
+        if total_bytes <= 0 or total_bytes > 512 * 1024 * 1024:
+            raise ValueError("Combined recovery bundle is empty or exceeds the 512 MiB safety limit")
+        free_before_assembly = shutil.disk_usage(backup_root).free
+        if free_before_assembly < total_bytes + 32 * 1024 * 1024:
+            raise ValueError("Not enough free runtime-volume space to assemble the bundle safely")
+        with open(combined_path.with_suffix(".fernet.tmp"), "wb") as output:
+            for index in range(1, total_parts + 1):
+                source = bundle_dir / f"part_{index:04d}.bin"
+                metadata_entry = received.get(str(index))
+                if not source.exists() or not isinstance(metadata_entry, dict):
+                    raise ValueError(f"Part {index}/{total_parts} is missing from the local recovery folder")
+                digest = hashlib.sha256()
+                byte_count = 0
+                with open(source, "rb") as part:
+                    while True:
+                        block = part.read(1024 * 1024)
+                        if not block:
+                            break
+                        digest.update(block)
+                        byte_count += len(block)
+                        output.write(block)
+                if digest.hexdigest() != metadata_entry.get("sha256") or byte_count != int(metadata_entry.get("bytes", -1)):
+                    raise ValueError(f"Part {index}/{total_parts} failed its stored SHA-256/size check")
+            output.flush()
+            os.fsync(output.fileno())
+        combined_path.with_suffix(".fernet.tmp").chmod(0o600)
+        os.replace(combined_path.with_suffix(".fernet.tmp"), combined_path)
+        payload = backup.decrypt_backup_payload(str(combined_path))
+
+        if payload.get("format") != "zevix_bulk_merge_v1":
+            raise ValueError("Unsupported bulk-merge bundle format")
+        manifest = payload.get("manifest")
+        if not isinstance(manifest, dict) or manifest.get("all_sources_complete") is not True:
+            raise ValueError("The recovery scanner did not verify every source file/message")
+        backup_count = int(manifest.get("backup_files_count", 0))
+        backup_inventory = manifest.get("backup_files")
+        if not isinstance(backup_inventory, list) or len(backup_inventory) != backup_count:
+            raise ValueError("The backup file inventory does not match the manifest count")
+        if backup_count < 1 or int(manifest.get("backup_file_failures", 0)):
+            raise ValueError("The bundle reports missing, corrupt or incompatible backup files")
+        if int(manifest.get("backup_files_validated", 0)) != backup_count:
+            raise ValueError("The number of validated backup files does not match the inventory")
+        if any(not isinstance(row, dict) or row.get("status") != "DECRYPTED_AND_VALIDATED" for row in backup_inventory):
+            raise ValueError("At least one backup is not marked DECRYPTED_AND_VALIDATED")
+        if int(manifest.get("storage_record_parse_failures", 0)) != 0:
+            raise ValueError("At least one STORAGE_RECORD message failed parsing")
+
+        records_blob = base64.b64decode(payload.get("records_gzip_b64", ""), validate=True)
+        history_blob = base64.b64decode(payload.get("history_gzip_b64", ""), validate=True)
+        records_raw = await _read_limited_gzip(records_blob)
+        history_raw = await _read_limited_gzip(history_blob)
+        incoming_records = json.loads(records_raw.decode("utf-8"))
+        history = json.loads(history_raw.decode("utf-8"))
+        if not isinstance(incoming_records, dict):
+            raise ValueError("The compressed record index is not an object")
+        if not isinstance(history, dict):
+            raise ValueError("The historical audit archive is not an object")
+        snapshot_versions = history.get("snapshot_record_versions")
+        storage_messages = history.get("storage_record_messages")
+        if not isinstance(snapshot_versions, list) or not isinstance(storage_messages, list):
+            raise ValueError("The historical version archive is incomplete")
+        if len(storage_messages) != int(manifest.get("storage_record_messages", 0)):
+            raise ValueError("The number of parsed STORAGE_RECORD messages does not match the manifest")
+        if len(snapshot_versions) != int(manifest.get("history_snapshot_record_versions", 0)):
+            raise ValueError("The number of snapshot versions does not match the manifest")
+
+        channel_inventory = payload.get("channel_inventory")
+        if not isinstance(channel_inventory, list):
+            raise ValueError("The account channel inventory is missing or malformed")
+        if len(channel_inventory) != int(manifest.get("channel_dialogs_scanned", -1)):
+            raise ValueError("The channel inventory count does not match the manifest")
+        if len(incoming_records) != int(manifest.get("merged_record_count", -1)):
+            raise ValueError("The merged record count does not match the manifest")
+
+        # Persist audit evidence first; it does not touch the live database.
+        stamp = int(time.time())
+        manifest_path = backup_root / f"legacy-migration-{stamp}.json"
+        history_path = incoming_dir / f"legacy-history-{bundle_id}.json.gz"
+        channels_path = incoming_dir / f"legacy-channels-{bundle_id}.json"
+        required_archive_bytes = len(history_blob) + len(
+            json.dumps(channel_inventory, ensure_ascii=False, default=str).encode("utf-8")
+        ) + len(json.dumps(manifest, ensure_ascii=False, default=str).encode("utf-8")) + 16 * 1024 * 1024
+        if shutil.disk_usage(backup_root).free < required_archive_bytes:
+            raise ValueError("Not enough free runtime-volume space to preserve all recovery history safely")
+        manifest_tmp = manifest_path.with_suffix(".json.tmp")
+        manifest_tmp.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        manifest_tmp.chmod(0o600)
+        os.replace(manifest_tmp, manifest_path)
+        history_tmp = history_path.with_suffix(".json.gz.tmp")
+        history_tmp.write_bytes(history_blob)
+        history_tmp.chmod(0o600)
+        os.replace(history_tmp, history_path)
+        channels_tmp = channels_path.with_suffix(".json.tmp")
+        channels_tmp.write_text(
+            json.dumps(channel_inventory, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        channels_tmp.chmod(0o600)
+        os.replace(channels_tmp, channels_path)
+
+        merge_result = await storage.merge_snapshot_records(incoming_records)
+        completion = {
+            "bundle_id": bundle_id,
+            "filename": filename,
+            "owner_id": int(user.id),
+            "completed_at": time.time(),
+            "manifest_file": str(manifest_path.name),
+            "history_archive": str(history_path.name),
+            "channel_inventory_archive": str(channels_path.name),
+            "merge_result": merge_result,
+        }
+        completed_tmp = completed_path.with_suffix(".json.tmp")
+        completed_tmp.write_text(json.dumps(completion, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        completed_tmp.chmod(0o600)
+        os.replace(completed_tmp, completed_path)
+
+        # The source backup files are already preserved on the owner's PC.
+        # Keep only the merged audit archive, manifest, channel report and
+        # completion marker on Railway; remove temporary transport parts.
+        for temporary in bundle_dir.glob("part_*.bin"):
+            temporary.unlink(missing_ok=True)
+        combined_path.unlink(missing_ok=True)
+        context.user_data.pop("awaiting_bulk_backup_merge", None)
+        audit_warning = ""
+        audit = context.bot_data.get("audit_service")
+        if audit is not None:
+            try:
+                await audit.log(
+                    "legacy_bulk_backup_merged",
+                    user.id,
+                    details={
+                        "bundle_id": bundle_id,
+                        "backup_files": backup_count,
+                        "storage_record_messages": int(manifest.get("storage_record_messages", 0)),
+                        "source_records": int(merge_result.get("source_records", 0)),
+                        "added": int(merge_result.get("added", 0)),
+                        "updated": int(merge_result.get("updated", 0)),
+                    },
+                )
+            except Exception:
+                audit_warning = "\n<i>Audit mirror logging failed; the local merge itself completed.</i>"
+
+        channel_counts = manifest.get("channel_membership_counts", {})
+        await message.reply_text(
+            "✅ <b>LEGACY BULK MERGE COMPLETE</b>\n\n"
+            f"Encrypted backup files validated: <b>{backup_count}</b>\n"
+            f"STORAGE_RECORD messages preserved: <b>{len(storage_messages)}</b>\n"
+            f"Snapshot record versions archived: <b>{len(snapshot_versions)}</b>\n"
+            f"Unique/latest records considered: <b>{len(incoming_records)}</b>\n"
+            f"Records added: <b>{int(merge_result.get('added', 0))}</b>\n"
+            f"Records updated: <b>{int(merge_result.get('updated', 0))}</b>\n"
+            f"Current active-giveaway records protected: <b>{int(merge_result.get('protected_active_giveaway_records', 0))}</b>\n"
+            f"Old active giveaways archived (not resumed): <b>{int(merge_result.get('archived_legacy_active_giveaways', 0))}</b>\n"
+            f"Bot-present channels/groups discovered: <b>{int(manifest.get('confirmed_bot_present_channels', 0))}</b> "
+            f"(admin {int(channel_counts.get('ADMIN', 0))}, member {int(channel_counts.get('MEMBER', 0))})\n\n"
+            "Previous Railway snapshot preserved. Full historical versions retained in the compressed archive on the runtime volume."
+            f"{audit_warning}",
+            parse_mode="HTML",
+        )
+    except Exception as exc:
+        await message.reply_text(
+            "❌ Bulk merge refused/failed safely: "
+            f"<code>{esc(type(exc).__name__)}</code>. "
+            "The live Railway snapshot was not replaced. Parts are retained for diagnosis; fix the source issue before retrying.",
+            parse_mode="HTML",
+        )
+
+
 async def restore_backup_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Owner-only import of an encrypted snapshot forwarded from the configured storage chat.
 
@@ -104,6 +409,9 @@ async def restore_backup_document(update: Update, context: ContextTypes.DEFAULT_
     message = update.effective_message
     user = update.effective_user
     if message is None or user is None or message.document is None:
+        return
+    if context.user_data.get("awaiting_bulk_backup_merge"):
+        await _merge_bulk_backup_document(update, context)
         return
 
     permissions: Permissions | None = context.bot_data.get("permissions")
@@ -540,6 +848,11 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _filter(update, context, rest)
     elif sub == "moderation":
         await _moderation(update, context, rest)
+    elif sub == "channels":
+        if not permissions.is_owner(update.effective_user.id):
+            await update.message.reply_text("❌ Only the main Owner can view the full channel inventory.")
+        else:
+            await _channels(update, context)
     elif sub == "premiumemoji":
         await _premiumemoji(update, context, rest)
     elif sub == "plan":
@@ -1019,6 +1332,89 @@ async def _moderation(update, context, rest):
     )
 
 
+async def _channels(update, context):
+    """Show live Bot membership for every channel/chat ID known to local records."""
+    if update.effective_chat.type != "private":
+        await update.message.reply_text("🔒 Run this inventory in the Bot's private chat.")
+        return
+
+    records = context.bot_data.get("records")
+    if records is None:
+        await update.message.reply_text("❌ Storage is not initialized; channel inventory is unavailable.")
+        return
+
+    try:
+        record_groups = {
+            record_type: await records.list(record_type)
+            for record_type in ("TRACKED_CHAT", "CHANNEL", "GIVEAWAY", "MODERATION_ALERT")
+        }
+        inventory = await inspect_known_channels(context.bot, record_groups, CONFIG)
+    except Exception as exc:
+        await update.message.reply_text(
+            f"❌ Channel inventory failed safely ({esc(type(exc).__name__)}). No data was changed."
+        )
+        return
+
+    counts = {
+        status: sum(1 for item in inventory if item["status"] == status)
+        for status in ("ADMIN", "MEMBER", "REMOVED", "UNKNOWN")
+    }
+    header = (
+        "📡 <b>ZEVIX BOT · CHANNEL INVENTORY</b>\n\n"
+        f"Known chats: <b>{len(inventory)}</b>\n"
+        f"👑 Admin: <b>{counts['ADMIN']}</b> · "
+        f"Member: <b>{counts['MEMBER']}</b>\n"
+        f"⛔ Removed: <b>{counts['REMOVED']}</b> · "
+        f"❔ Unknown: <b>{counts['UNKNOWN']}</b>\n\n"
+        "<i>Live check of IDs found in tracking, connected-channel, giveaway and moderation records.</i>\n"
+    )
+    if not inventory:
+        await update.message.reply_text(
+            header
+            + "\nNo known channel IDs were found. Telegram's Bot API cannot discover "
+            "channels that were never recorded; this is not a global Telegram account list.",
+            parse_mode="HTML",
+        )
+        return
+
+    priority = {"ADMIN": 0, "MEMBER": 1, "UNKNOWN": 2, "REMOVED": 3}
+    inventory.sort(key=lambda item: (
+        priority.get(item["status"], 9),
+        (item.get("title") or item.get("username") or item["chat_ref"]).casefold(),
+    ))
+
+    page_size = 10
+    pages = [inventory[i:i + page_size] for i in range(0, len(inventory), page_size)]
+    for page_number, page in enumerate(pages, start=1):
+        lines = []
+        for item in page:
+            if item.get("username"):
+                label = "@" + item["username"].lstrip("@")
+            else:
+                label = item.get("title") or item["chat_ref"]
+            status = item["status"]
+            icon = {"ADMIN": "👑", "MEMBER": "✅", "REMOVED": "⛔", "UNKNOWN": "❔"}.get(status, "❔")
+            sources = ", ".join(item["sources"])
+            detail = f" · <code>{esc(item['detail'])}</code>" if item.get("detail") else ""
+            lines.append(
+                f"{icon} <b>{esc(label[:100])}</b> — <b>{status}</b>\n"
+                f"   <code>{esc(item['chat_ref'])}</code> · {esc(sources)}{detail}"
+            )
+        page_header = header if page_number == 1 else (
+            f"📡 <b>ZEVIX BOT · CHANNEL INVENTORY ({page_number}/{len(pages)})</b>\n\n"
+        )
+        footer = (
+            "\n\n<i>UNKNOWN means Telegram did not confirm the status; it is not counted as removed.</i>\n"
+            "<i>Only known IDs can be checked. Never-recorded channels require a separate account-level scan.</i>"
+        ) if page_number == len(pages) else f"\n\n<i>Page {page_number}/{len(pages)}</i>"
+        await update.message.reply_text(
+            page_header + "\n\n".join(lines) + footer,
+            parse_mode="HTML",
+        )
+        if page_number < len(pages):
+            await asyncio.sleep(0.15)
+
+
 async def _plan(update, context, rest):
     premium: PremiumService = context.bot_data["premium_service"]
     if not rest:
@@ -1405,6 +1801,25 @@ async def _backup_dashboard(update, context, rest):
     backup = context.bot_data.get("backup_service")
     if backup is None:
         await update.message.reply_text("Encrypted backup service is not initialized.")
+        return
+    if rest and rest[0].lower() == "merge":
+        permissions: Permissions = context.bot_data["permissions"]
+        if not permissions.is_owner(update.effective_user.id):
+            await update.message.reply_text("❌ Only the main Owner can merge a legacy backup.")
+            return
+        if update.effective_chat.type != "private":
+            await update.message.reply_text("❌ Arm the bulk merge in the Bot's private chat.")
+            return
+        if not backup.enabled:
+            await update.message.reply_text("❌ Bulk merge requires BACKUP_ENCRYPTION_KEY to be configured.")
+            return
+        context.user_data["awaiting_bulk_backup_merge"] = True
+        await update.message.reply_text(
+            "🔐 <b>LEGACY BULK MERGE ARMED</b>\n\n"
+            "Run the local ZEVIX recovery scanner with <code>--send</code>. It reads all old storage-channel backups and STORAGE_RECORD history using your own Telegram account session, then sends numbered encrypted parts (16 MiB each).\n\n"
+            "The Bot waits until every part arrives, validates the complete bundle, then merges without replacing the Railway snapshot. Existing active-giveaway data is protected.",
+            parse_mode="HTML",
+        )
         return
     if rest and rest[0].lower() == "restore":
         permissions: Permissions = context.bot_data["permissions"]
