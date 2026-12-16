@@ -22,6 +22,7 @@ for the whole check-then-write). This means:
     authoritative implementation, not two competing ones
 """
 from __future__ import annotations
+import asyncio
 import logging
 import time
 from telegram import Bot
@@ -29,6 +30,7 @@ from telegram.error import TelegramError
 from storage.record_manager import RecordManager
 from services.giveaway_service import GiveawayService
 from services.participant_service import ParticipantService
+from services.leaderboard import LeaderboardService
 from utils.formatting import participant_card
 from utils.keyboards import vote_button, disqualified_vote_button
 
@@ -40,6 +42,8 @@ class ContestantService:
         self.records = records
         self.giveaway_service = giveaway_service
         self.participant_service = participant_service
+        self.leaderboard = LeaderboardService(records)
+        self._leaderboard_locks: dict[str, asyncio.Lock] = {}
 
     async def remove_published_entry(self, bot: Bot, participant_id: str) -> bool:
         """Remove a rejected participant's public voting-channel message.
@@ -90,6 +94,7 @@ class ContestantService:
                 status="removed" if removed else "remove_failed",
                 data={"removed_at": time.time()},
             )
+        await self.refresh_live_leaderboard(bot, str(participant.data.get("giveaway_id") or ""))
         return removed
 
     async def publish_if_needed(self, bot: Bot, giveaway_id: str, participant_id: str) -> bool:
@@ -167,6 +172,7 @@ class ContestantService:
                 "message_id": msg.message_id,
             },
         )
+        await self.refresh_live_leaderboard(bot, giveaway_id)
         return True
 
     async def publish_all_pending(self, bot: Bot, giveaway_id: str) -> int:
@@ -211,13 +217,19 @@ class ContestantService:
         participant = await self.records.get(participant_id)
         if participant is None or participant.type != "PARTICIPANT":
             return False
+
+        # The aggregate board must refresh even when this entry has no
+        # individual channel card (for example, a host manually adds votes).
+        giveaway_id = str(participant.data.get("giveaway_id") or "")
+        if giveaway_id:
+            await self.refresh_live_leaderboard(bot, giveaway_id)
+
         channel_id = participant.data.get("channel_id")
         message_id = participant.data.get("message_id")
         if not channel_id or not message_id:
-            return False  # never published (or publish failed) — nothing to refresh
+            return False  # no individual contestant card to refresh
 
-        giveaway_id = participant.data.get("giveaway_id")
-        votes = participant.data.get("votes", 0)
+        votes = await self.leaderboard.vote_count(giveaway_id, participant_id) if giveaway_id else 0
         try:
             await bot.edit_message_reply_markup(
                 chat_id=channel_id,
@@ -231,6 +243,75 @@ class ContestantService:
             )
             return False
         return True
+
+    async def refresh_live_leaderboard(self, bot: Bot, giveaway_id: str) -> bool:
+        """Create or edit the one persistent Top 3 post for this giveaway."""
+        if not giveaway_id:
+            return False
+        lock = self._leaderboard_locks.setdefault(str(giveaway_id), asyncio.Lock())
+        async with lock:
+            giveaway = await self.giveaway_service.get(giveaway_id)
+            if giveaway is None:
+                return False
+            channel_id = giveaway.data.get("channel_id")
+            if not channel_id:
+                return False
+
+            message_id = giveaway.data.get("live_leaderboard_message_id")
+            saved_channel_id = giveaway.data.get("live_leaderboard_channel_id")
+            ranked = await self.leaderboard.top(giveaway_id, limit=1)
+            if not ranked and not message_id:
+                return False
+
+            text = await self.leaderboard.live_text(
+                giveaway_id, str(giveaway.data.get("title") or "Giveaway")
+            )
+            if message_id and str(saved_channel_id or channel_id) == str(channel_id):
+                try:
+                    await bot.edit_message_text(
+                        chat_id=channel_id,
+                        message_id=int(message_id),
+                        text=text,
+                        parse_mode="HTML",
+                    )
+                    return True
+                except TelegramError as exc:
+                    error_text = str(exc).casefold()
+                    if "message is not modified" in error_text:
+                        return True
+                    if not any(
+                        marker in error_text
+                        for marker in ("message to edit not found", "message_id_invalid", "message to be edited not found")
+                    ):
+                        logger.warning(
+                            "Could not refresh live leaderboard for giveaway %s: %s",
+                            giveaway_id, exc,
+                        )
+                        return False
+                    # Only a confirmed missing message is replaced. Permission,
+                    # network and rate-limit failures must not create duplicates.
+
+            try:
+                message = await bot.send_message(
+                    chat_id=channel_id,
+                    text=text,
+                    parse_mode="HTML",
+                )
+            except TelegramError as exc:
+                logger.warning(
+                    "Could not publish live leaderboard for giveaway %s: %s",
+                    giveaway_id, exc,
+                )
+                return False
+
+            await self.records.update(
+                giveaway_id,
+                data={
+                    "live_leaderboard_message_id": int(message.message_id),
+                    "live_leaderboard_channel_id": channel_id,
+                },
+            )
+            return True
 
     # ------------------------------------------------------------------
     # Disqualify / Undisqualify — live channel card update
@@ -247,13 +328,18 @@ class ContestantService:
         participant = await self.records.get(participant_id)
         if participant is None or participant.type != "PARTICIPANT":
             return False
+
+        # Keep the aggregate ranking current even if no contestant card exists.
+        giveaway_id = str(participant.data.get("giveaway_id") or "")
+        if giveaway_id:
+            await self.refresh_live_leaderboard(bot, giveaway_id)
+
         channel_id = participant.data.get("channel_id")
         message_id = participant.data.get("message_id")
         if not channel_id or not message_id:
-            return False  # never published — nothing in the channel to update
+            return False  # no individual contestant card to update
 
-        giveaway_id = participant.data.get("giveaway_id")
-        votes = participant.data.get("votes", 0)
+        votes = await self.leaderboard.vote_count(giveaway_id, participant_id) if giveaway_id else 0
         name = participant.data.get("name", "")
         telegram_id = participant.data.get("telegram_id")
 

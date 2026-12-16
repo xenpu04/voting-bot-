@@ -463,6 +463,32 @@ class TelegramStorage:
             self._queue_write(participant_next)
             return vote_next, participant_next
 
+    async def adjust_participant_votes(self, participant_id: str, delta: int) -> Optional[Record]:
+        """Atomically apply a vote delta to one participant's stored counter."""
+        async with self._lock:
+            participant = self._by_id.get(participant_id)
+            if participant is None or participant.type != "PARTICIPANT":
+                return None
+
+            current_votes = int(participant.data.get("votes", 0) or 0)
+            updated = Record(
+                type=participant.type,
+                id=participant.id,
+                version=participant.version + 1,
+                status=participant.status,
+                data={**participant.data, "votes": max(0, current_votes + int(delta))},
+                created_at=participant.created_at,
+            )
+            self._index_record(updated)
+            try:
+                await asyncio.to_thread(self._persist_snapshot)
+            except Exception:
+                self._index_record(participant)
+                raise
+
+            self._queue_write(updated)
+            return updated
+
     async def save_if_unique(
         self, type_: str, unique_fields: dict[str, Any], data: dict[str, Any], status: str = "active",
     ) -> tuple[Record, bool]:

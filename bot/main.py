@@ -305,6 +305,13 @@ async def post_init(application: Application) -> None:
         raise
 
     register_jobs(application)
+    # Only touch live channel posts after the stored active-giveaway set has
+    # passed its startup/restore verification above.
+    for active_giveaway in active_giveaways:
+        try:
+            await contestant_service.refresh_live_leaderboard(bot, active_giveaway.id)
+        except Exception:
+            logger.warning("Could not refresh live leaderboard for an active giveaway.", exc_info=True)
     if release_checkpoint is not None:
         # Consume the one-shot manifest only after the snapshot and active
         # giveaway set have been verified and background jobs are registered.
