@@ -148,3 +148,27 @@ async def test_multiword_support_impersonation_rule_still_rejects(tmp_path):
     pipeline = ModerationPipeline(nf, FakeAi(Classification.SAFE))
     outcome, _ = await pipeline.evaluate("Telegram Support")
     assert outcome == ModerationOutcome.REJECT
+
+@pytest.mark.asyncio
+async def test_plain_personal_names_autoapprove_without_calling_ai(tmp_path):
+    class NeverCalled:
+        async def classify_name(self, _name):
+            raise AssertionError("plain personal names should use the offline-safe path")
+
+    nf = NameFilter(str(tmp_path / "blocked.txt"), str(tmp_path / "severe.txt"))
+    pipeline = ModerationPipeline(nf, NeverCalled())
+    for name in ("Vasu Rathore", "Nikolai", "आरव शर्मा", "Алексей Иванов", "محمد علي"):
+        outcome, _reason = await pipeline.evaluate(name)
+        assert outcome == ModerationOutcome.APPROVE
+
+
+@pytest.mark.asyncio
+async def test_plain_personal_name_in_identity_context_uses_submitted_entry_only(tmp_path):
+    class NeverCalled:
+        async def classify_name(self, _name):
+            raise AssertionError("plain submitted name should not require AI")
+
+    nf = NameFilter(str(tmp_path / "blocked.txt"), str(tmp_path / "severe.txt"))
+    identity = "Profile name: Rahul Kumar\nUsername: rahul_kumar\nSubmitted entry name: Vasu Rathore"
+    outcome, _ = await ModerationPipeline(nf, NeverCalled()).evaluate(identity)
+    assert outcome == ModerationOutcome.APPROVE

@@ -83,7 +83,7 @@ from services.community_service import CommunityService
 
 from handlers.start import (
     start_cmd, home_callback, giveaways_menu_callback, profile_menu_callback,
-    check_membership_callback, ownercheck_cmd,
+    check_membership_callback, ownercheck_cmd, stop_broadcast_cmd, start_broadcast_cmd,
 )
 from handlers.community import community_action_callback, community_credit_request_callback
 from handlers.chat_tracking import track_my_chat_member, track_chat_member
@@ -770,6 +770,8 @@ def build_application() -> Application:
 
     # Commands
     app.add_handler(CommandHandler("start", start_cmd))
+    app.add_handler(CommandHandler("stopbroadcast", stop_broadcast_cmd))
+    app.add_handler(CommandHandler("startbroadcast", start_broadcast_cmd))
     app.add_handler(CommandHandler("ownercheck", ownercheck_cmd))
     app.add_handler(CommandHandler("creategiveaway", start_wizard))
     app.add_handler(CommandHandler("mygiveaways", my_giveaways_cmd))

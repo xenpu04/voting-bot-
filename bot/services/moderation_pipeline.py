@@ -64,6 +64,16 @@ class ModerationPipeline:
             self.name_filter.review_rule_match(name)
             if hasattr(self.name_filter, "review_rule_match") else None
         )
+        # Plain personal-name shapes that pass every deterministic safety
+        # rule should not consume the provider's tiny name-classification RPM.
+        # Ambiguous/reserved terms were already diverted by review_match above.
+        if (
+            not review_match
+            and hasattr(self.name_filter, "is_plain_display_name")
+            and self.name_filter.is_plain_display_name(name)
+        ):
+            return ModerationOutcome.APPROVE, "Ordinary display-name format passed local checks"
+
         ai_input = (
             self.name_filter.moderation_context(name)
             if hasattr(self.name_filter, "moderation_context") else name

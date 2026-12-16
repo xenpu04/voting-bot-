@@ -15,10 +15,10 @@ contestant stayed invisible inside the bot with no way for anyone to vote
 for them.
 """
 from __future__ import annotations
+import logging
 from telegram.error import BadRequest, TelegramError
 from telegram import Update
 from telegram.ext import ContextTypes
-from config import CONFIG
 from security.callbacks import decode
 from services.giveaway_service import GiveawayService
 from services.participant_service import ParticipantService
@@ -31,12 +31,8 @@ from utils.helpers import clear_awaiting_states
 from utils.formatting import participant_card, esc, heading, giveaway_membership_gate_text
 from utils.keyboards import review_buttons, resubmit_keyboard, giveaway_membership_gate_keyboard
 
-_STATUS_LABEL = {
-    "approved": "✅ Auto-approved",
-    "rejected": "❌ Auto-rejected",
-    "severe_rejected": "🚨 Severe name rejected (owner notified)",
-    "pending_review": "🛡 Needs review (AI uncertain)",
-}
+logger = logging.getLogger("participant_handler")
+
 
 
 async def _join_url_for_channel(bot, ref) -> str | None:
@@ -301,68 +297,47 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "❌ You are not eligible with this name. Please try another name.",
             reply_markup=resubmit_keyboard(giveaway_id),
         )
-        if giveaway is not None:
-            notifier = context.bot_data.get("moderation_event_notifier")
-            if notifier is not None:
-                await notifier.notify_name_rejection(
-                    user=update.effective_user,
-                    giveaway_id=giveaway_id,
-                    giveaway_title=giveaway.data.get("title", "Giveaway"),
-                    category=rec.data.get("moderation_reason") or "Abusive or disallowed display-name category",
-                    submitted_name=name,
-                    severity="NAME REJECTED",
-                )
-    else:  # pending_review
+    else:  # pending_review — send the actionable review to THIS giveaway's host.
         await update.message.reply_text(
-            "🛡 Your entry needs a quick manual review. You'll be notified once it's approved."
+            "🛡 Your entry needs a quick manual review. The giveaway host will decide and notify you."
         )
         if giveaway is not None:
-            notifier = context.bot_data.get("moderation_event_notifier")
-            if notifier is not None:
-                await notifier.notify_name_manual_review(
-                    user=update.effective_user,
-                    giveaway_id=giveaway_id,
-                    giveaway_title=giveaway.data.get("title", "Giveaway"),
-                    submitted_name=name,
-                    participant_id=rec.id,
-                    category=(
-                        rec.data.get("moderation_detail")
-                        or "Ambiguous or low-confidence display-name category"
-                    ),
+            host_id = giveaway.data.get("host_id")
+            if host_id is None:
+                host_id = giveaway.data.get("review_chat_id")
+            if host_id is not None:
+                telegram_id = int(update.effective_user.id)
+                host_private = int(host_id) > 0
+                submitted_name = esc(name) if host_private else "Hidden · Host DM only"
+                identity_line = (
+                    f"🆔 User ID: <code>{telegram_id}</code>\n"
+                    f"🔗 <a href=\"tg://user?id={telegram_id}\">View Telegram profile</a>"
+                    if host_private
+                    else f"🔐 Account reference: <code>••••{str(abs(telegram_id))[-4:].zfill(4)}</code>"
                 )
-
-    # Review groups receive a redacted card. The Main Owner gets full
-    # submitted-name/profile details through the private notifier above.
-    # Never make a pending/rejected name recoverable from a shared group,
-    # even through a Telegram spoiler or profile deep link.
-    review_chat_id = giveaway.data.get("review_chat_id") if giveaway else None
-    if review_chat_id:
-        telegram_id = int(update.effective_user.id)
-        owner_private_destination = int(review_chat_id) == int(CONFIG.owner_id)
-        if owner_private_destination:
-            display_name = esc(name)
-            identity_line = f"🆔 User ID : <code>{telegram_id}</code>\n🔗 <a href=\"tg://user?id={telegram_id}\">View Profile</a>"
-        else:
-            display_name = "Hidden · Main Owner only"
-            identity_line = f"🔐 Account reference : <code>••••{str(abs(telegram_id))[-4:].zfill(4)}</code>"
-        moderation_detail = str(rec.data.get("moderation_detail") or "")
-        review_reason = (
-            f"Additional safety review required. {esc(moderation_detail)}"
-            if status == "pending_review" and moderation_detail
-            else "Name did not meet the bot naming rules."
-            if status in {"rejected", "severe_rejected"}
-            else "Automated checks passed."
-        )
-        await context.bot.send_message(
-            chat_id=review_chat_id,
-            text=(
-                f"🛡 <b>PARTICIPANT REVIEW</b>\n\n"
-                f"👤 <b>Participant:</b> {display_name}\n"
-                f"{identity_line}\n\n"
-                f"🎁 <b>Giveaway:</b> {esc(giveaway.data.get('title'))}\n"
-                f"🤖 <b>Moderation:</b> {_STATUS_LABEL.get(status, status)}\n"
-                f"📝 <b>Reason:</b> {review_reason}"
-            ),
-            parse_mode="HTML",
-            reply_markup=None if status == "severe_rejected" else review_buttons(rec.id),
-        )
+                review_reason = esc(
+                    str(rec.data.get("moderation_detail") or "Ambiguous or low-confidence display-name signal")
+                )
+                try:
+                    await context.bot.send_message(
+                        chat_id=int(host_id),
+                        text=(
+                            "🛡 <b>PARTICIPANT REVIEW REQUIRED</b>\n\n"
+                            f"🎁 <b>Giveaway:</b> {esc(giveaway.data.get('title') or 'Giveaway')}\n"
+                            f"🧾 <b>Giveaway ID:</b> <code>{esc(giveaway_id)}</code>\n\n"
+                            f"👤 <b>Submitted name:</b> {submitted_name}\n"
+                            f"{identity_line}\n\n"
+                            f"📝 <b>Reason:</b> {review_reason}\n\n"
+                            "Choose whether this participant may enter your giveaway."
+                        ),
+                        parse_mode="HTML",
+                        reply_markup=review_buttons(rec.id),
+                        disable_web_page_preview=True,
+                    )
+                except TelegramError:
+                    # No silent rerouting to the global Owner: the responsible
+                    # host is notified through the participant-side status.
+                    logger.warning(
+                        "Could not deliver participant review to giveaway host %s (giveaway %s)",
+                        host_id, giveaway_id,
+                    )
