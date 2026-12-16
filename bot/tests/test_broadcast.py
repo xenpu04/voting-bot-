@@ -6,6 +6,7 @@ import pytest
 from telegram.error import Forbidden
 
 from handlers import owner as owner_handlers
+from handlers import start as start_handlers
 
 
 def _user_record(uid, *, opt_out=False, unreachable=False, created_at=1):
@@ -102,9 +103,9 @@ async def test_stop_and_start_broadcast_commands_respect_user_choice(records):
     )
     context = SimpleNamespace(bot_data={"records": records})
 
-    await owner_handlers.stop_broadcast_cmd(update, context)
+    await start_handlers.stop_broadcast_cmd(update, context)
     assert (await records.get(record.id)).data["broadcast_opt_out"] is True
-    await owner_handlers.start_broadcast_cmd(update, context)
+    await start_handlers.start_broadcast_cmd(update, context)
     current = await records.get(record.id)
     assert current.data["broadcast_opt_out"] is False
     assert len(message.replies) == 2

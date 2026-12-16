@@ -191,7 +191,7 @@ class NameFilter:
     def _submitted_entry_field(text: str) -> str:
         """Extract the actual public entry name from labelled identity context."""
         for line in str(text or "").splitlines():
-            match = re.match(r"(?i)^submitted entry name\\s*:\\s*(.*)$", line.strip())
+            match = re.match(r"(?i)^submitted entry name\s*:\s*(.*)$", line.strip())
             if match:
                 return match.group(1).strip()
         return str(text or "").strip()
