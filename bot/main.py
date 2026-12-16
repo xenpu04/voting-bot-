@@ -455,7 +455,7 @@ _maintenance_reply_limiter = RateLimiter(max_calls=1, per_seconds=30)
 _MAINTENANCE_LIVE_COMMANDS = {
     "start", "join", "mygiveaways", "dashboard", "publish",
     "addvote", "removevote", "undo", "end", "export",
-    "votingdetails", "leaderboard", "cancel",
+    "votingdetails", "leaderboard", "cancel", "stopbroadcast", "startbroadcast",
 }
 _MAINTENANCE_LIVE_CALLBACKS = {
     "check_membership", "check_giveaway_membership",
