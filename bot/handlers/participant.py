@@ -19,6 +19,7 @@ import logging
 from telegram.error import BadRequest, TelegramError
 from telegram import Update
 from telegram.ext import ContextTypes
+from config import CONFIG
 from security.callbacks import decode
 from services.giveaway_service import GiveawayService
 from services.participant_service import ParticipantService
@@ -332,7 +333,6 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         ),
                         parse_mode="HTML",
                         reply_markup=review_buttons(rec.id),
-                        disable_web_page_preview=True,
                     )
                 except TelegramError:
                     # No silent rerouting to the global Owner: the responsible

@@ -129,7 +129,9 @@ async def _membership_status(context: ContextTypes.DEFAULT_TYPE, user_id: int) -
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    await _track_bot_user(context, user, getattr(update.effective_chat, "type", "private"))
+    await _track_bot_user(
+        context, user, getattr(getattr(update, "effective_chat", None), "type", "private")
+    )
 
     # Referral and Creator Studio deep-links are not giveaway IDs.
     # Registration is idempotent; the inviter's reward is only issued after

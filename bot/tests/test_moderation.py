@@ -39,7 +39,7 @@ async def test_ai_safe_approves(tmp_path):
 async def test_ai_uncertain_goes_to_manual_review(tmp_path):
     nf = NameFilter(str(tmp_path / "blocked.txt"))
     pipeline = ModerationPipeline(nf, FakeAi(Classification.UNCERTAIN))
-    outcome, _ = await pipeline.evaluate("SomeName")
+    outcome, _ = await pipeline.evaluate("Some_Name")
     assert outcome == ModerationOutcome.MANUAL_REVIEW
 
 
@@ -47,7 +47,7 @@ async def test_ai_uncertain_goes_to_manual_review(tmp_path):
 async def test_suspicious_result_routes_to_manual_review_without_second_api_call(tmp_path):
     nf = NameFilter(str(tmp_path / "blocked.txt"))
     pipeline = ModerationPipeline(nf, FakeAi(Classification.SUSPICIOUS, Classification.SAFE))
-    outcome, _ = await pipeline.evaluate("Borderline")
+    outcome, _ = await pipeline.evaluate("Borderline_Name")
     assert outcome == ModerationOutcome.MANUAL_REVIEW
 
 
@@ -55,7 +55,7 @@ async def test_suspicious_result_routes_to_manual_review_without_second_api_call
 async def test_suspicious_twice_goes_to_manual_review(tmp_path):
     nf = NameFilter(str(tmp_path / "blocked.txt"))
     pipeline = ModerationPipeline(nf, FakeAi(Classification.SUSPICIOUS, Classification.SUSPICIOUS))
-    outcome, _ = await pipeline.evaluate("Borderline")
+    outcome, _ = await pipeline.evaluate("Borderline_Name")
     assert outcome == ModerationOutcome.MANUAL_REVIEW
 
 
@@ -63,7 +63,7 @@ async def test_suspicious_twice_goes_to_manual_review(tmp_path):
 async def test_ai_severe_verdict_uses_severe_reject_outcome(tmp_path):
     nf = NameFilter(str(tmp_path / "blocked.txt"))
     pipeline = ModerationPipeline(nf, FakeAi(Classification.SEVERE_REJECT))
-    outcome, reason = await pipeline.evaluate("coded illegal offer")
+    outcome, reason = await pipeline.evaluate("coded_illegal_offer")
     assert outcome == ModerationOutcome.SEVERE_REJECT
     assert reason == "fake"
 
@@ -74,7 +74,7 @@ async def test_suspicious_result_does_not_trigger_second_quota_limited_call(tmp_
     pipeline = ModerationPipeline(
         nf, FakeAi(Classification.SUSPICIOUS, Classification.SEVERE_REJECT)
     )
-    outcome, _ = await pipeline.evaluate("ambiguous name")
+    outcome, _ = await pipeline.evaluate("ambiguous_name")
     assert outcome == ModerationOutcome.MANUAL_REVIEW
 
 

@@ -106,7 +106,7 @@ async def _make_giveaway(records, audit, review_chat_id=REVIEW_CHAT_ID):
 
 
 @pytest.mark.asyncio
-async def test_auto_approved_still_gets_review_card(records, audit):
+async def test_auto_approved_does_not_send_a_moderation_review(records, audit):
     giveaway = await _make_giveaway(records, audit)
     ps = ParticipantService(records, audit, FixedModeration(ModerationOutcome.APPROVE))
     gs = GiveawayService(records, audit)
@@ -123,15 +123,14 @@ async def test_auto_approved_still_gets_review_card(records, audit):
 
     await participant_handlers.handle_free_text(update, context)
 
-    # Approval publishes the contestant card and one live leaderboard post,
-    # while the review card still reaches the configured review chat.
+    # An automatically approved entry is published, but no review DM/button
+    # is sent to either the host or the Main Owner.
     channel_posts = [row for row in fake_bot.sent if row[0] == giveaway.data["channel_id"]]
-    review_posts = [row for row in fake_bot.sent if row[0] == REVIEW_CHAT_ID]
     assert len(channel_posts) == 2
     assert any("Nᴀᴍᴇ:" in row[1] for row in channel_posts)
     assert any("LIVE TOP 3 LEADERBOARD" in row[1] for row in channel_posts)
-    assert len(review_posts) == 1
-    assert "Auto-approved" in review_posts[0][1]
+    assert not any(row[0] in {HOST_ID, REVIEW_CHAT_ID} for row in fake_bot.sent)
+    assert any("approved" in reply.casefold() for reply in message.replies)
 
 
 @pytest.mark.asyncio
@@ -151,21 +150,12 @@ async def test_auto_rejected_review_card_is_redacted_and_has_no_override_for_sev
 
     await participant_handlers.handle_free_text(update, context)
 
-    assert len(fake_bot.sent) == 1
-    sent_text = fake_bot.sent[0][1]
-    assert "Auto-rejected" in sent_text or "Auto-rejected" not in sent_text  # status wording is presentation-only
-    assert "Hidden · Main Owner only" in sent_text
-    assert "PrivateSubmittedName" not in sent_text
-    assert "disallowed category" not in sent_text
-    assert "••••0042" in sent_text
-    assert "tg://user?id=42" not in sent_text
-    # High-confidence severe results have no Approve button; ordinary local
-    # rejects still retain an explicit human decision keyboard.
-    assert fake_bot.sent[0][0] == REVIEW_CHAT_ID
+    assert fake_bot.sent == []  # ordinary automatic rejection needs no human review card
+    assert any("not eligible" in reply.casefold() for reply in message.replies)
 
 
 @pytest.mark.asyncio
-async def test_pending_review_shared_card_hides_name_and_identity(records, audit):
+async def test_pending_review_is_sent_privately_to_the_giveaway_host(records, audit):
     """The Main Owner receives full details privately; shared review cards do not."""
     giveaway = await _make_giveaway(records, audit)
     ps = ParticipantService(records, audit, FixedModeration(ModerationOutcome.MANUAL_REVIEW, reason="uncertain category"))
@@ -183,12 +173,11 @@ async def test_pending_review_shared_card_hides_name_and_identity(records, audit
 
     assert len(fake_bot.sent) == 1
     sent_text = fake_bot.sent[0][1]
-    assert "Hidden · Main Owner only" in sent_text
-    assert "Private Candidate Name" not in sent_text
-    assert "tg://user?id=42" not in sent_text
-    assert "••••0042" in sent_text
-    assert fake_bot.sent[0][0] == REVIEW_CHAT_ID
-    assert fake_bot.sent[0][2] is not None  # Approve/Reject controls remain present
+    assert fake_bot.sent[0][0] == HOST_ID
+    assert "Private Candidate Name" in sent_text
+    assert "tg://user?id=42" in sent_text
+    assert "••••0042" not in sent_text
+    assert fake_bot.sent[0][2] is not None  # Approve/Reject controls go to the host
 
 
 @pytest.mark.asyncio

@@ -212,6 +212,8 @@ class NameFilter:
             return False
         allowed_punctuation = {"'", "’", "ʼ", "-", ".", "·"}
         total_letters = 0
+        saw_cased_latin = False
+        cased_tokens: list[str] = []
         for token in tokens:
             if not token or token[0] in allowed_punctuation or token[-1] in allowed_punctuation:
                 return False
@@ -221,6 +223,8 @@ class NameFilter:
                 category = unicodedata.category(char)
                 if category.startswith("L"):
                     token_letters += 1
+                    if char.lower() != char.upper():
+                        saw_cased_latin = True
                     previous_punctuation = False
                 elif category.startswith("M"):
                     if token_letters == 0:
@@ -235,7 +239,20 @@ class NameFilter:
             if token_letters == 0 or previous_punctuation:
                 return False
             total_letters += token_letters
-        return total_letters >= 2
+            cased_tokens.append(token)
+        if total_letters < 2:
+            return False
+        # In cased scripts, accept familiar title-cased name tokens but not
+        # camelCase phrases or all-lowercase ordinary-word combinations.
+        # Case-less writing systems remain supported.
+        if saw_cased_latin:
+            for token in cased_tokens:
+                letters = "".join(ch for ch in token if unicodedata.category(ch).startswith("L"))
+                if not letters:
+                    return False
+                if not letters[0].isupper() or any(ch.isupper() for ch in letters[1:]):
+                    return False
+        return True
 
     @staticmethod
     def _identity_fields(text: str) -> list[str]:
