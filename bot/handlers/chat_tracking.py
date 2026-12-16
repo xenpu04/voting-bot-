@@ -140,6 +140,118 @@ async def track_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 
+async def refresh_known_chat_inventory(bot, records) -> list[dict]:
+    """Re-check chat IDs already known from tracked chats, channels and giveaways.
+
+    Telegram has no Bot API method to enumerate every chat the Bot ever joined.
+    """
+    sources: dict[str, set[str]] = {}
+
+    def add_source(raw_chat_id, source: str) -> None:
+        if raw_chat_id is None:
+            return
+        key = str(raw_chat_id).strip()
+        if key:
+            sources.setdefault(key, set()).add(source)
+
+    for record in await records.list("TRACKED_CHAT"):
+        add_source(record.data.get("chat_id"), "tracked")
+    for record in await records.list("CHANNEL"):
+        add_source(record.data.get("chat_id"), "connected-channel")
+    for record in await records.list("GIVEAWAY"):
+        add_source(record.data.get("channel_id"), "giveaway")
+
+    rows: list[dict] = []
+    for raw_chat_id, source_types in sorted(sources.items()):
+        existing = await records.find_one("TRACKED_CHAT", chat_id=raw_chat_id)
+        chat_arg = int(raw_chat_id) if raw_chat_id.lstrip("-").isdigit() else raw_chat_id
+        try:
+            chat = await bot.get_chat(chat_arg)
+        except TelegramError as exc:
+            title = (existing.data.get("title") if existing else raw_chat_id) or raw_chat_id
+            data = {
+                "chat_id": raw_chat_id, "title": title,
+                "chat_type": existing.data.get("chat_type", "unknown") if existing else "unknown",
+                "source_types": sorted(source_types), "inventory_status": "unverified",
+                "last_inventory_check_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "last_inventory_error": type(exc).__name__,
+            }
+            if existing:
+                await records.update(existing.id, data=data)
+                record_status = existing.status
+            else:
+                await records.save_if_unique("TRACKED_CHAT", {"chat_id": raw_chat_id}, data, status="unverified")
+                record_status = "unverified"
+            rows.append({
+                "chat_id": raw_chat_id, "title": title,
+                "chat_type": data["chat_type"],
+                "bot_status": existing.data.get("bot_status", "unknown") if existing else "unknown",
+                "record_status": record_status, "inventory_status": "unverified",
+                "source_types": sorted(source_types),
+            })
+            continue
+
+        try:
+            member = await bot.get_chat_member(chat.id, bot.id)
+            status = _status(member)
+            present = status in PRESENT_STATUSES
+            is_admin = status in ADMIN_STATUSES
+            permissions = {
+                field: bool(getattr(member, field, False))
+                for field in PERMISSION_FIELDS if hasattr(member, field)
+            }
+        except TelegramError as exc:
+            title = str(getattr(chat, "title", None) or getattr(chat, "username", None) or chat.id)[:160]
+            data = {
+                "chat_id": str(chat.id), "title": title, "chat_type": str(chat.type),
+                "username": getattr(chat, "username", None),
+                "source_types": sorted(source_types), "inventory_status": "unverified",
+                "last_inventory_check_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "last_inventory_error": type(exc).__name__,
+            }
+            if existing:
+                await records.update(existing.id, data=data)
+                record_status = existing.status
+            else:
+                await records.save_if_unique("TRACKED_CHAT", {"chat_id": str(chat.id)}, data, status="unverified")
+                record_status = "unverified"
+            rows.append({
+                "chat_id": str(chat.id), "title": title, "chat_type": str(chat.type),
+                "bot_status": existing.data.get("bot_status", "unknown") if existing else "unknown",
+                "record_status": record_status, "inventory_status": "unverified",
+                "source_types": sorted(source_types),
+            })
+            continue
+
+        member_count = None
+        if present and str(chat.type) != "private":
+            try:
+                member_count = await bot.get_chat_member_count(chat.id)
+            except TelegramError:
+                pass
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        title = str(getattr(chat, "title", None) or getattr(chat, "username", None) or chat.id)[:160]
+        data = {
+            "chat_id": str(chat.id), "chat_type": str(chat.type), "title": title,
+            "username": getattr(chat, "username", None), "bot_status": status,
+            "bot_is_present": present, "bot_is_admin": is_admin, "member_count": member_count,
+            "permissions": permissions, "source_types": sorted(source_types),
+            "inventory_status": "verified", "last_inventory_check_at": now,
+            "last_observed_at": now, "last_inventory_error": "",
+        }
+        record_status = "active" if present else "removed"
+        if existing:
+            await records.update(existing.id, data=data, status=record_status)
+        else:
+            await records.save_if_unique("TRACKED_CHAT", {"chat_id": str(chat.id)}, data, status=record_status)
+        rows.append({
+            "chat_id": str(chat.id), "title": title, "chat_type": str(chat.type),
+            "bot_status": status, "record_status": record_status,
+            "inventory_status": "verified", "source_types": sorted(source_types),
+        })
+    return rows
+
+
 async def track_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """React to a voter's join/leave event in a required channel.
 
