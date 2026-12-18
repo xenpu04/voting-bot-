@@ -169,3 +169,36 @@ async def test_manual_review_destinations_are_scoped_to_each_giveaway_host():
     assert "Second Giveaway" in bot.messages[3]["text"]
     assert "Second Candidate" not in bot.messages[1]["text"]
     assert "First Candidate" not in bot.messages[3]["text"]
+
+
+@pytest.mark.asyncio
+async def test_manual_review_notifier_returns_delivered_reviewers_and_skips_them_on_retry():
+    bot = FakeBot()
+    notifier = ModerationEventNotifier(bot=bot, owner_id=12345, log_chat_id=-10098765)
+    user = SimpleNamespace(
+        id=777006, first_name="Candidate", last_name="", username=None, language_code=None
+    )
+
+    delivered = await notifier.notify_name_manual_review(
+        user=user,
+        giveaway_id="gw-retry",
+        giveaway_title="Retry Giveaway",
+        submitted_name="Candidate",
+        participant_id="participant-retry",
+        host_id=54321,
+    )
+    assert delivered == [12345, 54321]
+    assert [item["chat_id"] for item in bot.messages] == [-10098765, 12345, 54321]
+
+    retry_delivered = await notifier.notify_name_manual_review(
+        user=user,
+        giveaway_id="gw-retry",
+        giveaway_title="Retry Giveaway",
+        submitted_name="Candidate",
+        participant_id="participant-retry",
+        host_id=54321,
+        skip_chat_ids={12345},
+        include_log=False,
+    )
+    assert retry_delivered == [54321]
+    assert [item["chat_id"] for item in bot.messages] == [-10098765, 12345, 54321, 54321]
