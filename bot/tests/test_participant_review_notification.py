@@ -102,3 +102,46 @@ async def test_ai_capacity_queue_still_sends_owner_and_host_review_cards():
     assert "retrying the ai check" in message.replies[-1].lower()
     assert participant_service.records.updates[-1][0] == participant.id
     assert participant_service.records.updates[-1][1]["moderation_review_notification_pending"] is False
+
+
+@pytest.mark.asyncio
+async def test_ai_capacity_queue_does_not_claim_reviewers_notified_when_host_dm_fails():
+    participant = SimpleNamespace(
+        id="participant-2",
+        data={
+            "moderation_detail": "Name moderation capacity reached; manual review required",
+            "moderation_retry_pending": True,
+        },
+    )
+    participant_service = FakeParticipantService(participant)
+    notifier = FakeNotifier([100])  # Owner received it; Host DM did not.
+    message = FakeMessage()
+    user = SimpleNamespace(
+        id=301,
+        first_name="Test",
+        last_name="Participant",
+        full_name="Test Participant",
+        username="test_participant",
+        language_code="en",
+    )
+    giveaway = SimpleNamespace(data={"title": "Test Giveaway", "host_id": 200})
+
+    async def get_giveaway(_giveaway_id):
+        return giveaway
+
+    context = SimpleNamespace(
+        user_data={"awaiting_name_for": "giveaway-1"},
+        bot_data={
+            "anti_abuse": FakeAntiAbuse(),
+            "participant_service": participant_service,
+            "giveaway_service": SimpleNamespace(get=get_giveaway),
+            "moderation_event_notifier": notifier,
+        },
+    )
+    update = SimpleNamespace(message=message, effective_user=user, callback_query=None)
+
+    await handle_free_text(update, context)
+
+    assert "retry delivery" in message.replies[-1].lower()
+    assert participant_service.records.updates[-1][1]["moderation_review_notification_pending"] is True
+    assert participant_service.records.updates[-1][1]["moderation_review_notified_to"] == [100]
