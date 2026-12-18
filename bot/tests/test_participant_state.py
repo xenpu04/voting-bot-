@@ -197,3 +197,49 @@ async def test_missing_ai_configuration_keeps_entry_retryable_until_key_is_added
     assert final_status == "approved"
     assert updated.status == "approved"
     assert updated.data["moderation_retry_pending"] is False
+
+
+@pytest.mark.asyncio
+async def test_ai_quota_capacity_stays_queued_without_human_review_after_many_retries(records, audit):
+    replies = [
+        (ModerationOutcome.MANUAL_REVIEW, "Groq moderation quota cooldown; manual review required")
+        for _ in range(16)
+    ]
+    ps = ParticipantService(records, audit, SequenceModeration(replies))
+    record, status = await ps.register(GIVEAWAY_ID, USER_ID, "Rahul Kumar")
+    assert status == "pending_review"
+    assert record.data["moderation_retry_pending"] is True
+
+    current = record
+    for _ in range(15):
+        due_at = current.data["moderation_retry_after"] + 1
+        result = await ps.retry_capacity_limited_reviews(now=due_at)
+        assert result == []
+        current = await records.get(record.id)
+        assert current.status == "pending_review"
+        assert current.data["moderation_retry_pending"] is True
+        assert current.data["moderation_retry_input"]
+
+    assert current.data["moderation_retry_attempts"] == 15
+
+
+@pytest.mark.asyncio
+async def test_ai_ambiguous_after_capacity_retry_escalates_to_human_review(records, audit):
+    moderation = SequenceModeration([
+        (ModerationOutcome.MANUAL_REVIEW, "Name moderation capacity reached; manual review required"),
+        (ModerationOutcome.MANUAL_REVIEW, "An ambiguous name meaning needs review"),
+    ])
+    ps = ParticipantService(records, audit, moderation)
+    record, status = await ps.register(GIVEAWAY_ID, USER_ID, "Aarav Kumar")
+    assert status == "pending_review"
+    assert record.data["moderation_retry_pending"] is True
+
+    result = await ps.retry_capacity_limited_reviews(
+        now=record.data["moderation_retry_after"] + 1
+    )
+    assert len(result) == 1
+    updated, review_status = result[0]
+    assert review_status == "manual_review"
+    assert updated.status == "pending_review"
+    assert updated.data["moderation_retry_pending"] is False
+    assert updated.data["moderation_retry_input"] == ""
