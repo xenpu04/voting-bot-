@@ -832,7 +832,7 @@ def build_application() -> Application:
     app.add_handler(CallbackQueryHandler(self_vote_setting_callback, pattern=r"^gw_self_vote(:|$)"))
     app.add_handler(CallbackQueryHandler(giveaway_skip_callback, pattern=r"^gw_skip(:|$)"))
     app.add_handler(CallbackQueryHandler(giveaway_back_callback, pattern=r"^gw_back(:|$)"))
-    app.add_handler(CallbackQueryHandler(giveaway_back_join_channel_callback, pattern=r"^gw_back_join$"))
+    app.add_handler(CallbackQueryHandler(giveaway_back_join_channel_callback, pattern=r"^gw_back_join(:|$)"))
     app.add_handler(CallbackQueryHandler(multi_vote_setting_callback, pattern=r"^gw_multi(:|$)"))
     app.add_handler(CallbackQueryHandler(cancel_giveaway_setup, pattern=r"^gw_cancel(:|$)"))
     app.add_handler(CommandHandler("cancel", cancel_giveaway_setup))

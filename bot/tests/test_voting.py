@@ -288,3 +288,47 @@ async def test_vote_deep_link_requires_actual_voting_channel_before_confirmation
 
 async def _return(value):
     return value
+
+
+@pytest.mark.asyncio
+async def test_deducted_votes_keep_their_multi_vote_slot_reserved(records, audit):
+    await records.save("GIVEAWAY", {"multi_vote_enabled": False}, record_id="deduct-off")
+    await records.save("GIVEAWAY", {"multi_vote_enabled": True}, record_id="deduct-on")
+    vs = VoteService(records, audit)
+
+    off_p1 = await records.save(
+        "PARTICIPANT",
+        {"giveaway_id": "deduct-off", "telegram_id": 1, "votes": 0, "name": "OFF A"},
+        status="approved",
+    )
+    off_p2 = await records.save(
+        "PARTICIPANT",
+        {"giveaway_id": "deduct-off", "telegram_id": 2, "votes": 0, "name": "OFF B"},
+        status="approved",
+    )
+    on_p1 = await records.save(
+        "PARTICIPANT",
+        {"giveaway_id": "deduct-on", "telegram_id": 3, "votes": 0, "name": "ON A"},
+        status="approved",
+    )
+    on_p2 = await records.save(
+        "PARTICIPANT",
+        {"giveaway_id": "deduct-on", "telegram_id": 4, "votes": 0, "name": "ON B"},
+        status="approved",
+    )
+
+    # Multi OFF: the deducted vote still consumes the account's single
+    # giveaway-wide slot; switching contestants must not bypass the rule.
+    await vs.cast_vote("deduct-off", off_p1.id, voter_id=501)
+    await vs.deduct_for_membership_leave("deduct-off", 501, off_p1.id)
+    assert await vs.has_voted("deduct-off", off_p2.id, 501)
+    with pytest.raises(VoteError, match="already_voted"):
+        await vs.cast_vote("deduct-off", off_p2.id, voter_id=501)
+
+    # Multi ON: the deducted slot remains reserved for that contestant,
+    # while a different contestant still has its own independent slot.
+    await vs.cast_vote("deduct-on", on_p1.id, voter_id=502)
+    await vs.deduct_for_membership_leave("deduct-on", 502, on_p1.id)
+    assert await vs.has_voted("deduct-on", on_p1.id, 502)
+    assert not await vs.has_voted("deduct-on", on_p2.id, 502)
+    await vs.cast_vote("deduct-on", on_p2.id, voter_id=502)
