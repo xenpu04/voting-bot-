@@ -135,11 +135,109 @@ async def job_membership_monitor(context: ContextTypes.DEFAULT_TYPE):
                 continue
 
 
+async def _retry_pending_name_review_notifications(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Retry undelivered Owner/host DMs for cases still awaiting review.
+
+    AI provider capacity can keep an entry queued; that must not keep its
+    human reviewers uninformed. Retry missing private DMs on a separate
+    five-minute cadence and never resend to reviewers already reached.
+    """
+    participant_service = context.bot_data.get("participant_service")
+    notifier = context.bot_data.get("moderation_event_notifier")
+    giveaway_service = context.bot_data.get("giveaway_service")
+    if participant_service is None or notifier is None or giveaway_service is None:
+        return
+
+    now = time.time()
+    try:
+        pending = await participant_service.records.list("PARTICIPANT", status="pending_review")
+    except Exception:
+        logger.exception("Could not load pending moderation cases for reviewer notification retry")
+        return
+
+    from types import SimpleNamespace
+    for participant in pending:
+        data = participant.data
+        if not data.get("moderation_review_notification_pending"):
+            continue
+        if float(data.get("moderation_review_notify_after", 0) or 0) > now:
+            continue
+
+        giveaway_id = str(data.get("giveaway_id") or "")
+        giveaway = await giveaway_service.get(giveaway_id) if giveaway_id else None
+        if giveaway is None:
+            continue
+
+        host_id = int(giveaway.data.get("host_id", 0) or 0)
+        owner_id = int(notifier.owner_id)
+        expected = {owner_id} if owner_id > 0 else set()
+        if host_id > 0:
+            expected.add(host_id)
+        delivered = {int(item) for item in (data.get("moderation_review_notified_to") or [])}
+        missing = expected - delivered
+        if not missing:
+            await participant_service.records.update(
+                participant.id,
+                data={
+                    "moderation_review_notification_pending": False,
+                    "moderation_review_notify_after": 0,
+                },
+            )
+            continue
+
+        user_id = int(data.get("telegram_id", 0) or 0)
+        if user_id <= 0:
+            continue
+        user_stub = SimpleNamespace(
+            id=user_id,
+            username=data.get("username"),
+            first_name=str(data.get("name") or "Telegram user"),
+            last_name="",
+            language_code=None,
+        )
+        try:
+            newly_delivered = await notifier.notify_name_manual_review(
+                user=user_stub,
+                giveaway_id=giveaway_id,
+                giveaway_title=str(giveaway.data.get("title") or "Giveaway"),
+                submitted_name=str(data.get("name") or ""),
+                participant_id=participant.id,
+                category=str(data.get("moderation_detail") or "AI result remains queued for review"),
+                host_id=host_id,
+                skip_chat_ids=delivered,
+                include_log=False,
+            )
+        except Exception:
+            logger.exception(
+                "Could not retry reviewer DM for participant %s in giveaway %s",
+                participant.id, giveaway_id,
+            )
+            newly_delivered = []
+
+        delivered.update(int(item) for item in newly_delivered)
+        still_missing = expected - delivered
+        attempts = int(data.get("moderation_review_notification_attempts", 0) or 0) + 1
+        await participant_service.records.update(
+            participant.id,
+            data={
+                "moderation_review_notified_to": sorted(delivered),
+                "moderation_review_notification_pending": bool(still_missing),
+                "moderation_review_notify_after": now + 300 if still_missing else 0,
+                "moderation_review_notification_attempts": attempts,
+            },
+        )
+        logger.info(
+            "Moderation reviewer notification retry for %s: delivered=%d missing=%d",
+            participant.id, len(delivered), len(still_missing),
+        )
+
+
 async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
     """Retry only provider-capacity/network holds; true ambiguity stays human-reviewed."""
     participant_service = context.bot_data.get("participant_service")
     if participant_service is None:
         return
+    await _retry_pending_name_review_notifications(context)
     try:
         updates = await participant_service.retry_capacity_limited_reviews(limit=2)
     except Exception:
@@ -175,20 +273,14 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
                 logger.warning("Creator participant sync failed after moderation re-check")
 
         if status == "manual_review":
-            notifier = context.bot_data.get("moderation_event_notifier")
-            if giveaway is not None and notifier is not None and telegram_id:
+            # The initial pending-review notification may already have been
+            # delivered while the AI provider was busy. Retry only missing
+            # reviewer DMs rather than sending duplicate cards.
+            if giveaway is not None and telegram_id:
                 try:
-                    await notifier.notify_name_manual_review(
-                        user=user_stub,
-                        giveaway_id=giveaway_id,
-                        giveaway_title=giveaway_title,
-                        submitted_name=str(participant.data.get("name") or ""),
-                        participant_id=participant.id,
-                        category=str(participant.data.get("moderation_detail") or "AI result remains ambiguous"),
-                        host_id=giveaway.data.get("host_id"),
-                    )
+                    await _retry_pending_name_review_notifications(context)
                 except Exception:
-                    logger.exception("Could not notify host and Owner about exhausted AI review")
+                    logger.exception("Could not complete reviewer notification for exhausted AI review")
             message = (
                 f"🛡 Your entry for <b>{esc(giveaway_title)}</b> needs a final human review "
                 "because the AI could not reach a reliable decision. The giveaway host and Owner have been notified."
