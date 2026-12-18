@@ -158,12 +158,15 @@ class ModerationEventNotifier:
         participant_id: str,
         category: str = "Ambiguous display-name safety category",
         host_id: int | None = None,
-    ) -> None:
-        """Send actionable manual-review cards to both the giveaway host and Main Owner.
+        *,
+        skip_chat_ids: set[int] | list[int] | tuple[int, ...] | None = None,
+        include_log: bool = True,
+    ) -> list[int]:
+        """Deliver review controls to the giveaway Owner and host.
 
-        The shared moderation log, when configured, receives only a redacted
-        case summary. The Owner and the campaign creator get private details
-        and the same single-use review controls.
+        Returns the reviewer chat IDs whose private DMs were actually
+        delivered. Callers persist that receipt and retry only missing
+        reviewers so a failed send cannot become an invisible case.
         """
         action = "Entry held for human review; account is not banned or blocked."
         owner_text = self._build_owner_alert(
@@ -194,31 +197,50 @@ class ModerationEventNotifier:
         except (TypeError, ValueError):
             target_host = 0
 
-        destinations: list[tuple[int, str, object | None]] = []
-        if self.log_chat_id is not None and self.log_chat_id not in {self.owner_id, target_host}:
-            destinations.append((self.log_chat_id, shared_text, None))
-        destinations.append((self.owner_id, owner_text, markup))
-        if target_host > 0 and target_host not in {self.owner_id, self.log_chat_id}:
-            destinations.append((target_host, host_text, markup))
+        skipped = {int(item) for item in (skip_chat_ids or ())}
+        reviewer_ids: list[int] = []
+        if self.owner_id > 0:
+            reviewer_ids.append(self.owner_id)
+        if target_host > 0 and target_host not in reviewer_ids:
+            reviewer_ids.append(target_host)
 
-        delivered: set[int] = set()
-        for destination, text, reply_markup in destinations:
-            if destination in delivered:
+        if include_log and self.log_chat_id is not None and self.log_chat_id not in {
+            self.owner_id, target_host
+        } and self.log_chat_id not in skipped:
+            try:
+                await self.bot.send_message(
+                    chat_id=self.log_chat_id,
+                    text=shared_text,
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                    reply_markup=None,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Redacted moderation summary could not be delivered to log destination %s for giveaway %s: %s",
+                    self.log_chat_id, giveaway_id, exc,
+                )
+
+        delivered: list[int] = []
+        for destination in reviewer_ids:
+            if destination in skipped:
                 continue
-            delivered.add(destination)
+            text = host_text if destination == target_host and destination != self.owner_id else owner_text
             try:
                 await self.bot.send_message(
                     chat_id=destination,
                     text=text,
                     parse_mode="HTML",
                     disable_web_page_preview=True,
-                    reply_markup=reply_markup,
+                    reply_markup=markup,
                 )
+                delivered.append(destination)
             except Exception as exc:
                 logger.warning(
-                    "Manual participant review card could not be delivered to %s for giveaway %s: %s",
+                    "Manual participant review card could not be delivered to reviewer %s for giveaway %s: %s",
                     destination, giveaway_id, exc,
                 )
+        return delivered
 
     async def notify_manual_name_rejection(
         self,
