@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from config import CONFIG
+from services.channel_service import ChannelError
 from handlers import giveaway_wizard as wizard
 from security.callbacks import encode
 
