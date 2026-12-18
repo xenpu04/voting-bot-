@@ -87,7 +87,7 @@ async def test_every_host_sees_hosting_channel_step_before_setup_mode():
 
     await wizard.start_wizard(update, context)
 
-    assert "Choose the channel where this giveaway will be published" in update.effective_message.replies[-1][0]
+    assert "Connect the channel where you want to publish this giveaway" in update.effective_message.replies[-1][0]
     assert "gw_pending_create" not in context.user_data
     assert "setup_mode" not in update.effective_message.replies[-1][0].lower()
     markup = update.effective_message.replies[-1][1]
