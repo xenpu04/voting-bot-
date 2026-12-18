@@ -177,7 +177,16 @@ class ParticipantService:
                 # A missing provider key is a setup problem, not a final human
                 # policy verdict. Keep the original submission available for
                 # automatic re-check after the Owner configures the key.
-                retry_again = retryable and (missing_configuration or attempts + 1 < 12)
+                quota_or_setup_hold = (
+                    missing_configuration
+                    or str(detail or "").startswith("Name moderation capacity reached")
+                    or str(detail or "").startswith("Groq moderation quota cooldown")
+                    or str(detail or "").startswith("All API keys temporarily unavailable")
+                )
+                # Keep quota/setup holds queued until an AI verdict is actually
+                # obtained. Only repeated transient transport failures exhaust
+                # their retry budget and then escalate to the host/Owner.
+                retry_again = retryable and (quota_or_setup_hold or attempts + 1 < 12)
                 retry_delay = 300 if missing_configuration else 90
                 updated = await self.records.update(
                     record.id,
