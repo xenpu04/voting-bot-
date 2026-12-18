@@ -134,10 +134,11 @@ def load_config() -> Config:
 
     # Single, pre-configured channel used for both the mandatory
     # subscription gate (spec: "MANDATORY CHANNEL SUBSCRIPTION") and, unless
-    # a separate voting channel is explicitly configured, for publishing
-    # contestant profiles / running the voting workflow. Fixing this in
-    # config (rather than asking the host to pick a channel per giveaway)
-    # is what makes "Create Giveaway" require zero questions.
+    # REQUIRED_CHANNEL_USERNAME is the default Force-Join destination.
+    # The channel where a particular giveaway is published is selected by
+    # its host during Create Giveaway and stored on that giveaway record.
+    # VOTING_CHANNEL_ID remains only as a legacy fallback for isolated
+    # environments without the per-host ChannelService.
     required_channel = _normalize_chat_ref(_optional("REQUIRED_CHANNEL_USERNAME", "TheNextLevelOfficial"))
     voting_channel = _normalize_chat_ref(_optional("VOTING_CHANNEL_ID", "")) or required_channel
 
@@ -149,10 +150,9 @@ def load_config() -> Config:
     moderation_log_chat_id = int(moderation_log_raw) if moderation_log_raw else None
 
     # How many of their OWN channels a Premium host may connect (spec:
-    # "n number of GC/channel can be added"). Free hosts connect zero —
-    # they always use the bot's single default channel instead (see
-    # handlers/channel.py + handlers/giveaway_wizard.py). 0 or a negative
-    # value here means "no limit" for Premium hosts.
+    # Maximum connected hosting channels for Premium hosts. Free hosts can
+    # connect one hosting channel; every host must select a verified channel
+    # for each giveaway. 0 or a negative value means unlimited for Premium.
     premium_max_channels_raw = _optional("PREMIUM_MAX_CHANNELS", "10")
     try:
         premium_max_channels = int(premium_max_channels_raw)
