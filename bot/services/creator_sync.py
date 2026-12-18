@@ -277,8 +277,14 @@ class CreatorSyncService:
                 full_name=str(vote.data.get("voter_name") or ""),
                 username=vote.data.get("voter_username"),
             )
+            # Use a distinct idempotency namespace for reconciliation.
+            # A live vote may already have a normal outbox row keyed by vote.id;
+            # INSERT OR IGNORE would otherwise skip the recovery replay even
+            # when an earlier attempt was never delivered. Creator's own
+            # unique-voter guard makes this replay safe if the vote is present.
             await self.enqueue_vote_details(
-                giveaway_id, participant, voter, vote_id=str(vote.id)
+                giveaway_id, participant, voter,
+                vote_id=f"creator-history:{vote.id}",
             )
             vote_count += 1
 
