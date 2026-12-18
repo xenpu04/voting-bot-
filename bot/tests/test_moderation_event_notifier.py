@@ -80,3 +80,55 @@ async def test_manual_rejection_does_not_leak_name_to_shared_chat():
     assert "••••1234" in shared["text"]
     assert "Private display name" in owner["text"]
     assert "991234" in owner["text"]
+
+@pytest.mark.asyncio
+async def test_manual_review_notifies_owner_host_and_redacted_log_with_buttons():
+    bot = FakeBot()
+    notifier = ModerationEventNotifier(bot=bot, owner_id=12345, log_chat_id=-10098765)
+    user = SimpleNamespace(
+        id=777003, first_name="Candidate", last_name="Person",
+        username="candidate_person", language_code="en"
+    )
+
+    await notifier.notify_name_manual_review(
+        user=user,
+        giveaway_id="gw-host-1",
+        giveaway_title="Host Giveaway",
+        submitted_name="Private Candidate",
+        participant_id="participant-1",
+        category="Ambiguous safety result",
+        host_id=54321,
+    )
+
+    assert [row["chat_id"] for row in bot.messages] == [-10098765, 12345, 54321]
+    shared, owner, host = bot.messages
+    assert "Private Candidate" not in shared["text"]
+    assert "777003" not in shared["text"]
+    assert "Private Candidate" in owner["text"]
+    assert "Private Candidate" in host["text"]
+    assert "GIVEAWAY HOST PRIVATE" in host["text"]
+    assert owner["reply_markup"] is not None
+    assert host["reply_markup"] is not None
+    assert owner["reply_markup"] == host["reply_markup"]
+
+
+@pytest.mark.asyncio
+async def test_manual_review_deduplicates_host_when_host_is_main_owner():
+    bot = FakeBot()
+    notifier = ModerationEventNotifier(bot=bot, owner_id=12345, log_chat_id=12345)
+    user = SimpleNamespace(
+        id=777004, first_name="Candidate", last_name="", username=None, language_code=None
+    )
+
+    await notifier.notify_name_manual_review(
+        user=user,
+        giveaway_id="gw-owner-host",
+        giveaway_title="Owner Giveaway",
+        submitted_name="Candidate Name",
+        participant_id="participant-2",
+        host_id=12345,
+    )
+
+    assert len(bot.messages) == 1
+    assert bot.messages[0]["chat_id"] == 12345
+    assert bot.messages[0]["reply_markup"] is not None

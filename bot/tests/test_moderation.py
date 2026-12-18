@@ -6,12 +6,15 @@ from services.ai_moderation import Classification
 
 class FakeAi:
     """Lets tests control AI responses without calling Google."""
-    def __init__(self, first, second=None):
+    def __init__(self, first, second=None, reason="fake"):
         self.first = first
         self.second = second or first
+        self.reason = reason
+        self.calls = []
 
     async def classify_name(self, name):
-        return self.first, "fake"
+        self.calls.append(name)
+        return self.first, self.reason
 
     async def double_check(self, name):
         return self.second, "fake"
@@ -80,15 +83,15 @@ async def test_suspicious_result_does_not_trigger_second_quota_limited_call(tmp_
 
 
 @pytest.mark.asyncio
-async def test_ambiguous_single_word_rule_is_reviewed_not_rejected(tmp_path):
+async def test_high_confidence_ai_safe_resolves_ambiguous_single_word_rule(tmp_path):
     path = tmp_path / "severe.txt"
     path.write_text("cocaine\n")
     nf = NameFilter(str(tmp_path / "blocked.txt"), str(path))
     pipeline = ModerationPipeline(nf, FakeAi(Classification.SAFE))
     outcome, reason = await pipeline.evaluate("Cocaine")
 
-    assert outcome == ModerationOutcome.MANUAL_REVIEW
-    assert "review" in reason.casefold()
+    assert outcome == ModerationOutcome.APPROVE
+    assert reason == "fake"
 
 
 @pytest.mark.asyncio
@@ -150,25 +153,35 @@ async def test_multiword_support_impersonation_rule_still_rejects(tmp_path):
     assert outcome == ModerationOutcome.REJECT
 
 @pytest.mark.asyncio
-async def test_plain_personal_names_autoapprove_without_calling_ai(tmp_path):
-    class NeverCalled:
-        async def classify_name(self, _name):
-            raise AssertionError("plain personal names should use the offline-safe path")
-
+async def test_ai_checks_ordinary_names_in_multiple_scripts_when_configured(tmp_path):
     nf = NameFilter(str(tmp_path / "blocked.txt"), str(tmp_path / "severe.txt"))
-    pipeline = ModerationPipeline(nf, NeverCalled())
+    ai = FakeAi(Classification.SAFE)
+    pipeline = ModerationPipeline(nf, ai)
     for name in ("Vasu Rathore", "Nikolai", "आरव शर्मा", "Алексей Иванов", "محمد علي"):
         outcome, _reason = await pipeline.evaluate(name)
         assert outcome == ModerationOutcome.APPROVE
+    assert len(ai.calls) == 5
 
 
 @pytest.mark.asyncio
-async def test_plain_personal_name_in_identity_context_uses_submitted_entry_only(tmp_path):
-    class NeverCalled:
-        async def classify_name(self, _name):
-            raise AssertionError("plain submitted name should not require AI")
-
+async def test_ai_receives_submitted_name_and_detection_context(tmp_path):
+    import json
     nf = NameFilter(str(tmp_path / "blocked.txt"), str(tmp_path / "severe.txt"))
+    ai = FakeAi(Classification.SAFE)
+    pipeline = ModerationPipeline(nf, ai)
     identity = "Profile name: Rahul Kumar\nUsername: rahul_kumar\nSubmitted entry name: Vasu Rathore"
-    outcome, _ = await ModerationPipeline(nf, NeverCalled()).evaluate(identity)
+    outcome, _ = await pipeline.evaluate(identity)
     assert outcome == ModerationOutcome.APPROVE
+    payload = json.loads(ai.calls[0])
+    assert payload["identity_fields"][-1]["original"] == "Vasu Rathore"
+
+
+@pytest.mark.asyncio
+async def test_unavailable_ai_uses_only_conservative_plain_name_fallback(tmp_path):
+    nf = NameFilter(str(tmp_path / "blocked.txt"), str(tmp_path / "severe.txt"))
+    ai = FakeAi(Classification.UNCERTAIN, reason="AI moderation not configured")
+    pipeline = ModerationPipeline(nf, ai)
+    safe_outcome, _ = await pipeline.evaluate("Rahul Kumar")
+    ambiguous_outcome, _ = await pipeline.evaluate("Some_Name")
+    assert safe_outcome == ModerationOutcome.APPROVE
+    assert ambiguous_outcome == ModerationOutcome.MANUAL_REVIEW

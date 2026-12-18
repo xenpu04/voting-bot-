@@ -197,17 +197,32 @@ class NameFilter:
         return str(text or "").strip()
 
     def is_plain_display_name(self, text: str) -> bool:
-        """Recognize a conservative, unambiguous personal-name shape offline.
+        """Recognize a conservative personal-name shape for offline fallback.
 
-        This is only a fast path after URL, reserved-name, severe-rule and
-        ambiguous-rule checks have run. It is not a semantic substitute for
-        AI review of unusual, promotional, numeric or symbol-heavy names.
+        Unicode compatibility forms (including common mathematical/fraktur
+        alphabets) are normalized for shape detection only. A small number of
+        decorative symbols are allowed at the edges, but punctuation or
+        symbols inside the actual name still require AI/manual review.
         """
-        value = _strip_invisible(unicodedata.normalize("NFKC", self._submitted_entry_field(text)))
-        value = " ".join(value.split())
-        if not 2 <= len(value) <= 64:
+        value = _strip_invisible(unicodedata.normalize("NFKC", self._submitted_entry_field(text))).strip()
+
+        def is_edge_decoration(char: str) -> bool:
+            category = unicodedata.category(char)
+            return category.startswith("S") or "VARIATION SELECTOR" in unicodedata.name(char, "")
+
+        # Ignore decorative emoji/symbol wrappers around a name, not symbols
+        # inserted between letters where they could hide a word.
+        decorations = 0
+        while value and is_edge_decoration(value[0]):
+            value = value[1:].lstrip()
+            decorations += 1
+        while value and is_edge_decoration(value[-1]):
+            value = value[:-1].rstrip()
+            decorations += 1
+        if decorations > 6 or not 2 <= len(value) <= 64:
             return False
-        tokens = value.split(" ")
+
+        tokens = value.split()
         if not 1 <= len(tokens) <= 4:
             return False
         allowed_punctuation = {"'", "’", "ʼ", "-", ".", "·"}
@@ -242,15 +257,14 @@ class NameFilter:
             cased_tokens.append(token)
         if total_letters < 2:
             return False
+
         # In cased scripts, accept familiar title-cased name tokens but not
-        # camelCase phrases or all-lowercase ordinary-word combinations.
-        # Case-less writing systems remain supported.
+        # camelCase phrases or all-lowercase word combinations. Case-less
+        # writing systems remain supported without transliteration.
         if saw_cased_latin:
             for token in cased_tokens:
                 letters = "".join(ch for ch in token if unicodedata.category(ch).startswith("L"))
-                if not letters:
-                    return False
-                if not letters[0].isupper() or any(ch.isupper() for ch in letters[1:]):
+                if not letters or not letters[0].isupper() or any(ch.isupper() for ch in letters[1:]):
                     return False
         return True
 

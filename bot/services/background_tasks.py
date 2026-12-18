@@ -171,9 +171,12 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
                 logger.warning("Creator participant sync failed after moderation re-check")
 
         if status == "approved":
+            published = False
             if contestant_service is not None:
                 try:
-                    await contestant_service.publish_if_needed(context.bot, giveaway_id, participant.id)
+                    published = await contestant_service.publish_if_needed(
+                        context.bot, giveaway_id, participant.id
+                    )
                 except Exception:
                     logger.exception("Approved contestant publish failed after moderation re-check")
             if community is not None:
@@ -184,7 +187,12 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
                     pass
             message = (
                 f"✅ Your entry for <b>{esc(giveaway_title)}</b> has been approved "
-                "after an automatic safety re-check. Your voting card is now available."
+                "after an automatic safety re-check. "
+                + (
+                    "Your voting card is now available."
+                    if published else
+                    "The voting-channel card is still being delivered; the host and Owner have been notified and the Bot will retry."
+                )
             )
         else:
             message = (
@@ -219,6 +227,19 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
             except Exception:
                 # A user may have blocked the Bot or closed the DM.
                 pass
+
+
+async def job_retry_contestant_publications(context: ContextTypes.DEFAULT_TYPE):
+    """Retry approved contestant cards whose earlier Telegram post failed."""
+    contestant_service = context.bot_data.get("contestant_service")
+    if contestant_service is None:
+        return
+    try:
+        published = await contestant_service.retry_failed_publications(context.bot, limit=10)
+        if published:
+            logger.info("Retried and published %d approved contestant card(s)", published)
+    except Exception:
+        logger.exception("Failed to retry approved contestant channel publications")
 
 
 async def job_premium_expiry(context: ContextTypes.DEFAULT_TYPE):
@@ -301,6 +322,12 @@ def register_jobs(application) -> None:
     # This first sweep resumes overdue auto-end decisions shortly after restart.
     jq.run_repeating(job_auto_end_giveaways, interval=60, first=5, name="auto_end_giveaways")
     jq.run_repeating(job_retry_name_moderation, interval=60, first=20, name="retry_name_moderation_capacity")
+    jq.run_repeating(
+        job_retry_contestant_publications,
+        interval=120,
+        first=45,
+        name="retry_contestant_publications",
+    )
     jq.run_repeating(job_membership_monitor, interval=300, first=30, name="membership_monitor")
     jq.run_repeating(job_premium_expiry, interval=3600, first=60, name="premium_expiry")
     jq.run_repeating(job_premium_expiry_warnings, interval=21600, first=90, name="premium_expiry_warnings")

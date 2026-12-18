@@ -34,10 +34,8 @@ class ModerationPipeline:
         if hasattr(self.name_filter, "contains_link_or_contact") and self.name_filter.contains_link_or_contact(name):
             return ModerationOutcome.REJECT, "Links and contact details are not allowed in participant names"
 
-        # Owner-maintained local rules remain available offline. A single
-        # role-like word can also be a legitimate display name, so send that
-        # case to a human reviewer instead of issuing an automatic rejection.
-        # Clear multi-word impersonation phrases remain deterministic rejects.
+        # Owner-maintained reserved names stay deterministic. A lone role-like
+        # word can also be a legitimate name, so it is held for human review.
         blocked_name_match = (
             self.name_filter.blocked_name_match(name)
             if hasattr(self.name_filter, "blocked_name_match") else None
@@ -64,31 +62,52 @@ class ModerationPipeline:
             self.name_filter.review_rule_match(name)
             if hasattr(self.name_filter, "review_rule_match") else None
         )
-        # Plain personal-name shapes that pass every deterministic safety
-        # rule should not consume the provider's tiny name-classification RPM.
-        # Ambiguous/reserved terms were already diverted by review_match above.
-        if (
-            not review_match
-            and hasattr(self.name_filter, "is_plain_display_name")
-            and self.name_filter.is_plain_display_name(name)
-        ):
-            return ModerationOutcome.APPROVE, "Ordinary display-name format passed local checks"
 
+        # Run the policy-following AI classifier for every non-deterministic
+        # entry, including conventional personal names. This lets the model
+        # read the original script and the detection-only variants instead of
+        # silently bypassing AI whenever a name looks familiar.
         ai_input = (
             self.name_filter.moderation_context(name)
             if hasattr(self.name_filter, "moderation_context") else name
         )
         classification, reason = await self.ai.classify_name(ai_input)
+
         if classification in (Classification.SEVERE_REJECT, Classification.PERMANENT_BAN):
             return ModerationOutcome.SEVERE_REJECT, reason
         if classification == Classification.SAFE:
-            if review_match:
-                return ModerationOutcome.MANUAL_REVIEW, "An ambiguous or closely matching term needs human review"
+            # A high-confidence SAFE model verdict resolves fuzzy/local
+            # similarity hints; those hints alone must not force a false
+            # positive manual review.
             return ModerationOutcome.APPROVE, reason
         if classification == Classification.REJECT:
             return ModerationOutcome.REJECT, reason
 
-        # SUSPICIOUS/UNCERTAIN includes ambiguous acronyms, low-confidence
-        # decisions, malformed responses and Groq quota/network failures.
-        # Do not spend a second API call or auto-approve; route to a person.
+        # If the AI provider is absent, cooling down, or at its documented
+        # request capacity, allow only a conservative personal-name shape
+        # through the local fallback. Anything promotional, symbol-heavy,
+        # numeric, ambiguous, or close to a high-risk local term stays held.
+        retryable_prefixes = (
+            "AI moderation not configured",
+            "Name moderation capacity reached",
+            "Groq moderation quota cooldown",
+            "All API keys temporarily unavailable",
+            "AI request timed out",
+            "AI request failed",
+        )
+        provider_unavailable = any(str(reason or "").startswith(prefix) for prefix in retryable_prefixes)
+        if (
+            provider_unavailable
+            and not review_match
+            and hasattr(self.name_filter, "is_plain_display_name")
+            and self.name_filter.is_plain_display_name(name)
+        ):
+            return (
+                ModerationOutcome.APPROVE,
+                "Conservative personal-name format passed offline fallback while AI was unavailable",
+            )
+
+        # Ambiguous, low-confidence, malformed, rate-limited, or unavailable
+        # non-name-like submissions stay pending for review/retry. Never
+        # auto-approve an unusual name simply because the provider failed.
         return ModerationOutcome.MANUAL_REVIEW, reason
