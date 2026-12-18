@@ -21,14 +21,14 @@ class FakeAi:
 
 
 @pytest.mark.asyncio
-async def test_local_filter_remains_a_veto_but_ai_is_still_called(tmp_path):
+async def test_generic_local_filter_match_does_not_override_ai_safe(tmp_path):
     path = tmp_path / "blocked.txt"
     path.write_text("badname\n")
     nf = NameFilter(str(path))
     ai = FakeAi(Classification.SAFE)
     pipeline = ModerationPipeline(nf, ai)
     outcome, _ = await pipeline.evaluate("BadName")
-    assert outcome == ModerationOutcome.REJECT
+    assert outcome == ModerationOutcome.APPROVE
     assert len(ai.calls) == 1
 
 
@@ -124,32 +124,31 @@ def test_unicode_name_is_preserved_without_confusable_rewrite(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_ambiguous_role_word_is_reviewed_not_rejected(tmp_path):
+async def test_harmless_role_word_is_auto_approved_when_ai_says_safe(tmp_path):
     blocked = tmp_path / "blocked.txt"
     blocked.write_text("admin\nmoderator\ntelegram support\n", encoding="utf-8")
     nf = NameFilter(str(blocked))
     pipeline = ModerationPipeline(nf, FakeAi(Classification.SAFE))
-    outcome, reason = await pipeline.evaluate("Admin")
-    assert outcome == ModerationOutcome.MANUAL_REVIEW
-    assert "review" in reason.casefold()
+    outcome, _reason = await pipeline.evaluate("Admin")
+    assert outcome == ModerationOutcome.APPROVE
 
 
 @pytest.mark.asyncio
-async def test_role_word_inside_legitimate_name_is_reviewed_not_hard_rejected(tmp_path):
+async def test_role_word_inside_legitimate_name_is_auto_approved_when_ai_says_safe(tmp_path):
     blocked = tmp_path / "blocked.txt"
     blocked.write_text("admin\nmoderator\ntelegram support\n", encoding="utf-8")
     nf = NameFilter(str(blocked))
     pipeline = ModerationPipeline(nf, FakeAi(Classification.SAFE))
     outcome, _ = await pipeline.evaluate("Aarav Admin")
-    assert outcome == ModerationOutcome.MANUAL_REVIEW
+    assert outcome == ModerationOutcome.APPROVE
 
 
 @pytest.mark.asyncio
-async def test_multiword_support_impersonation_rule_still_rejects(tmp_path):
+async def test_support_impersonation_is_rejected_by_ai_policy(tmp_path):
     blocked = tmp_path / "blocked.txt"
     blocked.write_text("admin\nmoderator\ntelegram support\n", encoding="utf-8")
     nf = NameFilter(str(blocked))
-    pipeline = ModerationPipeline(nf, FakeAi(Classification.SAFE))
+    pipeline = ModerationPipeline(nf, FakeAi(Classification.REJECT))
     outcome, _ = await pipeline.evaluate("Telegram Support")
     assert outcome == ModerationOutcome.REJECT
 
