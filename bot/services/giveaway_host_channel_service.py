@@ -93,32 +93,19 @@ class GiveawayHostChannelService(ChannelService):
         return rec
 
     async def list_for_owner(self, owner_id: int):
-        # The current wizard uses GIVEAWAY_HOST_CHANNEL records. Older
-        # deployments saved connected destinations as CHANNEL records, so
-        # read those as a backwards-compatible source without moving or
-        # modifying them (Force Join configuration remains separate).
         channels = await self.records.list(self.RECORD_TYPE, status="active")
-        legacy_channels = await self.records.list("CHANNEL", status="active")
-        linked = [c for c in channels + legacy_channels if _is_linked(c, owner_id)]
-
-        # Prefer a current host-channel record if both namespaces contain
-        # the same chat. Re-check the requester's live Telegram admin status.
-        unique: dict[str, object] = {}
-        for channel in linked:
-            chat_id = str(channel.data.get("chat_id"))
-            current = unique.get(chat_id)
-            if current is None or channel.type == self.RECORD_TYPE:
-                unique[chat_id] = channel
-
+        linked = [c for c in channels if _is_linked(c, owner_id)]
+        # Always check the real Telegram admin status, including for the
+        # primary owner, so a demoted host cannot pick a stale channel.
         result = []
-        for channel in unique.values():
+        for channel in linked:
             if await self._requester_is_channel_admin(channel.data["chat_id"], owner_id):
                 result.append(channel)
         return result
 
     async def get(self, channel_record_id: str):
         rec = await self.records.get(channel_record_id)
-        if rec is None or rec.type not in {self.RECORD_TYPE, "CHANNEL"} or rec.status != "active":
+        if rec is None or rec.type != self.RECORD_TYPE or rec.status != "active":
             return None
         return rec
 
