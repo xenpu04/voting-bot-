@@ -220,8 +220,9 @@ class ChannelService:
         return [c for c in linked if await self._still_authorized(c, owner_id)]
 
     async def _still_authorized(self, rec, user_id: int) -> bool:
-        if rec.data.get("owner_id") == user_id:
-            return True
+        # Re-check every linked admin, including the original connector.
+        # A saved CHANNEL record is not proof that the user still has admin
+        # rights today; Telegram may have demoted them since connection.
         return await self._requester_is_channel_admin(rec.data["chat_id"], user_id)
 
     async def get(self, channel_record_id: str):
@@ -321,11 +322,12 @@ class ChannelService:
                 "last_missing_permissions": verification.missing_permissions,
             },
         )
-        if not verification.ok:
-            raise ChannelError(
-                "bot_not_admin" if verification.bot_present else "bot_absent",
-                ",".join(verification.missing_permissions),
-            )
+        if not verification.bot_present:
+            raise ChannelError("bot_absent")
+        if not verification.bot_is_admin:
+            raise ChannelError("bot_not_admin")
+        if verification.missing_permissions:
+            raise ChannelError("missing_permissions", ",".join(verification.missing_permissions))
 
         user_rec = await self.records.find_one("USER", user_id=owner_id)
         if user_rec is None:
