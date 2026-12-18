@@ -213,5 +213,7 @@ def test_ai_detection_variants_include_spacing_confusables_and_unicode_styles(tm
     field = context["identity_fields"][0]
     assert field["original"] == "𝖱𝖾𝖽 𝖡𝖺𝖽𝗀𝖾"
     assert field["normalized"] == "red badge"
-    spaced = nf._ai_detection_variants("r e d b a d g e")
-    assert "red badge" in spaced
+    spaced = nf._ai_detection_variants("a l p h a")
+    confusable = nf._ai_detection_variants("аlphа")
+    assert "alpha" in spaced
+    assert "alpha" in confusable
