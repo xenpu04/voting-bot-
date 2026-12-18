@@ -129,7 +129,7 @@ async def test_campaign_setup_validates_inputs_and_persists_end_time(records, au
     service = GiveawayService(records, audit)
     user_data = {}
     context = FakeContext({"giveaway_service": service}, user_data)
-    # With no ChannelService, only the isolated test fallback is used.
+    # The helper explicitly selects a test hosting channel before setup.
     await _start_wizard(context)
     assert not await service.list_by_host(HOST_ID)
     pending = user_data["gw_pending_create"]
