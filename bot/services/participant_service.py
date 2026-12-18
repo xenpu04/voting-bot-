@@ -11,6 +11,7 @@ from services.moderation_pipeline import ModerationPipeline, ModerationOutcome
 
 class ParticipantService:
     _RETRYABLE_MODERATION_REASONS = (
+        "AI moderation not configured",
         "Name moderation capacity reached",
         "Groq moderation quota cooldown",
         "AI request timed out",
@@ -192,17 +193,20 @@ class ParticipantService:
                 outcome, detail = ModerationOutcome.MANUAL_REVIEW, "AI request failed"
 
             if outcome == ModerationOutcome.MANUAL_REVIEW:
-                retry_again = (
-                    self._is_retryable_moderation_reason(detail)
-                    and attempts + 1 < 4
-                )
+                retryable = self._is_retryable_moderation_reason(detail)
+                missing_configuration = str(detail or "").startswith("AI moderation not configured")
+                # A missing provider key is a setup problem, not a final human
+                # policy verdict. Keep the original submission available for
+                # automatic re-check after the Owner configures the key.
+                retry_again = retryable and (missing_configuration or attempts + 1 < 12)
+                retry_delay = 300 if missing_configuration else 90
                 await self.records.update(
                     record.id,
                     data={
                         "moderation_detail": str(detail or "Name moderation requires review")[:180],
                         "moderation_retry_attempts": attempts + 1,
                         "moderation_retry_pending": retry_again,
-                        "moderation_retry_after": current_time + 75 if retry_again else 0,
+                        "moderation_retry_after": current_time + retry_delay if retry_again else 0,
                         "moderation_retry_input": retry_input if retry_again else "",
                     },
                 )
