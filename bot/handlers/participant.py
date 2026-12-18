@@ -289,10 +289,18 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "✅ You're in! Your entry has been approved.\n\n" + participant_card(name, update.effective_user.id, 0),
             parse_mode="HTML",
         )
-        # Approved participant -> contestant profile in the voting channel,
-        # immediately and exactly once (see ContestantService docstring).
+        # Approved participant -> contestant profile in the voting channel.
+        # A failed Telegram send stays retryable; do not claim it is already
+        # visible when the channel rejected the post.
         contestant_service: ContestantService = context.bot_data["contestant_service"]
-        await contestant_service.publish_if_needed(context.bot, giveaway_id, rec.id)
+        published = await contestant_service.publish_if_needed(context.bot, giveaway_id, rec.id)
+        if not published:
+            latest = await participant_service.records.get(rec.id)
+            if latest is not None and not latest.data.get("published"):
+                await update.message.reply_text(
+                    "⚠️ Your entry is approved, but Telegram did not accept the voting-channel post yet. "
+                    "The bot has notified the host and will retry automatically."
+                )
     elif status == "rejected":
         await update.message.reply_text(
             "❌ You are not eligible with this name. Please try another name.",
