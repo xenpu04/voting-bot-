@@ -469,9 +469,7 @@ class NameFilter:
         confusable = raw.translate(_AI_CONFUSABLES)
         leet = raw.translate(_LEET)
         compact = _compact_alnum(base)
-        candidates = [
-            *_normalize_rule_text(raw_part) for raw_part in []
-        ]
+        candidates: list[str] = []
         # Keep transforms separate and combined so mixed-script + leetspeak
         # forms are represented without replacing the authoritative text.
         candidates.extend([
