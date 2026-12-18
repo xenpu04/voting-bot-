@@ -496,20 +496,30 @@ def channels_menu_keyboard(channels, active_id: str | None) -> InlineKeyboardMar
 
 
 def host_channel_picker_keyboard(channels, active_id: str | None, session_key: str) -> InlineKeyboardMarkup:
-    """Channel picker whose callbacks are tied to this specific creation session."""
+    """Select the publication channel or connect one inside this wizard session."""
     rows = []
     for c in channels:
         marker = "🟢 " if c.id == active_id else "⚪️ "
         label = f"{marker}{c.data.get('title', 'Untitled')}"
         rows.append([_btn(label, encode("gw_host_pick", c.id, session_key), PRIMARY)])
-    rows.append([_btn("➕ Connect Channel", encode("ch_add"), SUCCESS)])
+    rows.append([_btn("➕ CONNECT HOSTING CHANNEL", encode("gw_host_add", session_key), SUCCESS)])
     rows.append([_btn("🏠 Back to Menu", encode("home"))])
     return InlineKeyboardMarkup(rows)
 
 
+def host_channel_input_keyboard(session_key: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [_btn("↩️ BACK TO CHANNEL LIST", encode("gw_host_add_back", session_key), PRIMARY)],
+        [_btn("✖️ CANCEL SETUP", encode("gw_host_add_cancel", session_key), DANGER)],
+    ])
+
+
 def join_channel_picker_keyboard(other_channels, session_key: str) -> InlineKeyboardMarkup:
-    """Premium-only join-gate picker with session-bound selection and Back controls."""
-    rows = [[_btn("✅ Same as hosting channel", encode("gw_join_same", session_key), SUCCESS)]]
+    """Premium-only join-gate picker, separate from the publication channel."""
+    rows = [
+        [_btn("✅ BOT DEFAULT FORCE-JOIN", encode("gw_join_default", session_key), SUCCESS)],
+        [_btn("✅ SAME AS HOSTING CHANNEL", encode("gw_join_same", session_key), PRIMARY)],
+    ]
     for c in other_channels:
         label = c.data.get("title", "Untitled")
         rows.append([_btn(label, encode("gw_join_pick", c.id, session_key), PRIMARY)])
