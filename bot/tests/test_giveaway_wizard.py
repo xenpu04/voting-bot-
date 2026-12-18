@@ -1,6 +1,10 @@
 from __future__ import annotations
 import time
+from types import SimpleNamespace
+
 import pytest
+
+from config import CONFIG
 from services.giveaway_service import GiveawayService
 from handlers import giveaway_wizard as wizard
 from security.callbacks import encode
@@ -55,12 +59,44 @@ class FakeBot:
         raise RuntimeError("No Telegram API in unit test")
 
 
+class FakeHostChannelService:
+    def __init__(self):
+        self.channel = SimpleNamespace(
+            id="test-host-channel",
+            type="GIVEAWAY_HOST_CHANNEL",
+            data={"chat_id": -100777, "title": "Test Hosting Channel"},
+        )
+
+    async def list_for_owner(self, user_id):
+        return [self.channel]
+
+    async def verify_for_host(self, channel_record_id, user_id):
+        assert channel_record_id == self.channel.id
+        return self.channel
+
+    async def get_owned(self, channel_record_id, user_id):
+        return self.channel if channel_record_id == self.channel.id else None
+
+
 class FakeContext:
     def __init__(self, bot_data, user_data):
         self.bot_data, self.user_data, self.bot = bot_data, user_data, FakeBot()
+        self.bot_data.setdefault("giveaway_host_channel_service", FakeHostChannelService())
 
 
 HOST_ID = 777
+
+
+async def _start_wizard(context):
+    update = FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID)
+    await wizard.start_wizard(update, context)
+    session_key = context.user_data["gw_channel_session"]
+    pick = FakeCallbackUpdate(
+        encode("gw_host_pick", "test-host-channel", session_key),
+        HOST_ID,
+    )
+    await wizard.host_channel_selected_callback(pick, context)
+    return pick
 
 
 async def _select_full_setup(context):
@@ -94,7 +130,7 @@ async def test_campaign_setup_validates_inputs_and_persists_end_time(records, au
     user_data = {}
     context = FakeContext({"giveaway_service": service}, user_data)
     # With no ChannelService, only the isolated test fallback is used.
-    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    await _start_wizard(context)
     assert not await service.list_by_host(HOST_ID)
     pending = user_data["gw_pending_create"]
     assert pending["step"] == "setup_mode"
@@ -130,6 +166,9 @@ async def test_campaign_setup_validates_inputs_and_persists_end_time(records, au
     assert data["min_votes"] == 25
     assert data["max_winners"] == 2
     assert data["multi_vote_enabled"] is False
+    assert data["channel_id"] == -100777
+    assert data["hosting_channel_record_id"] == "test-host-channel"
+    assert str(data["channel_id"]) not in {str(channel) for channel in data["required_channels"]}
     assert data["end_time"] > time.time()
     assert "gw_pending_create" not in user_data
 
@@ -139,7 +178,7 @@ async def test_campaign_setup_rejects_invalid_duration_and_winner_count(records,
     service = GiveawayService(records, audit)
     user_data = {}
     context = FakeContext({"giveaway_service": service}, user_data)
-    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    await _start_wizard(context)
     await _select_full_setup(context)
     await _send_step(context, "Title Here")
     await _send_step(context, "skip")
@@ -159,7 +198,7 @@ async def test_cancel_does_not_create_giveaway(records, audit):
     service = GiveawayService(records, audit)
     user_data = {}
     context = FakeContext({"giveaway_service": service}, user_data)
-    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    await _start_wizard(context)
     token = user_data["gw_pending_create"]["creation_key"]
     update = FakeCallbackUpdate(encode("gw_cancel", "setup_mode", token), HOST_ID)
     await wizard.cancel_giveaway_setup(update, context)
@@ -181,7 +220,7 @@ async def test_full_setup_can_skip_optional_fields_and_manual_duration(records, 
     service = GiveawayService(records, audit)
     user_data = {}
     context = FakeContext({"giveaway_service": service}, user_data)
-    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    await _start_wizard(context)
     await _select_full_setup(context)
     pending = user_data["gw_pending_create"]
 
@@ -225,7 +264,7 @@ async def test_quick_link_creates_manual_giveaway_without_details(records, audit
     service = GiveawayService(records, audit)
     user_data = {}
     context = FakeContext({"giveaway_service": service}, user_data)
-    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    await _start_wizard(context)
 
     token = user_data["gw_pending_create"]["creation_key"]
     update = FakeCallbackUpdate(encode("gw_setup_mode", "quick", token), HOST_ID)
@@ -261,7 +300,7 @@ async def test_quick_link_can_choose_multi_voting_off_and_back(records, audit):
     service = GiveawayService(records, audit)
     user_data = {}
     context = FakeContext({"giveaway_service": service}, user_data)
-    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    await _start_wizard(context)
     token = user_data["gw_pending_create"]["creation_key"]
 
     quick = FakeCallbackUpdate(encode("gw_setup_mode", "quick", token), HOST_ID)
@@ -287,7 +326,7 @@ async def test_back_preserves_previous_values_and_old_skip_button_is_ignored(rec
     service = GiveawayService(records, audit)
     user_data = {}
     context = FakeContext({"giveaway_service": service}, user_data)
-    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    await _start_wizard(context)
     await _select_full_setup(context)
 
     await _send_step(context, "Back Test Giveaway")
@@ -334,11 +373,11 @@ async def test_button_from_previous_setup_session_cannot_create_new_giveaway(rec
     user_data = {}
     context = FakeContext({"giveaway_service": service}, user_data)
 
-    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    await _start_wizard(context)
     old_token = user_data["gw_pending_create"]["creation_key"]
 
     # Re-starting the wizard gives the host a fresh session token.
-    await wizard.start_wizard(FakeUpdateMsg(FakeMessage(HOST_ID), HOST_ID), context)
+    await _start_wizard(context)
     current = user_data["gw_pending_create"]
     assert current["creation_key"] != old_token
 
