@@ -11,6 +11,7 @@ from services.giveaway_service import GiveawayService
 from services.participant_service import ParticipantService
 from services.contestant_service import ContestantService
 from services.notification_service import NotificationService
+from services.moderation_event_notifier import ModerationEventNotifier
 from services.moderation_pipeline import ModerationOutcome
 from security.permissions import Permissions
 from handlers import participant as participant_handlers
@@ -77,7 +78,7 @@ class FakeBot:
     def __init__(self):
         self.sent = []
 
-    async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None):
+    async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None, **kwargs):
         self.sent.append((chat_id, text, reply_markup))
         return FakeMessage(text, 0)
 
@@ -165,6 +166,9 @@ async def test_pending_review_is_sent_privately_to_the_giveaway_host(records, au
         "giveaway_service": GiveawayService(records, audit),
         "participant_service": ps,
         "anti_abuse": _permissive_anti_abuse(),
+        "moderation_event_notifier": ModerationEventNotifier(
+            bot=fake_bot, owner_id=999, log_chat_id=-10098765
+        ),
     }
     message = FakeMessage("Private Candidate Name", PARTICIPANT_TG_ID)
     update = FakeUpdateMsg(message, PARTICIPANT_TG_ID)
@@ -172,13 +176,14 @@ async def test_pending_review_is_sent_privately_to_the_giveaway_host(records, au
 
     await participant_handlers.handle_free_text(update, context)
 
-    assert len(fake_bot.sent) == 1
-    sent_text = fake_bot.sent[0][1]
-    assert fake_bot.sent[0][0] == HOST_ID
-    assert "Private Candidate Name" in sent_text
-    assert "tg://user?id=42" in sent_text
-    assert "••••0042" not in sent_text
-    assert fake_bot.sent[0][2] is not None  # Approve/Reject controls go to the host
+    assert [row[0] for row in fake_bot.sent] == [-10098765, 999, HOST_ID]
+    shared, owner, host = fake_bot.sent
+    assert "Private Candidate Name" not in shared[1]
+    assert "Private Candidate Name" in owner[1]
+    assert "Private Candidate Name" in host[1]
+    assert "tg://user?id=42" in host[1]
+    assert "••••0042" not in host[1]
+    assert owner[2] is not None and host[2] is not None  # both private cards have Approve/Reject
 
 
 @pytest.mark.asyncio
