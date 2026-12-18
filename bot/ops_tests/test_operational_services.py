@@ -161,14 +161,20 @@ def test_health_monitor_reports_metrics_and_deduplicates_alerts(tmp_path):
     assert "disk_percent" in snapshot
     assert "memory_percent" in snapshot
     assert "load_per_core" in snapshot  # diagnostic only; never an alert source
-    assert {"memory", "disk"}.issubset(set(snapshot["alerts"]))
+    assert "disk" in snapshot["alerts"]
+    assert ("memory" in snapshot["alerts"]) == (snapshot["memory_percent"] is not None)
     assert ("cpu_pressure" in snapshot["alerts"]) == (snapshot["cpu_pressure_percent"] is not None)
 
     asyncio.run(monitor.check_and_alert())
     asyncio.run(monitor.check_and_alert())
-    assert len(bot.messages) >= 2
-    # Same metric alert is rate-limited and not repeated on every poll.
-    assert len(bot.messages) == (3 if snapshot["cpu_pressure_percent"] is not None else 2)
+    expected_alerts = (
+        1
+        + int(snapshot["memory_percent"] is not None)
+        + int(snapshot["cpu_pressure_percent"] is not None)
+    )
+    # Each available cgroup metric alerts once; unavailable cgroup metrics
+    # remain unknown rather than falling back to host-wide values.
+    assert len(bot.messages) == expected_alerts
 
 
 def test_advanced_analytics_aggregates_recent_giveaways():
