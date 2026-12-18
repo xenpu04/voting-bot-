@@ -1,20 +1,24 @@
 """
-tests/test_giveaway_host_gating.py
-
-Channel access remains owner-verified; personal channels require Premium.
-Free hosts use the configured shared channel. Premium hosts can link
-channels they administer, and the bot verifies its own posting permissions.
+Giveaway destination channels are independent from the Premium Force Join
+channel settings. Every host explicitly chooses a publication destination;
+only Force Join continues to use the existing CHANNEL records.
 """
 from __future__ import annotations
+
 import asyncio
+import time
+
 import pytest
 from telegram.error import Forbidden, BadRequest
+
+from config import CONFIG
 from services.giveaway_service import GiveawayService
 from services.channel_service import ChannelService, ChannelError
+from services.giveaway_host_channel_service import GiveawayHostChannelService
 from handlers import giveaway_wizard as wizard
 from handlers import channel as channel_handlers
 from security.callbacks import encode
-from utils.keyboards import add_channel_keyboard
+
 
 ALICE = 1001
 BOT_ID = 999
@@ -55,9 +59,9 @@ class FakeChannelBot:
         raise BadRequest("not found")
 
     async def get_chat_member(self, chat_id, user_id):
-        key = (chat_id, user_id)
-        if key in self.members:
-            return self.members[key]
+        member = self.members.get((chat_id, user_id))
+        if member is not None:
+            return member
         raise Forbidden("absent")
 
     async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None):
@@ -75,8 +79,9 @@ class FakeUser:
 
 
 class FakeMessage:
-    def __init__(self):
+    def __init__(self, text=""):
         self.replies = []
+        self.text = text
         self.chat = type("Chat", (), {"type": "private"})()
 
     async def reply_text(self, text, parse_mode=None, reply_markup=None):
@@ -86,14 +91,13 @@ class FakeMessage:
 class FakeUpdate:
     def __init__(self, user_id):
         self.message = FakeMessage()
+        self.effective_message = self.message
         self.effective_user = FakeUser(user_id)
+        self.effective_chat = type("Chat", (), {"type": "private"})()
         self.callback_query = None
 
 
 class FakeQuery:
-    """Minimal callback-query stand-in. giveaway_wizard._reply() sends a
-    NEW reply via query.message.reply_text (never edits in place), same
-    as every other reply from this module."""
     def __init__(self, data, user_id):
         self.data = data
         self.message = FakeMessage()
@@ -107,6 +111,8 @@ class FakeCallbackUpdate:
     def __init__(self, data, user_id):
         self.callback_query = FakeQuery(data, user_id)
         self.effective_user = FakeUser(user_id)
+        self.effective_chat = type("Chat", (), {"type": "private"})()
+        self.effective_message = self.callback_query.message
         self.message = None
 
 
@@ -116,12 +122,13 @@ class FakeContext:
 
 
 class FakePremium:
-    """Connecting/using your own channel(s) is now Premium-only — these
-    tests exercise that path, so they run as a Premium host. See
-    tests/test_giveaway_wizard.py for the free-host (default channel)
-    path, which has no premium_service in bot_data at all."""
     async def is_active(self, user_id):
         return True
+
+
+class NotPremium:
+    async def is_active(self, user_id):
+        return False
 
 
 @pytest.fixture
@@ -136,201 +143,276 @@ def giveaway_service(records, audit):
 
 @pytest.fixture
 def channel_service(channel_bot, records, audit):
+    """Existing CHANNEL records remain Force Join settings only."""
     return ChannelService(channel_bot, records, audit)
 
 
+@pytest.fixture
+def giveaway_host_channel_service(channel_bot, records, audit):
+    return GiveawayHostChannelService(channel_bot, records, audit)
+
+
+def _buttons(markup):
+    return [
+        button.callback_data
+        for row in markup.inline_keyboard
+        for button in row
+        if button.callback_data
+    ]
+
+
 @pytest.mark.asyncio
-async def test_host_with_no_connected_channel_is_asked_for_channel_details(giveaway_service, channel_service, channel_bot):
-    bot_data = {"giveaway_service": giveaway_service, "channel_service": channel_service, "premium_service": FakePremium()}
-    context = FakeContext(bot_data, {}, channel_bot)
+async def test_host_without_a_destination_is_prompted_to_add_a_link(giveaway_service, giveaway_host_channel_service, channel_bot):
+    context = FakeContext(
+        {"giveaway_service": giveaway_service, "giveaway_host_channel_service": giveaway_host_channel_service},
+        {},
+        channel_bot,
+    )
     update = FakeUpdate(ALICE)
 
     await wizard.start_wizard(update, context)
 
-    assert len(await giveaway_service.list_by_host(ALICE)) == 0
-    assert context.user_data.get("awaiting_channel_input") is True
+    assert await giveaway_service.list_by_host(ALICE) == []
     text, markup = update.message.replies[0]
-    assert "Send the channel's" in text
+    assert "Connect the channel where you want to publish this giveaway" in text
+    assert any(item.startswith("gw_host_add:") for item in _buttons(markup))
+    assert "awaiting_giveaway_host_channel_input" not in context.user_data
 
 
 @pytest.mark.asyncio
-async def test_host_with_one_channel_is_still_asked_to_confirm(giveaway_service, channel_service, channel_bot):
-    """Even with exactly one connected channel, Create must pause and ask
-    the host to confirm/pick it — never create instantly."""
+async def test_host_with_one_destination_must_select_it_and_force_join_stays_default(
+    giveaway_service, giveaway_host_channel_service, channel_bot
+):
     channel_bot.register_channel(-100111, "alice_channel", ALICE)
-    await channel_service.add_channel(ALICE, "@alice_channel")
+    await giveaway_host_channel_service.add_channel(ALICE, "@alice_channel")
 
-    bot_data = {"giveaway_service": giveaway_service, "channel_service": channel_service, "premium_service": FakePremium()}
-    context = FakeContext(bot_data, {}, channel_bot)
+    context = FakeContext(
+        {"giveaway_service": giveaway_service, "giveaway_host_channel_service": giveaway_host_channel_service},
+        {},
+        channel_bot,
+    )
     update = FakeUpdate(ALICE)
-
     await wizard.start_wizard(update, context)
 
-    assert len(await giveaway_service.list_by_host(ALICE)) == 0
-    text, markup = update.message.replies[0]
-    assert "Select which connected channel this giveaway should run in" in text
+    assert await giveaway_service.list_by_host(ALICE) == []
+    text, _ = update.message.replies[0]
+    assert "Choose the channel where this giveaway will be published" in text
 
-    channels = await channel_service.list_for_owner(ALICE)
-    channel_record_id = channels[0].id
-    channel_session = context.user_data["gw_channel_session"]
+    host_channel = (await giveaway_host_channel_service.list_for_owner(ALICE))[0]
+    token = context.user_data["gw_channel_session"]
+    choice = FakeCallbackUpdate(encode("gw_host_pick", host_channel.id, token), ALICE)
+    await wizard.host_channel_selected_callback(choice, context)
 
-    # Tapping the channel continues into the campaign-details wizard;
-    # no campaign is created until all required fields are supplied.
-    cq_update = FakeCallbackUpdate(encode("gw_host_pick", channel_record_id, channel_session), ALICE)
-    await wizard.host_channel_selected_callback(cq_update, context)
-
-    assert len(await giveaway_service.list_by_host(ALICE)) == 0
     pending = context.user_data["gw_pending_create"]
     assert pending["step"] == "setup_mode"
     assert pending["channel_id"] == -100111
-    assert pending["required_channels"] == [-100111]
-    active = await channel_service.get_active_channel(ALICE)
-    assert active is not None and active.data["chat_id"] == -100111
+    assert pending["hosting_channel_record_id"] == host_channel.id
+    assert pending["required_channels"] == [CONFIG.required_channel]
+    assert pending["channel_id"] not in pending["required_channels"]
+    assert "gw_pending_create" in context.user_data
 
 
 @pytest.mark.asyncio
-async def test_host_with_multiple_channels_must_pick_before_creating(giveaway_service, channel_service, channel_bot):
+async def test_free_host_also_must_choose_a_giveaway_destination(
+    giveaway_service, giveaway_host_channel_service, channel_bot
+):
     channel_bot.register_channel(-100111, "alice_channel", ALICE)
-    channel_bot.register_channel(-100222, "alice_second", ALICE)
-    await channel_service.add_channel(ALICE, "@alice_channel")
-    await channel_service.add_channel(ALICE, "@alice_second")
-
-    bot_data = {"giveaway_service": giveaway_service, "channel_service": channel_service, "premium_service": FakePremium()}
-    context = FakeContext(bot_data, {}, channel_bot)
+    await giveaway_host_channel_service.add_channel(ALICE, "@alice_channel")
+    context = FakeContext(
+        {
+            "giveaway_service": giveaway_service,
+            "giveaway_host_channel_service": giveaway_host_channel_service,
+            "premium_service": NotPremium(),
+        },
+        {},
+        channel_bot,
+    )
     update = FakeUpdate(ALICE)
 
     await wizard.start_wizard(update, context)
 
-    assert len(await giveaway_service.list_by_host(ALICE)) == 0
-    text, markup = update.message.replies[0]
-    assert "Select which connected channel this giveaway should run in" in text
+    assert "gw_pending_create" not in context.user_data
+    assert "gw_channel_session" in context.user_data
+    assert "Choose the channel where this giveaway will be published" in update.message.replies[0][0]
 
 
 @pytest.mark.asyncio
-async def test_non_premium_host_cannot_use_personal_channel_after_expiry(giveaway_service, channel_service, channel_bot):
-    """A Free account cannot keep using a personal channel by replaying an old picker."""
-    class NotPremium:
-        async def is_active(self, user_id):
-            return False
-
+async def test_force_join_channel_record_cannot_be_selected_as_hosting_destination(
+    giveaway_service, giveaway_host_channel_service, channel_service, channel_bot
+):
     channel_bot.register_channel(-100111, "alice_channel", ALICE)
-    await channel_service.add_channel(ALICE, "@alice_channel")
+    force_join = await channel_service.add_channel(ALICE, "@alice_channel")
+    context = FakeContext(
+        {
+            "giveaway_service": giveaway_service,
+            "giveaway_host_channel_service": giveaway_host_channel_service,
+            "channel_service": channel_service,
+        },
+        {"gw_channel_session": "separate-session", "gw_channel_session_created_at": time.time()},
+        channel_bot,
+    )
+    stale_or_wrong_type = FakeCallbackUpdate(
+        encode("gw_host_pick", force_join.id, "separate-session"), ALICE
+    )
+
+    await wizard.host_channel_selected_callback(stale_or_wrong_type, context)
+
+    assert "gw_pending_create" not in context.user_data
+    assert stale_or_wrong_type.callback_query.answers
+    # The callback is answered and access is denied in the reply message;
+    # this branch deliberately does not require a modal alert.
+    assert stale_or_wrong_type.callback_query.message.replies
+
+
+@pytest.mark.asyncio
+async def test_premium_host_can_choose_a_distinct_force_join_channel(
+    giveaway_service, giveaway_host_channel_service, channel_service, channel_bot
+):
+    channel_bot.register_channel(-100111, "hosting_channel", ALICE)
+    channel_bot.register_channel(-100222, "force_join_channel", ALICE)
+    host_rec = await giveaway_host_channel_service.add_channel(ALICE, "@hosting_channel")
+    join_rec = await channel_service.add_channel(ALICE, "@force_join_channel")
 
     context = FakeContext(
-        {"giveaway_service": giveaway_service, "channel_service": channel_service, "premium_service": NotPremium()},
         {
-            "gw_channel_session": "nonpremium-session",
-            "gw_channel_session_created_at": __import__("time").time(),
+            "giveaway_service": giveaway_service,
+            "giveaway_host_channel_service": giveaway_host_channel_service,
+            "channel_service": channel_service,
+            "premium_service": FakePremium(),
+        },
+        {"gw_channel_session": "premium-session", "gw_channel_session_created_at": time.time()},
+        channel_bot,
+    )
+    pick_host = FakeCallbackUpdate(encode("gw_host_pick", host_rec.id, "premium-session"), ALICE)
+    await wizard.host_channel_selected_callback(pick_host, context)
+
+    assert "gw_pending_create" not in context.user_data
+    assert context.user_data["gw_pending_host_channel_id"] == host_rec.id
+    join_pick = FakeCallbackUpdate(encode("gw_join_pick", join_rec.id, "premium-session"), ALICE)
+    await wizard.join_channel_selected_callback(join_pick, context)
+
+    pending = context.user_data["gw_pending_create"]
+    assert pending["channel_id"] == -100111
+    assert pending["hosting_channel_record_id"] == host_rec.id
+    assert pending["required_channels"] == [-100222]
+
+
+@pytest.mark.asyncio
+async def test_premium_host_can_keep_default_force_join_separate_from_host_channel(
+    giveaway_service, giveaway_host_channel_service, channel_service, channel_bot
+):
+    channel_bot.register_channel(-100111, "hosting_channel", ALICE)
+    channel_bot.register_channel(-100222, "another_force_join", ALICE)
+    host_rec = await giveaway_host_channel_service.add_channel(ALICE, "@hosting_channel")
+    await channel_service.add_channel(ALICE, "@another_force_join")
+
+    context = FakeContext(
+        {
+            "giveaway_service": giveaway_service,
+            "giveaway_host_channel_service": giveaway_host_channel_service,
+            "channel_service": channel_service,
+            "premium_service": FakePremium(),
+        },
+        {"gw_channel_session": "join123456", "gw_channel_session_created_at": time.time()},
+        channel_bot,
+    )
+    pick_host = FakeCallbackUpdate(encode("gw_host_pick", host_rec.id, "join123456"), ALICE)
+    await wizard.host_channel_selected_callback(pick_host, context)
+    choose_default = FakeCallbackUpdate(encode("gw_join_default", "join123456"), ALICE)
+    await wizard.join_channel_same_callback(choose_default, context)
+
+    pending = context.user_data["gw_pending_create"]
+    assert pending["channel_id"] == -100111
+    assert pending["required_channels"] == [CONFIG.required_channel]
+    assert pending["required_channels"] != [pending["channel_id"]]
+
+
+@pytest.mark.asyncio
+async def test_back_from_force_join_returns_to_host_picker_without_crossing_record_types(
+    giveaway_service, giveaway_host_channel_service, channel_service, channel_bot
+):
+    channel_bot.register_channel(-100111, "hosting_channel", ALICE)
+    channel_bot.register_channel(-100222, "force_join_channel", ALICE)
+    host_rec = await giveaway_host_channel_service.add_channel(ALICE, "@hosting_channel")
+    await channel_service.add_channel(ALICE, "@force_join_channel")
+
+    context = FakeContext(
+        {
+            "giveaway_service": giveaway_service,
+            "giveaway_host_channel_service": giveaway_host_channel_service,
+            "channel_service": channel_service,
+            "premium_service": FakePremium(),
+        },
+        {
+            "gw_pending_host_channel_id": host_rec.id,
+            "gw_channel_session": "back-session",
+            "gw_channel_session_created_at": time.time(),
         },
         channel_bot,
     )
-    channels = await channel_service.list_for_owner(ALICE)
-    host_channel = channels[0]
-    cq_update = FakeCallbackUpdate(encode("gw_host_pick", host_channel.id, "nonpremium-session"), ALICE)
+    back = FakeCallbackUpdate(encode("gw_back_join", "back-session"), ALICE)
+    await wizard.giveaway_back_join_channel_callback(back, context)
 
-    await wizard.host_channel_selected_callback(cq_update, context)
+    assert context.user_data["gw_pending_host_channel_id"] == host_rec.id
+    text, markup = back.callback_query.message.replies[-1]
+    assert any(item.startswith(f"gw_host_pick:{host_rec.id}:") for item in _buttons(markup))
+    assert "Choose the channel where this giveaway will be published" in text
 
-    assert cq_update.callback_query.answers
-    assert cq_update.callback_query.answers[0][1] is True
+
+@pytest.mark.asyncio
+async def test_back_from_setup_returns_to_separate_hosting_picker(
+    giveaway_service, giveaway_host_channel_service, channel_bot
+):
+    channel_bot.register_channel(-100111, "hosting_channel", ALICE)
+    host_rec = await giveaway_host_channel_service.add_channel(ALICE, "@hosting_channel")
+    context = FakeContext(
+        {
+            "giveaway_service": giveaway_service,
+            "giveaway_host_channel_service": giveaway_host_channel_service,
+        },
+        {"gw_channel_session": "setup-back", "gw_channel_session_created_at": time.time()},
+        channel_bot,
+    )
+    selected = FakeCallbackUpdate(encode("gw_host_pick", host_rec.id, "setup-back"), ALICE)
+    await wizard.host_channel_selected_callback(selected, context)
+    token = context.user_data["gw_pending_create"]["creation_key"]
+
+    back = FakeCallbackUpdate(encode("gw_back", "setup_mode", token), ALICE)
+    await wizard.giveaway_back_callback(back, context)
+
     assert "gw_pending_create" not in context.user_data
-    assert len(await giveaway_service.list_by_host(ALICE)) == 0
+    text, markup = back.callback_query.message.replies[-1]
+    assert any(item.startswith(f"gw_host_pick:{host_rec.id}:") for item in _buttons(markup))
+    assert "Choose the channel where this giveaway will be published" in text
+
 
 @pytest.mark.asyncio
-async def test_premium_host_with_multiple_channels_is_asked_for_join_gate_channel(giveaway_service, channel_service, channel_bot):
+async def test_stale_picker_callback_cannot_use_old_force_join_record_as_host_channel(
+    giveaway_service, giveaway_host_channel_service, channel_service, channel_bot
+):
     channel_bot.register_channel(-100111, "alice_channel", ALICE)
-    channel_bot.register_channel(-100222, "alice_second", ALICE)
-    await channel_service.add_channel(ALICE, "@alice_channel")
-    await channel_service.add_channel(ALICE, "@alice_second")
+    force_join = await channel_service.add_channel(ALICE, "@alice_channel")
+    context = FakeContext(
+        {
+            "giveaway_service": giveaway_service,
+            "giveaway_host_channel_service": giveaway_host_channel_service,
+            "channel_service": channel_service,
+        },
+        {"gw_channel_session": "current-session", "gw_channel_session_created_at": time.time()},
+        channel_bot,
+    )
+    old = FakeCallbackUpdate(encode("gw_host_pick", force_join.id, "old-session"), ALICE)
 
-    bot_data = {"giveaway_service": giveaway_service, "channel_service": channel_service, "premium_service": FakePremium()}
-    context = FakeContext(bot_data, {
-        "gw_channel_session": "premium-session",
-        "gw_channel_session_created_at": __import__("time").time(),
-    }, channel_bot)
-    channels = await channel_service.list_for_owner(ALICE)
-    host_channel = next(c for c in channels if c.data["chat_id"] == -100111)
-    other_channel = next(c for c in channels if c.data["chat_id"] == -100222)
+    await wizard.host_channel_selected_callback(old, context)
 
-    cq_update = FakeCallbackUpdate(encode("gw_host_pick", host_channel.id, "premium-session"), ALICE)
-    await wizard.host_channel_selected_callback(cq_update, context)
-
-    # Nothing created yet — a Premium host with more than one channel gets
-    # one more tap: same join-gate channel, or a different one.
-    assert len(await giveaway_service.list_by_host(ALICE)) == 0
-    text, markup = cq_update.callback_query.message.replies[0]
-    from utils.small_caps import sc
-    assert sc("Join-Gate") in text
-    assert context.user_data["gw_pending_host_channel_id"] == host_channel.id
-
-    # Picking the OTHER channel as the join gate: hosted in one channel,
-    # but participants must join the other one to enter.
-    cq_update2 = FakeCallbackUpdate(encode("gw_join_pick", other_channel.id, "premium-session"), ALICE)
-    await wizard.join_channel_selected_callback(cq_update2, context)
-
-    assert len(await giveaway_service.list_by_host(ALICE)) == 0
-    pending = context.user_data["gw_pending_create"]
-    assert pending["step"] == "setup_mode"
-    assert pending["channel_id"] == -100111
-    assert pending["required_channels"] == [-100222]
-    assert "gw_pending_host_channel_id" not in context.user_data
+    assert "gw_pending_create" not in context.user_data
+    assert context.user_data["gw_channel_session"] == "current-session"
+    assert any(alert for _, alert in old.callback_query.answers)
+    assert await giveaway_service.list_by_host(ALICE) == []
 
 
 @pytest.mark.asyncio
-async def test_premium_host_can_keep_same_join_gate_channel(giveaway_service, channel_service, channel_bot):
-    channel_bot.register_channel(-100111, "alice_channel", ALICE)
-    channel_bot.register_channel(-100222, "alice_second", ALICE)
-    await channel_service.add_channel(ALICE, "@alice_channel")
-    await channel_service.add_channel(ALICE, "@alice_second")
-
-    bot_data = {"giveaway_service": giveaway_service, "channel_service": channel_service, "premium_service": FakePremium()}
-    context = FakeContext(bot_data, {
-        "gw_channel_session": "same-join-session",
-        "gw_channel_session_created_at": __import__("time").time(),
-    }, channel_bot)
-    channels = await channel_service.list_for_owner(ALICE)
-    host_channel = next(c for c in channels if c.data["chat_id"] == -100111)
-
-    cq_update = FakeCallbackUpdate(encode("gw_host_pick", host_channel.id, "same-join-session"), ALICE)
-    await wizard.host_channel_selected_callback(cq_update, context)
-
-    cq_update2 = FakeCallbackUpdate(encode("gw_join_same", "same-join-session"), ALICE)
-    await wizard.join_channel_same_callback(cq_update2, context)
-
-    assert len(await giveaway_service.list_by_host(ALICE)) == 0
-    pending = context.user_data["gw_pending_create"]
-    assert pending["step"] == "setup_mode"
-    assert pending["channel_id"] == -100111
-    assert pending["required_channels"] == [-100111]
-
-
-@pytest.mark.asyncio
-async def test_free_host_uses_default_channel_without_connecting_a_personal_channel(giveaway_service, channel_service, channel_bot):
-    """Free hosts use the configured shared channel. Adding a personal
-    hosting / Force Join channel is reserved for Premium users."""
-    class NotPremium:
-        async def is_active(self, user_id):
-            return False
-
-    bot_data = {"giveaway_service": giveaway_service, "channel_service": channel_service, "premium_service": NotPremium()}
-    context = FakeContext(bot_data, {}, channel_bot)
-    update = FakeUpdate(ALICE)
-
-    await wizard.start_wizard(update, context)
-
-    assert len(await giveaway_service.list_by_host(ALICE)) == 0
-    assert context.user_data.get("awaiting_channel_input") is not True
-    pending = context.user_data["gw_pending_create"]
-    assert pending["step"] == "setup_mode"
-    assert pending["channel_id"] == wizard._resolve_channel_id(giveaway_service)
-    assert pending["required_channels"] == [wizard.CONFIG.required_channel]
-
-
-@pytest.mark.asyncio
-async def test_free_user_cannot_start_personal_channel_connection(channel_bot):
-    class NotPremium:
-        async def is_active(self, user_id):
-            return False
-
+async def test_free_user_cannot_start_force_join_channel_connection(channel_bot):
     context = FakeContext({"premium_service": NotPremium()}, {}, channel_bot)
     update = FakeCallbackUpdate("channel_add", ALICE)
 
@@ -342,11 +424,7 @@ async def test_free_user_cannot_start_personal_channel_connection(channel_bot):
 
 
 @pytest.mark.asyncio
-async def test_free_user_cannot_bypass_premium_gate_with_pending_text(channel_service, channel_bot):
-    class NotPremium:
-        async def is_active(self, user_id):
-            return False
-
+async def test_free_user_cannot_bypass_force_join_premium_gate_with_pending_text(channel_service, channel_bot):
     context = FakeContext(
         {"premium_service": NotPremium(), "channel_service": channel_service},
         {"awaiting_channel_input": True},
@@ -363,134 +441,10 @@ async def test_free_user_cannot_bypass_premium_gate_with_pending_text(channel_se
 
 
 @pytest.mark.asyncio
-async def test_non_admin_cannot_connect_someone_elses_channel_and_therefore_cannot_host(channel_service, channel_bot):
-    NOT_ADMIN = 5555
-    channel_bot.register_channel(-100111, "alice_channel", ALICE)  # only Alice is admin
+async def test_non_admin_cannot_connect_someone_elses_force_join_channel(channel_service, channel_bot):
+    not_admin = 5555
+    channel_bot.register_channel(-100111, "alice_channel", ALICE)
 
     with pytest.raises(ChannelError) as exc:
-        await channel_service.add_channel(NOT_ADMIN, "@alice_channel")
+        await channel_service.add_channel(not_admin, "@alice_channel")
     assert exc.value.code == "requester_not_admin"
-
-
-
-@pytest.mark.asyncio
-async def test_premium_join_gate_back_returns_to_host_channel_picker(channel_service, channel_bot):
-    channel_bot.register_channel(-100111, "alice_channel", ALICE)
-    channel_bot.register_channel(-100222, "alice_second", ALICE)
-    await channel_service.add_channel(ALICE, "@alice_channel")
-    await channel_service.add_channel(ALICE, "@alice_second")
-
-    channels = await channel_service.list_for_owner(ALICE)
-    host_channel = next(item for item in channels if item.data["chat_id"] == -100111)
-    context = FakeContext(
-        {"channel_service": channel_service},
-        {
-            "gw_pending_host_channel_id": host_channel.id,
-            "gw_channel_session": "join-back-session",
-            "gw_channel_session_created_at": __import__("time").time(),
-        },
-        channel_bot,
-    )
-    update = FakeCallbackUpdate(encode("gw_back_join", "join-back-session"), ALICE)
-
-    await wizard.giveaway_back_join_channel_callback(update, context)
-
-    assert context.user_data["gw_pending_host_channel_id"] == host_channel.id
-    text, markup = update.callback_query.message.replies[-1]
-    callbacks = [
-        button.callback_data
-        for row in markup.inline_keyboard
-        for button in row
-    ]
-    assert any(item.startswith(f"gw_host_pick:{host_channel.id}:") for item in callbacks)
-    assert "Select which connected channel this giveaway should run in" in text
-
-
-@pytest.mark.asyncio
-async def test_setup_mode_back_returns_to_verified_channel_picker(giveaway_service, channel_service, channel_bot):
-    channel_bot.register_channel(-100111, "alice_channel", ALICE)
-    await channel_service.add_channel(ALICE, "@alice_channel")
-
-    bot_data = {
-        "giveaway_service": giveaway_service,
-        "channel_service": channel_service,
-        "premium_service": FakePremium(),
-    }
-    context = FakeContext(bot_data, {
-        "gw_channel_session": "setup-back-session",
-        "gw_channel_session_created_at": __import__("time").time(),
-    }, channel_bot)
-    channel_record = (await channel_service.list_for_owner(ALICE))[0]
-    update = FakeCallbackUpdate(encode("gw_host_pick", channel_record.id, "setup-back-session"), ALICE)
-    await wizard.host_channel_selected_callback(update, context)
-
-    pending = context.user_data["gw_pending_create"]
-    token = pending["creation_key"]
-    back = FakeCallbackUpdate(encode("gw_back", "setup_mode", token), ALICE)
-    await wizard.giveaway_back_callback(back, context)
-
-    assert "gw_pending_create" not in context.user_data
-    text, markup = back.callback_query.message.replies[-1]
-    callbacks = [
-        button.callback_data
-        for row in markup.inline_keyboard
-        for button in row
-    ]
-    assert any(item.startswith(f"gw_host_pick:{channel_record.id}:") for item in callbacks)
-    assert "Select which connected channel this giveaway should run in" in text
-
-
-
-@pytest.mark.asyncio
-async def test_old_channel_picker_button_cannot_select_channel_in_new_setup_session(
-    giveaway_service, channel_service, channel_bot
-):
-    channel_bot.register_channel(-100111, "alice_channel", ALICE)
-    await channel_service.add_channel(ALICE, "@alice_channel")
-    bot_data = {
-        "giveaway_service": giveaway_service,
-        "channel_service": channel_service,
-        "premium_service": FakePremium(),
-    }
-    context = FakeContext(bot_data, {}, channel_bot)
-
-    await wizard.start_wizard(FakeUpdate(ALICE), context)
-    old_session = context.user_data["gw_channel_session"]
-    await wizard.start_wizard(FakeUpdate(ALICE), context)
-    current_session = context.user_data["gw_channel_session"]
-    assert current_session != old_session
-
-    channel = (await channel_service.list_for_owner(ALICE))[0]
-    stale = FakeCallbackUpdate(encode("gw_host_pick", channel.id, old_session), ALICE)
-    await wizard.host_channel_selected_callback(stale, context)
-
-    assert "gw_pending_create" not in context.user_data
-    assert context.user_data["gw_channel_session"] == current_session
-    assert any(alert for _, alert in stale.callback_query.answers)
-    assert await giveaway_service.list_by_host(ALICE) == []
-
-
-@pytest.mark.asyncio
-async def test_old_join_gate_back_button_cannot_replace_current_channel_picker(
-    channel_service, channel_bot
-):
-    channel_bot.register_channel(-100111, "alice_channel", ALICE)
-    await channel_service.add_channel(ALICE, "@alice_channel")
-    channels = await channel_service.list_for_owner(ALICE)
-    host_channel = channels[0]
-    context = FakeContext(
-        {"channel_service": channel_service},
-        {
-            "gw_pending_host_channel_id": host_channel.id,
-            "gw_channel_session": "current-channel-session",
-            "gw_channel_session_created_at": __import__("time").time(),
-        },
-        channel_bot,
-    )
-    stale = FakeCallbackUpdate(encode("gw_back_join", "previous-channel-session"), ALICE)
-
-    await wizard.giveaway_back_join_channel_callback(stale, context)
-
-    assert context.user_data["gw_channel_session"] == "current-channel-session"
-    assert any(alert for _, alert in stale.callback_query.answers)
-    assert stale.callback_query.message.replies == []

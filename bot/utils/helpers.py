@@ -35,6 +35,7 @@ USER_FACING_ERROR = "⚠️ Something went wrong. Please try again."
 # user at a time.
 AWAITING_STATE_KEYS = (
     "awaiting_channel_input",
+    "awaiting_giveaway_host_channel_input",
     "awaiting_payment_reference_for",
     "awaiting_vote_amount",
     "awaiting_name_for",

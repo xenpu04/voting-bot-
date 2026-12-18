@@ -30,6 +30,7 @@ class GiveawayService:
         data = {
             "host_id": host_id,
             "channel_id": channel_id,
+            "hosting_channel_record_id": config.get("hosting_channel_record_id"),
             "title": config.get("title", "Untitled Giveaway"),
             "description": config.get("description", ""),
             "prize": config.get("prize", ""),
@@ -37,13 +38,10 @@ class GiveawayService:
             "end_time": config.get("end_time"),
             "min_votes": config.get("min_votes", 0),
             "max_winners": config.get("max_winners", 1),
-            # Channels a participant must have joined to enter/vote in this
-            # giveaway. Free hosts always fall back to the bot's single
-            # default channel (spec: mandatory subscription); Premium hosts
-            # may instead require their own connected channel(s) — see
-            # handlers/giveaway_wizard.py, which is what actually decides
-            # this list at creation time. This default only matters for
-            # callers that don't pass it explicitly (e.g. tests).
+            # Force Join requirements are independent from channel_id, the
+            # giveaway's publishing destination. Host-channel selection
+            # never silently changes this list; it stays on the configured
+            # default unless the host explicitly selects a separate Force Join channel.
             "required_channels": config.get("required_channels") or [CONFIG.required_channel],
             "review_chat_id": config.get("review_chat_id"),
             "moderation_settings": config.get("moderation_settings", {}),
