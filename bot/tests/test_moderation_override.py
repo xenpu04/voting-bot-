@@ -231,3 +231,38 @@ async def test_giveaway_host_can_review_even_if_legacy_review_chat_is_different(
     permissions = Permissions(None, records)
     assert await permissions.is_review_admin(giveaway.id, HOST_ID) is True
 
+
+
+@pytest.mark.asyncio
+async def test_provider_capacity_is_queued_without_host_or_owner_manual_card(records, audit):
+    giveaway = await _make_giveaway(records, audit)
+    ps = ParticipantService(
+        records, audit,
+        FixedModeration(
+            ModerationOutcome.MANUAL_REVIEW,
+            reason="Name moderation capacity reached; manual review required",
+        ),
+    )
+    fake_bot = FakeBot()
+    bot_data = {
+        "giveaway_service": GiveawayService(records, audit),
+        "participant_service": ps,
+        "anti_abuse": _permissive_anti_abuse(),
+        "moderation_event_notifier": ModerationEventNotifier(
+            bot=fake_bot, owner_id=999, log_chat_id=-10098765
+        ),
+    }
+    message = FakeMessage("Rahul Kumar", PARTICIPANT_TG_ID)
+    update = FakeUpdateMsg(message, PARTICIPANT_TG_ID)
+    context = FakeContext(bot_data, fake_bot, {"awaiting_name_for": giveaway.id})
+
+    await participant_handlers.handle_free_text(update, context)
+
+    assert fake_bot.sent == []
+    assert any("queued" in reply.casefold() for reply in message.replies)
+    records_for_user = await records.find(
+        "PARTICIPANT", giveaway_id=giveaway.id, telegram_id=PARTICIPANT_TG_ID
+    )
+    assert len(records_for_user) == 1
+    assert records_for_user[0].status == "pending_review"
+    assert records_for_user[0].data["moderation_retry_pending"] is True
