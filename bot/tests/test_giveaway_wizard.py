@@ -307,7 +307,7 @@ async def test_quick_link_creates_manual_giveaway_without_details(records, audit
     assert len(context.bot.sent) == 1
     announcement = context.bot.sent[0]
     assert announcement["chat_id"] == -100777
-    assert "NEW GIVEAWAY STARTED" in announcement["text"]
+    assert "Tap below to enter the giveaway." in announcement["text"]
     assert f"https://t.me/TestVoteBot?start={rec.id}" in announcement["reply_markup"].inline_keyboard[0][0].url
     stored = await service.get(rec.id)
     assert stored.data["announcement_status"] == "sent"
