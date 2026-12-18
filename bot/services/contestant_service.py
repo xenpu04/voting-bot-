@@ -284,7 +284,9 @@ class ContestantService:
             giveaway_id = str(claim.data.get("giveaway_id") or "")
             participant_id = str(claim.data.get("participant_id") or "")
             if giveaway_id and participant_id:
-                if await self.publish_if_needed(bot, giveaway_id, participant_id):
+                if await self.publish_if_needed(
+                    bot, giveaway_id, participant_id, force_retry=True
+                ):
                     published += 1
         return published
 
