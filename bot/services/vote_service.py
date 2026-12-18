@@ -72,7 +72,11 @@ class VoteService:
             else {"giveaway_id": giveaway_id, "voter_id": voter_id}
         )
         existing = await self.records.find_one("VOTE", **scope)
-        return existing is not None and existing.status == "valid"
+        # A membership deduction removes the vote from the visible tally,
+        # but it does not refund the account's one-vote slot. The unique
+        # VOTE record remains the durable proof that this account already
+        # cast within the configured scope.
+        return existing is not None and existing.status in {"valid", "deducted"}
 
     async def _get_scoped_participant(self, giveaway_id: str, participant_id: str):
         """Loophole close: callback_data (and /addvote's typed participant_id)
