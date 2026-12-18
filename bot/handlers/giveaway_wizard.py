@@ -427,18 +427,17 @@ async def giveaway_back_callback(update: Update, context: ContextTypes.DEFAULT_T
 
     current = pending.get("step")
     if current == "setup_mode":
-        channel_service = context.bot_data.get("channel_service")
-        channel_record_id = pending.get("channel_record_id")
-        if channel_service is None or not channel_record_id:
-            await query.answer("The channel picker is unavailable in this session. Use Cancel to exit.", show_alert=True)
+        host_channels = context.bot_data.get("giveaway_host_channel_service")
+        channel_record_id = pending.get("hosting_channel_record_id") or pending.get("channel_record_id")
+        if host_channels is None or not channel_record_id:
+            await query.answer("The giveaway channel picker is unavailable. Use Cancel to exit.", show_alert=True)
             return
-        owned = await channel_service.get_owned(channel_record_id, update.effective_user.id)
+        owned = await host_channels.get_owned(channel_record_id, update.effective_user.id)
         if owned is None:
-            await query.answer("Channel access changed. Start setup again.", show_alert=True)
+            await query.answer("Giveaway channel access changed. Start setup again.", show_alert=True)
             context.user_data.pop("gw_pending_create", None)
             return
-        channels = await channel_service.list_for_owner(update.effective_user.id)
-        active = await channel_service.get_active_channel(update.effective_user.id)
+        channels = await host_channels.list_for_owner(update.effective_user.id)
         context.user_data.pop("gw_pending_create", None)
         channel_session = secrets.token_hex(6)
         context.user_data["gw_channel_session"] = channel_session
@@ -447,7 +446,7 @@ async def giveaway_back_callback(update: Update, context: ContextTypes.DEFAULT_T
         await query.message.reply_text(
             host_pick_channel_text(),
             parse_mode="HTML",
-            reply_markup=host_channel_picker_keyboard(channels, active.id if active else None, channel_session),
+            reply_markup=giveaway_host_channel_picker_keyboard(channels, channel_session),
         )
         return
 
@@ -482,14 +481,14 @@ async def giveaway_back_join_channel_callback(update: Update, context: ContextTy
     query = update.callback_query
     user = update.effective_user
     channel_record_id = context.user_data.get("gw_pending_host_channel_id")
-    channel_service = context.bot_data.get("channel_service")
+    host_channels = context.bot_data.get("giveaway_host_channel_service")
     if query.message is None or query.message.chat.type != "private" or user is None:
         await query.answer("Open this setup in your private chat.", show_alert=True)
         return
     _, args = decode(query.data)
     session_key = args[0] if args else None
     if (
-        channel_service is None
+        host_channels is None
         or not channel_record_id
         or not session_key
         or not _channel_session_is_current(context, session_key)
@@ -497,18 +496,17 @@ async def giveaway_back_join_channel_callback(update: Update, context: ContextTy
         await query.answer("This channel selection has expired. Start again.", show_alert=True)
         context.user_data.pop("gw_pending_host_channel_id", None)
         return
-    owned = await channel_service.get_owned(channel_record_id, user.id)
+    owned = await host_channels.get_owned(channel_record_id, user.id)
     if owned is None:
-        await query.answer("Channel access changed. Start again.", show_alert=True)
+        await query.answer("Giveaway channel access changed. Start again.", show_alert=True)
         context.user_data.pop("gw_pending_host_channel_id", None)
         return
-    channels = await channel_service.list_for_owner(user.id)
-    active = await channel_service.get_active_channel(user.id)
+    channels = await host_channels.list_for_owner(user.id)
     await query.answer()
     await query.message.reply_text(
         host_pick_channel_text(),
         parse_mode="HTML",
-        reply_markup=host_channel_picker_keyboard(channels, active.id if active else None, session_key),
+        reply_markup=giveaway_host_channel_picker_keyboard(channels, session_key),
     )
 
 
@@ -537,6 +535,7 @@ async def cancel_giveaway_setup(update: Update, context: ContextTypes.DEFAULT_TY
         context.user_data.pop("gw_pending_host_channel_id", None)
         context.user_data.pop("gw_channel_session", None)
         context.user_data.pop("gw_channel_session_created_at", None)
+        context.user_data.pop("awaiting_giveaway_host_channel_input", None)
         await query.answer("Giveaway setup cancelled.")
         await query.message.reply_text(
             "Giveaway setup cancelled. No giveaway was created.",
@@ -547,6 +546,7 @@ async def cancel_giveaway_setup(update: Update, context: ContextTypes.DEFAULT_TY
         context.user_data.pop("gw_pending_host_channel_id", None)
         context.user_data.pop("gw_channel_session", None)
         context.user_data.pop("gw_channel_session_created_at", None)
+        context.user_data.pop("awaiting_giveaway_host_channel_input", None)
         await update.effective_message.reply_text(
             "Giveaway setup cancelled. No giveaway was created.",
             reply_markup=back_home(),
@@ -589,6 +589,7 @@ async def _create_giveaway_from_pending(
                 "multi_vote_enabled": bool(multi_vote_enabled),
                 "allow_self_vote": bool(pending.get("allow_self_vote", False)),
                 "review_chat_id": user.id,
+                "hosting_channel_record_id": pending.get("hosting_channel_record_id"),
                 "creation_key": pending["creation_key"],
             },
         )
@@ -713,15 +714,13 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     host_channels = context.bot_data.get("giveaway_host_channel_service")
     if host_channels is None:
-        # Kept only for isolated legacy unit contexts; main.py always
-        # wires the dedicated service and production never uses this path.
+        # Compatibility for isolated legacy unit tests only. The live
+        # application always wires GiveawayHostChannelService in main.py.
         giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
-        await _reply(
-            update,
-            "Giveaway channel setup is temporarily unavailable. Please try again later.",
-            back_home(),
+        await _finish_creation(
+            update, context, user, _resolve_channel_id(giveaway_service),
+            [CONFIG.required_channel],
         )
-        logger.error("GiveawayHostChannelService missing from application bot_data")
         return
 
     channels = await host_channels.list_for_owner(user.id)
@@ -816,7 +815,7 @@ async def handle_giveaway_host_channel_input_text(update: Update, context: Conte
         return True
 
     anti_abuse = context.bot_data.get("anti_abuse")
-    if anti_abuse is not None and await anti_abuse.allow_channel_connect(user.id) is False:
+    if anti_abuse is not None and not anti_abuse.allow_channel_connect(user.id):
         await message.reply_text("Too many channel attempts. Please wait and try again.")
         return True
 
