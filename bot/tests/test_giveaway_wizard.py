@@ -145,7 +145,9 @@ async def test_campaign_setup_validates_inputs_and_persists_end_time(records, au
     await _send_step(context, "25")
     prompt = await _send_step(context, "2")
 
-    assert "one vote per contestant" in prompt
+    assert "one vote for each contestant" in prompt
+    assert "one vote total" in prompt
+    assert "Self-voting is a separate setting" in prompt
     assert pending["min_votes"] == 25
     assert pending["max_winners"] == 2
     assert pending["end_time"] >= before + 86390
