@@ -157,7 +157,14 @@ class ModerationEventNotifier:
         submitted_name: str,
         participant_id: str,
         category: str = "Ambiguous display-name safety category",
+        host_id: int | None = None,
     ) -> None:
+        """Send actionable manual-review cards to both the giveaway host and Main Owner.
+
+        The shared moderation log, when configured, receives only a redacted
+        case summary. The Owner and the campaign creator get private details
+        and the same single-use review controls.
+        """
         action = "Entry held for human review; account is not banned or blocked."
         owner_text = self._build_owner_alert(
             user=user,
@@ -168,6 +175,10 @@ class ModerationEventNotifier:
             severity="MANUAL REVIEW REQUIRED",
             action_text=action,
         )
+        host_text = owner_text.replace(
+            "MANUAL REVIEW REQUIRED NAME-MODERATION ALERT · OWNER PRIVATE",
+            "MANUAL REVIEW REQUIRED NAME-MODERATION ALERT · GIVEAWAY HOST PRIVATE",
+        )
         shared_text = self._build_shared_alert(
             telegram_id=user.id,
             giveaway_id=giveaway_id,
@@ -176,11 +187,38 @@ class ModerationEventNotifier:
             severity="MANUAL REVIEW REQUIRED",
             action_text=action,
         )
-        await self._send_owner_and_shared(
-            owner_text,
-            shared_text,
-            reply_markup=review_buttons(participant_id),
-        )
+        markup = review_buttons(participant_id)
+
+        destinations: list[tuple[int, str, object | None]] = []
+        if self.log_chat_id is not None and self.log_chat_id not in {self.owner_id, int(host_id or 0)}:
+            destinations.append((self.log_chat_id, shared_text, markup))
+        destinations.append((self.owner_id, owner_text, markup))
+
+        try:
+            target_host = int(host_id) if host_id is not None else 0
+        except (TypeError, ValueError):
+            target_host = 0
+        if target_host > 0 and target_host not in {self.owner_id, self.log_chat_id}:
+            destinations.append((target_host, host_text, markup))
+
+        delivered: set[int] = set()
+        for destination, text, reply_markup in destinations:
+            if destination in delivered:
+                continue
+            delivered.add(destination)
+            try:
+                await self.bot.send_message(
+                    chat_id=destination,
+                    text=text,
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                    reply_markup=reply_markup,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Manual participant review card could not be delivered to %s for giveaway %s: %s",
+                    destination, giveaway_id, exc,
+                )
 
     async def notify_manual_name_rejection(
         self,
