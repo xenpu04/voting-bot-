@@ -203,7 +203,90 @@ class CreatorSyncService:
                 "name_moderation_status": moderation,
                 "is_disqualified": bool(rec.data.get("disqualified", False)),
             },
+            event_id=(
+                f"participant:{giveaway_id}:{rec.id}:"
+                f"{int(getattr(rec, 'version', 1) or 1)}:{moderation}"
+            ),
         )
+
+
+    async def enqueue_giveaway_snapshot(self, rec, bot, records) -> dict[str, int]:
+        """Rebuild one Creator campaign projection from authoritative Bot records.
+
+        Ordering is intentional: campaign first, then participant rows, then
+        authoritative aggregate vote totals, then valid named vote details.
+        Event IDs are stable so a restart/retry cannot duplicate vote history.
+        """
+        from types import SimpleNamespace
+
+        giveaway_id = str(rec.id)
+        await self.enqueue_giveaway_state(rec, bot, records=records)
+
+        participant_records = await records.find("PARTICIPANT", giveaway_id=giveaway_id)
+        participant_by_record_id = {}
+        approved_participant_ids = set()
+        participant_count = 0
+        snapshot_count = 0
+
+        for participant in sorted(participant_records, key=lambda item: (item.created_at, item.id)):
+            raw_telegram_id = participant.data.get("telegram_id")
+            try:
+                telegram_id = int(raw_telegram_id)
+            except (TypeError, ValueError):
+                continue
+            if telegram_id <= 0:
+                continue
+
+            user = SimpleNamespace(
+                id=telegram_id,
+                username=participant.data.get("username"),
+                full_name=str(participant.data.get("name") or ""),
+            )
+            await self.enqueue_participant(
+                giveaway_id, participant, user, str(participant.status or "pending_review")
+            )
+            participant_by_record_id[str(participant.id)] = participant
+            participant_count += 1
+
+            # The Bot's stored aggregate is authoritative. It includes normal,
+            # manual, restored and membership-deducted vote changes.
+            await self.enqueue_participant_snapshot(giveaway_id, participant)
+            snapshot_count += 1
+
+            if participant.status == "approved" and not participant.data.get("disqualified"):
+                approved_participant_ids.add(str(participant.id))
+
+        vote_records = await records.find("VOTE", giveaway_id=giveaway_id)
+        vote_count = 0
+        for vote in sorted(vote_records, key=lambda item: (item.created_at, item.id)):
+            if vote.status != "valid":
+                continue
+            participant_id = str(vote.data.get("participant_id") or "")
+            participant = participant_by_record_id.get(participant_id)
+            if participant is None or participant_id not in approved_participant_ids:
+                continue
+            try:
+                voter_id = int(vote.data.get("voter_id"))
+            except (TypeError, ValueError):
+                continue
+            if voter_id <= 0:
+                continue
+
+            voter = SimpleNamespace(
+                id=voter_id,
+                full_name=str(vote.data.get("voter_name") or ""),
+                username=vote.data.get("voter_username"),
+            )
+            await self.enqueue_vote_details(
+                giveaway_id, participant, voter, vote_id=str(vote.id)
+            )
+            vote_count += 1
+
+        return {
+            "participants": participant_count,
+            "vote_snapshots": snapshot_count,
+            "vote_details": vote_count,
+        }
 
     async def enqueue_channel(self, owner, rec, status: str = "connected") -> None:
         data = rec.data
