@@ -306,27 +306,36 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "❌ You are not eligible with this name. Please try another name.",
             reply_markup=resubmit_keyboard(giveaway_id),
         )
-    else:  # pending_review — private actionable cards go to the host AND Main Owner.
-        await update.message.reply_text(
-            "🛡 Your entry needs a quick manual review. The giveaway host will decide and notify you."
-        )
-        if giveaway is not None:
-            notifier = context.bot_data.get("moderation_event_notifier")
-            if notifier is not None:
-                await notifier.notify_name_manual_review(
-                    user=update.effective_user,
-                    giveaway_id=giveaway_id,
-                    giveaway_title=giveaway.data.get("title", "Giveaway"),
-                    submitted_name=name,
-                    participant_id=rec.id,
-                    category=str(
-                        rec.data.get("moderation_detail")
-                        or "Ambiguous or low-confidence display-name signal"
-                    ),
-                    host_id=giveaway.data.get("host_id"),
-                )
-            else:
-                logger.error(
-                    "Manual review notifier is unavailable for participant %s in giveaway %s",
-                    rec.id, giveaway_id,
-                )
+    else:  # pending_review
+        if rec.data.get("moderation_retry_pending"):
+            # Provider capacity/configuration/network delay is not a human
+            # policy decision. Keep the participant queued for another AI
+            # attempt instead of flooding the host and Owner with review cards.
+            await update.message.reply_text(
+                "⏳ Your AI safety check is queued because the moderation service is busy. "
+                "You do not need to resubmit; the Bot will check again automatically."
+            )
+        else:
+            await update.message.reply_text(
+                "🛡 Your entry needs a quick safety review. The giveaway host will decide and notify you."
+            )
+            if giveaway is not None:
+                notifier = context.bot_data.get("moderation_event_notifier")
+                if notifier is not None:
+                    await notifier.notify_name_manual_review(
+                        user=update.effective_user,
+                        giveaway_id=giveaway_id,
+                        giveaway_title=giveaway.data.get("title", "Giveaway"),
+                        submitted_name=name,
+                        participant_id=rec.id,
+                        category=str(
+                            rec.data.get("moderation_detail")
+                            or "Ambiguous or low-confidence display-name signal"
+                        ),
+                        host_id=giveaway.data.get("host_id"),
+                    )
+                else:
+                    logger.error(
+                        "Manual review notifier is unavailable for participant %s in giveaway %s",
+                        rec.id, giveaway_id,
+                    )
