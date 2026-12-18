@@ -391,26 +391,42 @@ def host_requires_channel_text() -> str:
 
 
 def host_pick_channel_text() -> str:
-    """Shown on EVERY giveaway creation once the host has at least one
-    connected channel — picking a channel (even a single one) is always a
-    tap, never assumed, so a host never has a giveaway land somewhere
-    they didn't explicitly choose this time."""
+    """Explain that the selected destination is distinct from Force Join."""
     return (
-        f"{heading('🔗', 'PICK A CHANNEL TO HOST IN')}\n\n"
-        f"Select which connected channel this giveaway should run in."
+        f"{heading('🔗', 'CHOOSE GIVEAWAY CHANNEL')}\n\n"
+        "Choose the channel where this giveaway will be published. "
+        "You and the bot must both be channel administrators.\n\n"
+        "<b>This is separate from Force Join.</b> Selecting this channel "
+        "will not change the channel participants must join."
+    )
+
+
+def giveaway_host_channel_empty_text() -> str:
+    return (
+        f"{heading('📢', 'CONNECT A GIVEAWAY CHANNEL')}\n\n"
+        "Connect the channel where you want to publish this giveaway. "
+        "The bot and your Telegram account must both be administrators there.\n\n"
+        "<b>Force Join settings will remain separate and unchanged.</b>"
+    )
+
+
+def giveaway_host_channel_input_text() -> str:
+    return (
+        f"{heading('🔗', 'ADD HOSTING CHANNEL')}\n\n"
+        "Send the channel's @username or public t.me link.\n\n"
+        "First add the bot to that channel as an administrator with posting "
+        "and editing permissions. Your Telegram account must also be an administrator."
     )
 
 
 def host_pick_join_channel_text(host_channel_title: str) -> str:
-    """Premium-only step shown after the hosting channel is chosen: the
-    join-gate channel (what a participant must join to enter) can be a
-    different channel than the one the giveaway is hosted in."""
+    """Optional Premium Force Join selection, kept independent of hosting."""
     return (
-        f"{heading('🔗', 'PICK A JOIN-GATE CHANNEL')}\n\n"
-        f"Hosting in <b>{esc(host_channel_title)}</b>.\n\n"
-        f"As a Premium host you can require a different channel for "
-        f"participants to join before they can enter this giveaway. "
-        f"Use the same channel, or pick another one you've connected."
+        f"{heading('🔒', 'FORCE JOIN CHANNEL')}\n\n"
+        f"Giveaway hosting channel: <b>{esc(host_channel_title)}</b>.\n\n"
+        "Now choose a separate Force Join requirement. This does not change "
+        "where the giveaway is published. You can use the bot's default "
+        "Force Join channel or one of your separately connected Force Join channels."
     )
 
 
