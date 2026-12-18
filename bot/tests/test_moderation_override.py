@@ -236,7 +236,7 @@ async def test_giveaway_host_can_review_even_if_legacy_review_chat_is_different(
 
 
 @pytest.mark.asyncio
-async def test_provider_capacity_is_queued_without_host_or_owner_manual_card(records, audit):
+async def test_provider_capacity_is_queued_and_immediately_notifies_host_and_owner(records, audit):
     giveaway = await _make_giveaway(records, audit)
     ps = ParticipantService(
         records, audit,
@@ -260,8 +260,10 @@ async def test_provider_capacity_is_queued_without_host_or_owner_manual_card(rec
 
     await participant_handlers.handle_free_text(update, context)
 
-    assert fake_bot.sent == []
-    assert any("queued" in reply.casefold() for reply in message.replies)
+    assert [row[0] for row in fake_bot.sent] == [-10098765, 999, HOST_ID]
+    assert "MANUAL REVIEW REQUIRED" in fake_bot.sent[1][1]
+    assert "GIVEAWAY HOST PRIVATE" in fake_bot.sent[2][1]
+    assert any("temporarily busy" in reply.casefold() for reply in message.replies)
     records_for_user = await records.find(
         "PARTICIPANT", giveaway_id=giveaway.id, telegram_id=PARTICIPANT_TG_ID
     )
@@ -296,7 +298,12 @@ async def test_exhausted_ai_retry_sends_final_review_to_host_and_owner(records, 
     assert participant.data["moderation_retry_pending"] is True
     await records.update(
         participant.id,
-        data={"moderation_retry_after": 0},
+        data={
+            "moderation_retry_after": 0,
+            # Simulate an entry that has not yet received the immediate
+            # reviewer card (e.g. a pre-release queued record).
+            "moderation_review_notify_after": 0,
+        },
     )
 
     fake_bot = FakeBot()

@@ -140,6 +140,10 @@ class ParticipantService:
                 # Persist the private identity context only when a retry is
                 # needed; clear it as soon as a definitive verdict is reached.
                 "moderation_retry_input": moderation_input if retry_pending else "",
+                "moderation_review_notified_to": [],
+                "moderation_review_notification_pending": status == "pending_review",
+                "moderation_review_notify_after": time.time() + 300 if status == "pending_review" else 0,
+                "moderation_review_notification_attempts": 0,
             },
             status=record_status,
         )
@@ -206,6 +210,21 @@ class ParticipantService:
                         "moderation_retry_pending": retry_again,
                         "moderation_retry_after": current_time + retry_delay if retry_again else 0,
                         "moderation_retry_input": retry_input if retry_again else "",
+                        # Legacy queued entries predate reviewer-delivery
+                        # receipts. If they were waiting for an AI retry,
+                        # ensure their Owner/host notification is also sent.
+                        "moderation_review_notification_pending": bool(
+                            record.data.get(
+                                "moderation_review_notification_pending",
+                                record.data.get("moderation_retry_pending", False),
+                            )
+                        ),
+                        "moderation_review_notify_after": float(
+                            record.data.get(
+                                "moderation_review_notify_after",
+                                current_time if record.data.get("moderation_retry_pending") else 0,
+                            ) or 0
+                        ),
                     },
                 )
                 if updated is not None and not retry_again and not missing_configuration:
@@ -247,6 +266,8 @@ class ParticipantService:
                         if severe else None
                     ),
                     "moderation_auto_rechecked_at": current_time,
+                    "moderation_review_notification_pending": False,
+                    "moderation_review_notify_after": 0,
                 },
             )
             if updated is None:
@@ -287,6 +308,8 @@ class ParticipantService:
                 "moderation_retry_pending": False,
                 "moderation_retry_after": 0,
                 "moderation_retry_input": "",
+                "moderation_review_notification_pending": False,
+                "moderation_review_notify_after": 0,
             },
         )
         if rec is None:

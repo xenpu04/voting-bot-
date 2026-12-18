@@ -16,6 +16,7 @@ for them.
 """
 from __future__ import annotations
 import logging
+import time
 from telegram.error import BadRequest, TelegramError
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -307,35 +308,74 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=resubmit_keyboard(giveaway_id),
         )
     else:  # pending_review
+        notifier = context.bot_data.get("moderation_event_notifier")
+        delivered: set[int] = set()
+        expected: set[int] = set()
+        if giveaway is not None and notifier is not None:
+            host_id = int(giveaway.data.get("host_id", 0) or 0)
+            owner_id = int(getattr(notifier, "owner_id", CONFIG.owner_id) or CONFIG.owner_id)
+            if owner_id > 0:
+                expected.add(owner_id)
+            if host_id > 0:
+                expected.add(host_id)
+            try:
+                sent_to = await notifier.notify_name_manual_review(
+                    user=update.effective_user,
+                    giveaway_id=giveaway_id,
+                    giveaway_title=giveaway.data.get("title", "Giveaway"),
+                    submitted_name=name,
+                    participant_id=rec.id,
+                    category=str(
+                        rec.data.get("moderation_detail")
+                        or "Ambiguous or low-confidence display-name signal"
+                    ),
+                    host_id=host_id,
+                )
+                delivered.update(int(item) for item in sent_to)
+            except Exception:
+                logger.exception(
+                    "Manual review notification failed for participant %s in giveaway %s",
+                    rec.id, giveaway_id,
+                )
+        else:
+            logger.error(
+                "Manual review notifier or giveaway is unavailable for participant %s in giveaway %s",
+                rec.id, giveaway_id,
+            )
+
+        notification_pending = (
+            notifier is None or giveaway is None or not expected.issubset(delivered)
+        )
+        await participant_service.records.update(
+            rec.id,
+            data={
+                "moderation_review_notified_to": sorted(delivered),
+                "moderation_review_notification_pending": notification_pending,
+                "moderation_review_notify_after": time.time() + 300 if notification_pending else 0,
+                "moderation_review_notification_attempts": 1,
+            },
+        )
+
         if rec.data.get("moderation_retry_pending"):
-            # Provider capacity/configuration/network delay is not a human
-            # policy decision. Keep the participant queued for another AI
-            # attempt instead of flooding the host and Owner with review cards.
+            if not notification_pending:
+                await update.message.reply_text(
+                    "⏳ Your AI safety check is temporarily busy. The giveaway host and Main Owner "
+                    "have also received a private review card and can decide now. The Bot will keep "
+                    "retrying the AI check automatically; you do not need to resubmit."
+                )
+            else:
+                await update.message.reply_text(
+                    "⏳ Your AI safety check is temporarily busy. The Bot will retry automatically, "
+                    "and will also retry delivery of the host/Owner review notification. "
+                    "You do not need to resubmit."
+                )
+        elif not notification_pending:
             await update.message.reply_text(
-                "⏳ Your AI safety check is queued because the moderation service is busy. "
-                "You do not need to resubmit; the Bot will check again automatically."
+                "🛡 Your entry needs a quick safety review. The giveaway host and Main Owner "
+                "have received a private review card; one of them will decide."
             )
         else:
             await update.message.reply_text(
-                "🛡 Your entry needs a quick safety review. The giveaway host will decide and notify you."
+                "🛡 Your entry is saved and needs a safety review. The Bot could not confirm delivery "
+                "of every reviewer DM yet, and will retry notifying them. You do not need to resubmit."
             )
-            if giveaway is not None:
-                notifier = context.bot_data.get("moderation_event_notifier")
-                if notifier is not None:
-                    await notifier.notify_name_manual_review(
-                        user=update.effective_user,
-                        giveaway_id=giveaway_id,
-                        giveaway_title=giveaway.data.get("title", "Giveaway"),
-                        submitted_name=name,
-                        participant_id=rec.id,
-                        category=str(
-                            rec.data.get("moderation_detail")
-                            or "Ambiguous or low-confidence display-name signal"
-                        ),
-                        host_id=giveaway.data.get("host_id"),
-                    )
-                else:
-                    logger.error(
-                        "Manual review notifier is unavailable for participant %s in giveaway %s",
-                        rec.id, giveaway_id,
-                    )
