@@ -189,15 +189,15 @@ class ModerationEventNotifier:
         )
         markup = review_buttons(participant_id)
 
-        destinations: list[tuple[int, str, object | None]] = []
-        if self.log_chat_id is not None and self.log_chat_id not in {self.owner_id, int(host_id or 0)}:
-            destinations.append((self.log_chat_id, shared_text, markup))
-        destinations.append((self.owner_id, owner_text, markup))
-
         try:
             target_host = int(host_id) if host_id is not None else 0
         except (TypeError, ValueError):
             target_host = 0
+
+        destinations: list[tuple[int, str, object | None]] = []
+        if self.log_chat_id is not None and self.log_chat_id not in {self.owner_id, target_host}:
+            destinations.append((self.log_chat_id, shared_text, markup))
+        destinations.append((self.owner_id, owner_text, markup))
         if target_host > 0 and target_host not in {self.owner_id, self.log_chat_id}:
             destinations.append((target_host, host_text, markup))
 
