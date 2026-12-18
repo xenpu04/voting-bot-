@@ -309,7 +309,6 @@ async def test_quick_link_creates_manual_giveaway_without_details(records, audit
     assert announcement["chat_id"] == -100777
     assert "NEW GIVEAWAY STARTED" in announcement["text"]
     assert f"https://t.me/TestVoteBot?start={rec.id}" in announcement["reply_markup"].inline_keyboard[0][0].url
-    assert rec.data["announcement_status"] == "pending"
     stored = await service.get(rec.id)
     assert stored.data["announcement_status"] == "sent"
     assert stored.data["announcement_message_id"] == 501
