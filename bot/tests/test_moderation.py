@@ -193,7 +193,7 @@ async def test_unavailable_ai_never_auto_approves_even_plain_names(tmp_path):
 async def test_ai_is_called_even_for_url_and_high_risk_local_matches(tmp_path):
     blocked = tmp_path / "blocked.txt"
     severe = tmp_path / "severe.txt"
-    severe.write_text("red badge service\\n", encoding="utf-8")
+    severe.write_text("red badge service\n", encoding="utf-8")
     nf = NameFilter(str(blocked), str(severe))
     ai = FakeAi(Classification.SAFE)
     pipeline = ModerationPipeline(nf, ai)
