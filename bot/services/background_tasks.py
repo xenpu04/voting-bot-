@@ -281,9 +281,18 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
                     await _retry_pending_name_review_notifications(context)
                 except Exception:
                     logger.exception("Could not complete reviewer notification for exhausted AI review")
+            latest = await participant_service.records.get(participant.id)
+            reviewers_pending = bool(
+                latest and latest.data.get("moderation_review_notification_pending")
+            )
             message = (
                 f"🛡 Your entry for <b>{esc(giveaway_title)}</b> needs a final human review "
-                "because the AI could not reach a reliable decision. The giveaway host and Owner have been notified."
+                "because the AI could not reach a reliable decision. "
+                + (
+                    "The host/Owner review DM has been delivered."
+                    if not reviewers_pending else
+                    "The Bot is still retrying delivery of the host/Owner review DM."
+                )
             )
         elif status == "approved":
             published = False
