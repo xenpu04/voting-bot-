@@ -27,15 +27,17 @@ from services.giveaway_service import GiveawayService
 from services.channel_service import ChannelError
 from security.callbacks import decode
 from utils.formatting import (
-    heading, host_requires_channel_text, host_pick_channel_text,
-    host_pick_join_channel_text, channel_error_text, esc, fmt_time,
+    heading, host_pick_channel_text, giveaway_host_channel_empty_text,
+    giveaway_host_channel_input_text, host_pick_join_channel_text,
+    channel_error_text, esc, fmt_time,
 )
 from utils.helpers import clear_awaiting_states
 from utils.keyboards import (
-    share_giveaway_keyboard, add_channel_keyboard, channel_error_keyboard,
-    host_channel_picker_keyboard, join_channel_picker_keyboard,
-    multi_vote_mode_keyboard, giveaway_setup_mode_keyboard,
-    giveaway_step_keyboard, back_home, self_vote_mode_keyboard,
+    share_giveaway_keyboard, channel_error_keyboard,
+    giveaway_host_channel_picker_keyboard, giveaway_host_channel_input_keyboard,
+    join_channel_picker_keyboard, multi_vote_mode_keyboard,
+    giveaway_setup_mode_keyboard, giveaway_step_keyboard, back_home,
+    self_vote_mode_keyboard,
 )
 
 logger = logging.getLogger("giveaway_wizard")
@@ -194,6 +196,7 @@ async def _finish_creation(
         "host_id": int(user.id),
         "channel_id": channel_id,
         "channel_record_id": str(channel_record_id) if channel_record_id else None,
+        "hosting_channel_record_id": str(channel_record_id) if channel_record_id else None,
         "required_channels": list(required_channels),
         "created_at": time.time(),
         "creation_key": creation_key,
@@ -697,62 +700,157 @@ async def self_vote_setting_callback(update: Update, context: ContextTypes.DEFAU
 
 
 async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Entry point for the Create button and /creategiveaway.
-
-    Every host must explicitly choose a connected channel they administer,
-    and the bot must have verified posting rights there. Premium hosts with
-    more than one connected channel can choose a separate join-gate channel.
-    """
-    giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
+    """Every host, free or Premium, chooses a distinct giveaway destination."""
     user = update.effective_user
     if user is None:
         return
+
     context.user_data.pop("gw_pending_create", None)
     context.user_data.pop("gw_pending_host_channel_id", None)
     context.user_data.pop("gw_channel_session", None)
     context.user_data.pop("gw_channel_session_created_at", None)
-    channel_service = context.bot_data.get("channel_service")
+    context.user_data.pop("awaiting_giveaway_host_channel_input", None)
 
-    if channel_service is None:
-        channel_id = _resolve_channel_id(giveaway_service)
-        await _finish_creation(update, context, user, channel_id, [CONFIG.required_channel])
+    host_channels = context.bot_data.get("giveaway_host_channel_service")
+    if host_channels is None:
+        # Kept only for isolated legacy unit contexts; main.py always
+        # wires the dedicated service and production never uses this path.
+        giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
+        await _reply(
+            update,
+            "Giveaway channel setup is temporarily unavailable. Please try again later.",
+            back_home(),
+        )
+        logger.error("GiveawayHostChannelService missing from application bot_data")
         return
 
-    premium_service = context.bot_data.get("premium_service")
-    is_premium = (
-        int(user.id) == int(CONFIG.owner_id)
-        or bool(premium_service and await premium_service.is_active(user.id))
-    )
-    if not is_premium:
-        # Free hosts use the configured shared channel even if they have
-        # older personal-channel records from a previous Premium period.
-        await _finish_creation(
-            update, context, user, _resolve_channel_id(giveaway_service),
-            [CONFIG.required_channel],
+    channels = await host_channels.list_for_owner(user.id)
+    session_key = secrets.token_hex(6)
+    context.user_data["gw_channel_session"] = session_key
+    context.user_data["gw_channel_session_created_at"] = time.time()
+
+    if not channels:
+        await _reply(
+            update,
+            giveaway_host_channel_empty_text(),
+            giveaway_host_channel_picker_keyboard([], session_key),
         )
         return
 
-    owned = await channel_service.list_for_owner(user.id)
-    if not owned:
-        clear_awaiting_states(context.user_data)
-        context.user_data["awaiting_channel_input"] = True
-        await _reply(update, host_requires_channel_text(), add_channel_keyboard())
-        return
-
-    active = await channel_service.get_active_channel(user.id)
-    active_id = active.id if active else None
-    channel_session = secrets.token_hex(6)
-    context.user_data["gw_channel_session"] = channel_session
-    context.user_data["gw_channel_session_created_at"] = time.time()
     await _reply(
         update,
         host_pick_channel_text(),
-        host_channel_picker_keyboard(owned, active_id, channel_session),
+        giveaway_host_channel_picker_keyboard(channels, session_key),
     )
 
 
+async def start_giveaway_host_channel_input_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Ask the host for a public channel @username/link in the current wizard session."""
+    query = update.callback_query
+    _, args = decode(query.data)
+    session_key = args[0] if args else None
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or update.effective_user is None
+        or not _channel_session_is_current(context, session_key)
+    ):
+        await query.answer("This channel setup has expired. Tap Create Giveaway again.", show_alert=True)
+        return
+
+    clear_awaiting_states(context.user_data)
+    context.user_data["awaiting_giveaway_host_channel_input"] = True
+    await query.answer()
+    await query.message.reply_text(
+        giveaway_host_channel_input_text(),
+        parse_mode="HTML",
+        reply_markup=giveaway_host_channel_input_keyboard(session_key),
+    )
+
+
+async def cancel_giveaway_host_channel_input_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Return to the current giveaway destination picker without touching Force Join."""
+    query = update.callback_query
+    _, args = decode(query.data)
+    session_key = args[0] if args else None
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or update.effective_user is None
+        or not _channel_session_is_current(context, session_key)
+    ):
+        await query.answer("This channel setup has expired. Tap Create Giveaway again.", show_alert=True)
+        return
+
+    context.user_data.pop("awaiting_giveaway_host_channel_input", None)
+    host_channels = context.bot_data.get("giveaway_host_channel_service")
+    channels = await host_channels.list_for_owner(update.effective_user.id)
+    await query.answer()
+    await query.message.reply_text(
+        host_pick_channel_text() if channels else giveaway_host_channel_empty_text(),
+        parse_mode="HTML",
+        reply_markup=giveaway_host_channel_picker_keyboard(channels, session_key),
+    )
+
+
+async def handle_giveaway_host_channel_input_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Connect a target channel in a separate record namespace from Force Join."""
+    if not context.user_data.get("awaiting_giveaway_host_channel_input"):
+        return False
+    user = update.effective_user
+    message = update.effective_message
+    if user is None or message is None or getattr(update.effective_chat, "type", "") != "private":
+        return True
+
+    session_key = context.user_data.get("gw_channel_session")
+    if not _channel_session_is_current(context, session_key):
+        context.user_data.pop("awaiting_giveaway_host_channel_input", None)
+        await message.reply_text("This channel setup expired. Start Create Giveaway again.")
+        return True
+
+    raw = (message.text or "").strip()
+    host_channels = context.bot_data.get("giveaway_host_channel_service")
+    if host_channels is None:
+        context.user_data.pop("awaiting_giveaway_host_channel_input", None)
+        await message.reply_text("Giveaway channel setup is unavailable. Please try again later.")
+        return True
+
+    anti_abuse = context.bot_data.get("anti_abuse")
+    if anti_abuse is not None and await anti_abuse.allow_channel_connect(user.id) is False:
+        await message.reply_text("Too many channel attempts. Please wait and try again.")
+        return True
+
+    try:
+        rec = await host_channels.add_channel(user.id, raw)
+    except ChannelError as exc:
+        logger.info("Giveaway hosting channel connection failed for user %s (%s)", user.id, exc.code)
+        await message.reply_text(
+            channel_error_text(exc.code, exc.detail),
+            parse_mode="HTML",
+            reply_markup=giveaway_host_channel_input_keyboard(session_key),
+        )
+        return True
+    except Exception:
+        logger.exception("Unexpected giveaway hosting channel connection error for user %s", user.id)
+        await message.reply_text(
+            "Could not verify that channel right now. Check the link and bot permissions, then try again.",
+            reply_markup=giveaway_host_channel_input_keyboard(session_key),
+        )
+        return True
+
+    context.user_data.pop("awaiting_giveaway_host_channel_input", None)
+    channels = await host_channels.list_for_owner(user.id)
+    await message.reply_text(
+        f"✅ <b>{esc(rec.data.get('title', 'Channel'))}</b> connected for giveaway hosting. "
+        "Choose it below. Force Join settings were not changed.",
+        parse_mode="HTML",
+        reply_markup=giveaway_host_channel_picker_keyboard(channels, session_key),
+    )
+    return True
+
+
 async def host_channel_selected_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Select and re-verify the host channel for this specific giveaway."""
+    """Select a host channel, then independently choose a Force Join rule if configured."""
     query = update.callback_query
     _, args = decode(query.data)
     if len(args) < 2:
@@ -768,54 +866,50 @@ async def host_channel_selected_callback(update: Update, context: ContextTypes.D
     ):
         await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
         return
-    premium_service = context.bot_data.get("premium_service")
-    is_premium = (
-        int(user.id) == int(CONFIG.owner_id)
-        or bool(premium_service and await premium_service.is_active(user.id))
-    )
-    if not is_premium:
-        await query.answer("Premium is required to use a personal hosting / Force Join channel.", show_alert=True)
-        return
 
-    channel_service = context.bot_data["channel_service"]
-    owned = await channel_service.get_owned(channel_record_id, user.id)
-    if owned is None:
-        await query.answer("❌ Access denied.", show_alert=True)
+    host_channels = context.bot_data.get("giveaway_host_channel_service")
+    if host_channels is None:
+        await query.answer("Giveaway channel setup is unavailable. Try again later.", show_alert=True)
         return
-
     try:
-        activated = await channel_service.set_active_channel(user.id, channel_record_id)
+        selected = await host_channels.verify_for_host(channel_record_id, user.id)
     except ChannelError as exc:
         await _reply(update, channel_error_text(exc.code, exc.detail), channel_error_keyboard())
         return
 
     premium_service = context.bot_data.get("premium_service")
-    is_premium = bool(premium_service) and await premium_service.is_active(user.id)
-    all_owned = await channel_service.list_for_owner(user.id)
-    others = [channel for channel in all_owned if channel.id != channel_record_id]
+    is_premium = (
+        int(user.id) == int(CONFIG.owner_id)
+        or bool(premium_service and await premium_service.is_active(user.id))
+    )
+    force_join_service = context.bot_data.get("channel_service")
+    force_join_channels = (
+        await force_join_service.list_for_owner(user.id)
+        if is_premium and force_join_service is not None else []
+    )
 
-    if is_premium and others:
+    if force_join_channels:
         context.user_data["gw_pending_host_channel_id"] = channel_record_id
         await _reply(
             update,
-            host_pick_join_channel_text(activated.data.get("title", "Untitled")),
-            join_channel_picker_keyboard(others, session_key),
+            host_pick_join_channel_text(selected.data.get("title", "Untitled")),
+            join_channel_picker_keyboard(force_join_channels, session_key),
         )
         return
 
     await _finish_creation(
-        update, context, user, activated.data["chat_id"],
-        [activated.data["chat_id"]], channel_record_id=channel_record_id,
+        update, context, user, selected.data["chat_id"],
+        [CONFIG.required_channel], channel_record_id=channel_record_id,
     )
 
 
 async def join_channel_same_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Use the just-selected hosting channel as this giveaway's join gate."""
+    """Use the bot's configured Force Join channel, never the hosting destination."""
     query = update.callback_query
     user = update.effective_user
     _, args = decode(query.data)
     session_key = args[0] if args else None
-    channel_record_id = context.user_data.get("gw_pending_host_channel_id")
+    host_record_id = context.user_data.get("gw_pending_host_channel_id")
     if (
         query.message is None
         or query.message.chat.type != "private"
@@ -824,29 +918,36 @@ async def join_channel_same_callback(update: Update, context: ContextTypes.DEFAU
     ):
         await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
         return
+
     premium_service = context.bot_data.get("premium_service")
     is_premium = (
         int(user.id) == int(CONFIG.owner_id)
         or bool(premium_service and await premium_service.is_active(user.id))
     )
     if not is_premium:
-        await query.answer("Premium expired. Restart giveaway setup to use the shared channel.", show_alert=True)
+        await query.answer("Premium expired. Restart giveaway setup.", show_alert=True)
         return
-    channel_service = context.bot_data["channel_service"]
-    owned = None if channel_record_id is None else await channel_service.get_owned(channel_record_id, user.id)
-    if owned is None:
+
+    host_channels = context.bot_data.get("giveaway_host_channel_service")
+    host_owned = None if host_channels is None or host_record_id is None else await host_channels.get_owned(host_record_id, user.id)
+    if host_owned is None:
         await query.answer("Session expired — please tap Create again.", show_alert=True)
         return
+    try:
+        host_owned = await host_channels.verify_for_host(host_record_id, user.id)
+    except ChannelError as exc:
+        await _reply(update, channel_error_text(exc.code, exc.detail), channel_error_keyboard())
+        return
+
     context.user_data.pop("gw_pending_host_channel_id", None)
-    chat_id = owned.data["chat_id"]
     await _finish_creation(
-        update, context, user, chat_id, [chat_id],
-        channel_record_id=channel_record_id,
+        update, context, user, host_owned.data["chat_id"],
+        [CONFIG.required_channel], channel_record_id=host_record_id,
     )
 
 
 async def join_channel_selected_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Choose and re-verify a separate Premium join-gate channel."""
+    """Select a separately connected Premium Force Join channel."""
     query = update.callback_query
     _, args = decode(query.data)
     if len(args) < 2:
@@ -862,28 +963,36 @@ async def join_channel_selected_callback(update: Update, context: ContextTypes.D
     ):
         await query.answer("This channel selection has expired. Tap Create again.", show_alert=True)
         return
+
     premium_service = context.bot_data.get("premium_service")
     is_premium = (
         int(user.id) == int(CONFIG.owner_id)
         or bool(premium_service and await premium_service.is_active(user.id))
     )
     if not is_premium:
-        await query.answer("Premium expired. Restart giveaway setup to use the shared channel.", show_alert=True)
+        await query.answer("Premium expired. Restart giveaway setup.", show_alert=True)
         return
-    channel_service = context.bot_data["channel_service"]
-    host_channel_record_id = context.user_data.get("gw_pending_host_channel_id")
-    host_owned = None if host_channel_record_id is None else await channel_service.get_owned(host_channel_record_id, user.id)
+
+    host_channels = context.bot_data.get("giveaway_host_channel_service")
+    host_record_id = context.user_data.get("gw_pending_host_channel_id")
+    host_owned = None if host_channels is None or host_record_id is None else await host_channels.get_owned(host_record_id, user.id)
     if host_owned is None:
         await query.answer("Session expired — please tap Create again.", show_alert=True)
         return
-    join_owned = await channel_service.get_owned(join_channel_record_id, user.id)
+    force_join_service = context.bot_data["channel_service"]
+    join_owned = await force_join_service.get_owned(join_channel_record_id, user.id)
     if join_owned is None:
         await query.answer("❌ Access denied.", show_alert=True)
+        return
+    try:
+        host_owned = await host_channels.verify_for_host(host_record_id, user.id)
+    except ChannelError as exc:
+        await _reply(update, channel_error_text(exc.code, exc.detail), channel_error_keyboard())
         return
 
     context.user_data.pop("gw_pending_host_channel_id", None)
     await _finish_creation(
         update, context, user,
         host_owned.data["chat_id"], [join_owned.data["chat_id"]],
-        channel_record_id=host_channel_record_id,
+        channel_record_id=host_record_id,
     )
