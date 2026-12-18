@@ -187,7 +187,12 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
                     pass
             message = (
                 f"✅ Your entry for <b>{esc(giveaway_title)}</b> has been approved "
-                "after an automatic safety re-check. Your voting card is now available."
+                "after an automatic safety re-check. "
+                + (
+                    "Your voting card is now available."
+                    if published else
+                    "The voting-channel card is still being delivered; the host and Owner have been notified and the Bot will retry."
+                )
             )
         else:
             message = (
