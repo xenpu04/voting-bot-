@@ -209,3 +209,22 @@ async def test_structured_identity_context_is_not_double_encoded():
     parsed = json.loads(client.aio.models.last_contents)
     assert parsed["identity_fields"][0]["original"] == "Aarav Kumar"
     await service.close()
+
+
+@pytest.mark.asyncio
+async def test_copyright_piracy_category_is_a_valid_reject_verdict():
+    pool = groq_pool()
+    factory = make_factory([
+        '{"classification":"REJECT","category":"copyright_infringement","confidence":0.98,"reason":"unauthorized copies offered"}'
+    ])
+    service = AiModerationService(pool, client_factory=factory)
+    classification, reason = await service.classify_name("display name")
+    assert classification == Classification.REJECT
+    assert reason == "Copyright-infringement or piracy-promotion category"
+
+
+def test_name_prompt_includes_copyright_policy_without_blocking_media_names():
+    from services.ai_moderation import MODERATION_PROMPT
+
+    assert "copyright infringement/piracy" in MODERATION_PROMPT.casefold()
+    assert "Do not reject a person's name merely because it resembles a media title" in MODERATION_PROMPT
