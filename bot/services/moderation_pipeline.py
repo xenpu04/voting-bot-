@@ -1,8 +1,10 @@
 """AI-first participant-name moderation with deterministic safety backstops.
 
 Every submitted identity is sent to the configured policy-following AI.
-Local checks add deterministic safety signals but never provide an offline
-approval path. If AI is unavailable or uncertain, the entry stays pending.
+Ordinary local blocklist matches are advisory only: the semantic classifier
+decides whether the original name is actually a violation. Deterministic
+link/contact and high-confidence prohibited-phrase checks remain safety
+backstops. If AI is unavailable or uncertain, the entry stays pending.
 """
 from __future__ import annotations
 
@@ -27,25 +29,17 @@ class ModerationPipeline:
         self.ai = ai
 
     async def evaluate(self, name: str) -> tuple[ModerationOutcome, str]:
-        """Always ask AI, then apply deterministic safety vetoes.
+        """Always ask AI; generic filter hits alone never reject a name.
 
-        Exact local detections (links, reserved impersonation names and
-        high-confidence prohibited phrases) remain hard safety backstops,
-        even if the model mistakenly returns SAFE. Fuzzy one-word matches
-        are clues only and may be cleared by a high-confidence AI SAFE result.
+        Local blocklists can contain broad, outdated, or context-free terms.
+        They are not policy decisions and therefore cannot veto an AI SAFE
+        verdict. Links/contact details and high-confidence, contextual severe
+        matches remain deterministic violations. Ambiguous AI results queue
+        for human review, while provider failures never auto-approve.
         """
         link_or_contact = (
             self.name_filter.contains_link_or_contact(name)
             if hasattr(self.name_filter, "contains_link_or_contact") else False
-        )
-        blocked_name_match = (
-            self.name_filter.blocked_name_match(name)
-            if hasattr(self.name_filter, "blocked_name_match") else None
-        )
-        blocked_fallback = (
-            self.name_filter.is_blocked(name)
-            if blocked_name_match is None and hasattr(self.name_filter, "is_blocked")
-            else False
         )
         severe_match = (
             self.name_filter.severe_name_match(name)
@@ -55,8 +49,8 @@ class ModerationPipeline:
             else None
         )
 
-        # Original identity fields and detection-only variants remain separate;
-        # the model must judge the original meaning, not blindly trust variants.
+        # Preserve original identity fields and detection-only variants.
+        # The AI must judge meaning and context, not blindly trust local matches.
         ai_input = (
             self.name_filter.moderation_context(name)
             if hasattr(self.name_filter, "moderation_context") else name
@@ -67,18 +61,8 @@ class ModerationPipeline:
             # A classifier exception is never permission to approve.
             classification, reason = Classification.UNCERTAIN, "AI request failed"
 
-        # Deterministic vetoes run after the AI call so every entry is
-        # AI-assessed, and a malicious submission cannot bypass them by
-        # persuading the model to return SAFE.
         if link_or_contact:
             return ModerationOutcome.REJECT, "Links and contact details are not allowed in participant names"
-
-        if blocked_name_match:
-            if blocked_name_match in {"admin", "moderator"}:
-                return ModerationOutcome.MANUAL_REVIEW, "A reserved or role-like name needs human review"
-            return ModerationOutcome.REJECT, "A reserved support or owner identity is not allowed"
-        if blocked_fallback:
-            return ModerationOutcome.REJECT, "Blocked by local name filter"
 
         if severe_match:
             category = self.name_filter.category_for_match(severe_match)
@@ -93,5 +77,5 @@ class ModerationPipeline:
 
         # SUSPICIOUS, malformed output, low confidence, absent credentials,
         # 429 cooldowns and network failures all fail closed into a retryable
-        # or human-review state. There is deliberately no local auto-approve.
+        # or human-review state. There is deliberately no offline auto-approve.
         return ModerationOutcome.MANUAL_REVIEW, reason or "AI moderation requires review"
