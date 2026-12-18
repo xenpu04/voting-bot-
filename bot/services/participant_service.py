@@ -210,6 +210,21 @@ class ParticipantService:
                         "moderation_retry_pending": retry_again,
                         "moderation_retry_after": current_time + retry_delay if retry_again else 0,
                         "moderation_retry_input": retry_input if retry_again else "",
+                        # Legacy queued entries predate reviewer-delivery
+                        # receipts. If they were waiting for an AI retry,
+                        # ensure their Owner/host notification is also sent.
+                        "moderation_review_notification_pending": bool(
+                            record.data.get(
+                                "moderation_review_notification_pending",
+                                record.data.get("moderation_retry_pending", False),
+                            )
+                        ),
+                        "moderation_review_notify_after": float(
+                            record.data.get(
+                                "moderation_review_notify_after",
+                                current_time if record.data.get("moderation_retry_pending") else 0,
+                            ) or 0
+                        ),
                     },
                 )
                 if updated is not None and not retry_again and not missing_configuration:
