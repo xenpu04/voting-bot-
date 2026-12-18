@@ -368,7 +368,7 @@ def channels_menu_text(channels: list, active_id: str | None) -> str:
 def add_channel_prompt_text() -> str:
     return (
         f"{heading('➕', 'ADD CHANNEL')}\n\n"
-        f"Send the channel's <b>username</b> (e.g. <code>@mychannel</code>) or its numeric <b>ID</b>.\n\n"
+        f"Send the channel's <b>@username</b>, public <b>https://t.me/channelname</b> link, or numeric <b>ID</b>.\n\n"
         f"Before you send it, make sure:\n"
         f"1️⃣ The bot has been added to the channel\n"
         f"2️⃣ The bot has been made an <b>admin</b>\n"
@@ -378,26 +378,33 @@ def add_channel_prompt_text() -> str:
 
 
 def host_requires_channel_text() -> str:
-    """Shown when a host tries to create a giveaway but hasn't connected
-    any channel yet (multi-channel CONNECT system): only the person who
-    added the bot to a channel, and who is themselves an admin of it, can
-    host a giveaway there — so hosting always starts from Add Channel."""
+    """Shown when a host has not yet connected a publication channel."""
     return (
-        f"{heading('🔗', 'CONNECT A CHANNEL TO HOST')}\n\n"
-        f"Only someone who has added this bot to a channel — and is "
-        f"themselves an admin of it — can host a giveaway there.\n\n"
-        f"{add_channel_prompt_text().split(chr(10) + chr(10), 1)[1]}"
+        f"{heading('🔗', 'CONNECT YOUR HOSTING CHANNEL')}\n\n"
+        "First choose the Telegram channel where this giveaway will be published. "
+        "This is separate from the Force-Join channel participants may need to join.\n\n"
+        f"{host_add_channel_prompt_text()}"
+    )
+
+
+def host_add_channel_prompt_text() -> str:
+    return (
+        "Send the channel's <b>@username</b>, a public <b>https://t.me/channelname</b> "
+        "link, or its numeric Telegram chat ID.\n\n"
+        "<b>Both admin checks are required:</b> your Telegram account must be an "
+        "admin of this channel, and this bot must be an admin with "
+        "<b>Post Messages</b> and <b>Edit Messages</b> permissions. "
+        "The bot checks these permissions before accepting the channel."
     )
 
 
 def host_pick_channel_text() -> str:
-    """Shown on EVERY giveaway creation once the host has at least one
-    connected channel — picking a channel (even a single one) is always a
-    tap, never assumed, so a host never has a giveaway land somewhere
-    they didn't explicitly choose this time."""
+    """Choose where the giveaway announcement and contestant posts are published."""
     return (
-        f"{heading('🔗', 'PICK A CHANNEL TO HOST IN')}\n\n"
-        f"Select which connected channel this giveaway should run in."
+        f"{heading('🔗', 'CHOOSE GIVEAWAY CHANNEL')}\n\n"
+        "Select the channel where this giveaway should be published. "
+        "This is <b>not</b> the Force-Join channel; the Force-Join requirement is "
+        "kept separate."
     )
 
 
