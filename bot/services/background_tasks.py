@@ -221,6 +221,19 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
                 pass
 
 
+async def job_retry_contestant_publications(context: ContextTypes.DEFAULT_TYPE):
+    """Retry approved contestant cards whose earlier Telegram post failed."""
+    contestant_service = context.bot_data.get("contestant_service")
+    if contestant_service is None:
+        return
+    try:
+        published = await contestant_service.retry_failed_publications(context.bot, limit=10)
+        if published:
+            logger.info("Retried and published %d approved contestant card(s)", published)
+    except Exception:
+        logger.exception("Failed to retry approved contestant channel publications")
+
+
 async def job_premium_expiry(context: ContextTypes.DEFAULT_TYPE):
     premium_service = context.bot_data["premium_service"]
     notifications = context.bot_data["notifications"]
@@ -301,6 +314,12 @@ def register_jobs(application) -> None:
     # This first sweep resumes overdue auto-end decisions shortly after restart.
     jq.run_repeating(job_auto_end_giveaways, interval=60, first=5, name="auto_end_giveaways")
     jq.run_repeating(job_retry_name_moderation, interval=60, first=20, name="retry_name_moderation_capacity")
+    jq.run_repeating(
+        job_retry_contestant_publications,
+        interval=120,
+        first=45,
+        name="retry_contestant_publications",
+    )
     jq.run_repeating(job_membership_monitor, interval=300, first=30, name="membership_monitor")
     jq.run_repeating(job_premium_expiry, interval=3600, first=60, name="premium_expiry")
     jq.run_repeating(job_premium_expiry_warnings, interval=21600, first=90, name="premium_expiry_warnings")
