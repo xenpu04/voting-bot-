@@ -16,7 +16,7 @@ class FakeBot:
 
 
 @pytest.mark.asyncio
-async def test_manual_review_owner_and_shared_cards_have_action_buttons():
+async def test_manual_review_buttons_are_private_to_owner_not_shared_log():
     bot = FakeBot()
     notifier = ModerationEventNotifier(bot, owner_id=1001, log_chat_id=-10022, display_timezone="UTC")
     user = SimpleNamespace(id=7788, first_name="Review", last_name="Tester", username="review_tester", language_code="en")
@@ -35,8 +35,10 @@ async def test_manual_review_owner_and_shared_cards_have_action_buttons():
     assert "My submitted name" not in shared["text"]
     assert owner["chat_id"] == 1001
     assert "My submitted name" in owner["text"]
-    for sent in bot.sent:
-        markup = sent["reply_markup"]
-        labels = [button.text for row in markup.inline_keyboard for button in row]
-        from utils.small_caps import sc
-        assert labels == [f"✅ {sc('Approve')}", f"❌ {sc('Reject')}"]
+    # Shared moderation logs are audit-only. Action buttons and full
+    # participant details are sent only to the private Owner/host recipients.
+    assert shared["reply_markup"] is None
+    markup = owner["reply_markup"]
+    labels = [button.text for row in markup.inline_keyboard for button in row]
+    from utils.small_caps import sc
+    assert labels == [f"✅ {sc('Approve')}", f"❌ {sc('Reject')}"]

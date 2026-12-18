@@ -317,26 +317,54 @@ async def job_cleanup_expired_giveaways(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def job_creator_startup_reconciliation(context: ContextTypes.DEFAULT_TYPE):
-    """Re-project active campaign settings after a coordinated multi-service deploy.
+    """Rebuild Creator's complete read projection from Bot-authoritative records.
 
     The Bot and Creator services can restart a few seconds apart. This delayed
-    pass ensures the Creator schema migration has completed before the Bot
-    re-sends authoritative campaign voting settings.
+    pass waits for Creator's schema migration, then replays every retained
+    active/ended campaign, participants, current vote snapshots and valid
+    named vote details through the durable idempotent outbox.
     """
     creator_sync = context.bot_data.get("creator_sync")
-    giveaway_service = context.bot_data.get("giveaway_service")
     records = context.bot_data.get("records")
-    if creator_sync is None or not creator_sync.enabled or giveaway_service is None:
+    if creator_sync is None or not creator_sync.enabled or records is None:
         return
-    active_giveaways = await giveaway_service.list_active()
-    queued = 0
-    for giveaway in active_giveaways:
+
+    try:
+        campaigns = await records.list("GIVEAWAY")
+    except Exception:
+        logger.exception("Could not load Bot-authoritative campaigns for Creator reconciliation.")
+        return
+
+    retained = [
+        item for item in campaigns
+        if str(item.data.get("state") or item.status or "").upper() in {"ACTIVE", "ENDED"}
+    ]
+    retained.sort(key=lambda item: (item.created_at, item.id))
+
+    campaign_count = participant_count = vote_snapshot_count = vote_detail_count = 0
+    failed = 0
+    for giveaway in retained:
         try:
-            await creator_sync.enqueue_giveaway_state(giveaway, context.bot, records=records)
-            queued += 1
+            result = await creator_sync.enqueue_giveaway_snapshot(
+                giveaway, context.bot, records
+            )
+            campaign_count += 1
+            participant_count += result["participants"]
+            vote_snapshot_count += result["vote_snapshots"]
+            vote_detail_count += result["vote_details"]
         except Exception:
-            logger.warning("Could not queue delayed Creator reconciliation for giveaway %s.", giveaway.id)
-    logger.info("Delayed Creator reconciliation queued for %d active giveaway(s).", queued)
+            failed += 1
+            logger.exception(
+                "Could not queue full Creator reconciliation for giveaway %s.",
+                giveaway.id,
+            )
+
+    logger.info(
+        "Creator full reconciliation queued: %d/%d campaigns, %d participants, "
+        "%d authoritative vote snapshots, %d valid vote details; failures=%d.",
+        campaign_count, len(retained), participant_count,
+        vote_snapshot_count, vote_detail_count, failed,
+    )
 
 
 def register_jobs(application) -> None:
