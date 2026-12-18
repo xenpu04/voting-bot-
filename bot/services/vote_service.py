@@ -105,10 +105,10 @@ class VoteService:
         Self-voting is governed independently by the giveaway's immutable
         allow_self_vote setting (legacy campaigns default to disabled).
 
-        The storage layer performs an atomic find-or-create with the matching
-        unique scope, so rapid double taps and concurrent callbacks cannot
-        create duplicate votes. The Mini App never chooses or overrides this
-        rule; the Telegram Bot's saved giveaway record is authoritative.
+        Multi OFF uses one atomic storage transaction to create or move the
+        voter's single active vote and update the affected contestant totals.
+        Multi ON retains the atomic find-or-create rule per contestant. The
+        Telegram Bot's saved giveaway record remains authoritative.
         """
         participant = await self._get_scoped_participant(giveaway_id, participant_id)
         if participant is None:
@@ -131,28 +131,64 @@ class VoteService:
             raise VoteError("self_vote")
 
         multi_enabled = await self.multi_vote_enabled(giveaway_id)
-        unique_fields = {"giveaway_id": giveaway_id, "voter_id": voter_id}
-        if multi_enabled:
-            unique_fields["participant_id"] = participant_id
+        vote_data = {
+            "giveaway_id": giveaway_id,
+            "participant_id": participant_id,
+            "voter_id": voter_id,
+            "multi_vote_enabled": multi_enabled,
+            "kind": "NORMAL",
+            # Captured at cast time for the owner-only voter lookup screen.
+            "voter_name": (voter_name or "").strip(),
+            "voter_username": (voter_username or "").strip(),
+        }
+
+        if not multi_enabled:
+            # Multi OFF is one active vote total. A vote for a different
+            # contestant moves the existing vote instead of rejecting the
+            # voter; storage adjusts both contestant counters atomically.
+            vote, outcome, previous_participant_id = await self.records.cast_or_switch_single_vote(
+                giveaway_id, participant_id, voter_id, vote_data
+            )
+            if outcome == "invalid_participant":
+                raise VoteError("invalid_participant")
+            if outcome in {"duplicate", "conflict"} or vote is None:
+                raise VoteError("already_voted")
+
+            if outcome == "created":
+                await self.audit.log(
+                    "vote_cast", voter_id, giveaway_id=giveaway_id,
+                    details={"participant_id": participant_id, "vote_id": vote.id},
+                )
+            elif outcome == "switched":
+                await self.audit.log(
+                    "vote_switched", voter_id, giveaway_id=giveaway_id,
+                    details={
+                        "from_participant_id": previous_participant_id,
+                        "to_participant_id": participant_id,
+                        "vote_id": vote.id,
+                    },
+                )
+            elif outcome == "restored":
+                await self.audit.log(
+                    "vote_restored", voter_id, giveaway_id=giveaway_id,
+                    details={
+                        "participant_id": participant_id,
+                        "vote_id": vote.id,
+                        "reason": "confirmed_vote_after_membership_deduction",
+                    },
+                )
+            return vote
+
+        # Multi ON retains its existing rule: one vote per contestant per account.
+        unique_fields = {
+            "giveaway_id": giveaway_id,
+            "participant_id": participant_id,
+            "voter_id": voter_id,
+        }
         vote, created = await self.records.save_if_unique(
             "VOTE",
             unique_fields=unique_fields,
-            data={
-                "giveaway_id": giveaway_id,
-                "participant_id": participant_id,
-                "voter_id": voter_id,
-                "multi_vote_enabled": multi_enabled,
-                "kind": "NORMAL",
-                # Captured at cast time purely so the Premium
-                # owner voter-lookup screen can show a human name
-                # instead of a bare numeric id. Telegram gives no way to
-                # look a user up by id after the fact unless they have
-                # since messaged the bot, so if it isn't recorded here it
-                # is gone for good. Both are optional — an older VOTE
-                # record without them simply displays the voter id.
-                "voter_name": (voter_name or "").strip(),
-                "voter_username": (voter_username or "").strip(),
-            },
+            data=vote_data,
             status="valid",
         )
         if not created:

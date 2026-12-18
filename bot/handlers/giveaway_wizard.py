@@ -142,8 +142,8 @@ def _voting_prompt() -> str:
     return (
         f"{heading('⚙️', 'VOTING RULE')}\n\n"
         "Choose how many contestants each Telegram account may vote for.\n\n"
-        "<b>Multi ON:</b> one vote per contestant per account.\n"
-        "<b>Multi OFF:</b> one vote total across this giveaway."
+        "<b>Multi ON:</b> one vote per contestant per account; multiple contestants are allowed.\n"
+        "<b>Multi OFF:</b> one active vote total. Voting for another contestant automatically moves your vote, reducing the previous entry's count."
     )
 
 
@@ -630,7 +630,7 @@ async def _create_giveaway_from_pending(
     join_url = f"https://t.me/{bot_username}?start={rec.id}"
     end_time = rec.data.get("end_time")
     end_label = esc(fmt_time(end_time)) if end_time else "Manual · host ends from dashboard"
-    mode_text = "ON · one vote per contestant" if multi_vote_enabled else "OFF · one total vote per giveaway"
+    mode_text = "ON · one vote per contestant" if multi_vote_enabled else "OFF · one switchable active vote"
     text = (
         f"{heading('🎉', 'GIVEAWAY CREATED')}\n\n"
         f"<b>{esc(rec.data.get('title') or 'Giveaway')}</b> is ready.\n\n"

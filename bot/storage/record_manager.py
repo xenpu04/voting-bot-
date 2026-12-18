@@ -56,6 +56,18 @@ class RecordManager:
     async def delete(self, record_id: str) -> bool:
         return await self.storage.delete_record(record_id)
 
+    async def cast_or_switch_single_vote(
+        self,
+        giveaway_id: str,
+        participant_id: str,
+        voter_id: int,
+        data: dict[str, Any],
+    ) -> tuple[Record | None, str, str | None]:
+        """Atomically create, restore, or switch a voter's single campaign vote."""
+        return await self.storage.cast_or_switch_single_vote(
+            giveaway_id, participant_id, voter_id, data
+        )
+
     async def list(self, type_: str, status: str | None = None) -> list[Record]:
         return await self.storage.list_records(type_, status=status)
 
