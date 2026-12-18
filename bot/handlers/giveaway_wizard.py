@@ -70,14 +70,6 @@ def _channel_session_is_current(context: ContextTypes.DEFAULT_TYPE, session_key:
     return valid
 
 
-def _resolve_channel_id(giveaway_service: GiveawayService):
-    """Legacy single-channel fallback for isolated tests only."""
-    target = CONFIG.voting_channel
-    if target.lstrip("-").isdigit():
-        return int(target)
-    return target
-
-
 async def _reply(update: Update, text: str, reply_markup) -> None:
     """Reply from either a command or a callback query."""
     if update.callback_query:
@@ -572,6 +564,73 @@ async def _create_giveaway_from_pending(
         await query.answer("Setup is incomplete or expired. Please start again.", show_alert=True)
         return
 
+    # Re-verify both the host and Bot immediately before persisting the
+    # giveaway. If either lost admin/post/edit rights during a long setup,
+    # abort rather than quietly publishing into a stale/default channel.
+    host_channels = context.bot_data.get("giveaway_host_channel_service")
+    hosting_record_id = pending.get("hosting_channel_record_id")
+    if host_channels is None or not hosting_record_id:
+        context.user_data.pop("gw_pending_create", None)
+        await query.answer(
+            "A verified giveaway channel is required. No giveaway was created.",
+            show_alert=True,
+        )
+        if query.message is not None:
+            await query.message.reply_text(
+                "Connect a hosting channel where both you and the Bot are administrators, then start again.",
+                reply_markup=back_home(),
+            )
+        return
+
+    try:
+        verified_channel = await host_channels.verify_for_host(hosting_record_id, user.id)
+    except ChannelError as exc:
+        context.user_data.pop("gw_pending_create", None)
+        context.user_data.pop("gw_pending_host_channel_id", None)
+        await query.answer(
+            "Hosting-channel permissions changed. No giveaway was created.",
+            show_alert=True,
+        )
+        if query.message is not None:
+            await query.message.reply_text(
+                channel_error_text(exc.code, exc.detail),
+                parse_mode="HTML",
+                reply_markup=channel_error_keyboard(),
+            )
+        return
+    except Exception:
+        logger.exception("Could not re-verify hosting channel before giveaway creation")
+        context.user_data.pop("gw_pending_create", None)
+        context.user_data.pop("gw_pending_host_channel_id", None)
+        await query.answer(
+            "The hosting channel could not be verified. No giveaway was created.",
+            show_alert=True,
+        )
+        if query.message is not None:
+            await query.message.reply_text(
+                "Telegram could not verify the hosting channel just now. Please reconnect it and try again.",
+                reply_markup=back_home(),
+            )
+        return
+
+    try:
+        verified_chat_id = int(verified_channel.data.get("chat_id"))
+        pending_chat_id = int(pending.get("channel_id"))
+    except (AttributeError, TypeError, ValueError):
+        verified_chat_id = pending_chat_id = None
+    if verified_chat_id is None or verified_chat_id != pending_chat_id:
+        context.user_data.pop("gw_pending_create", None)
+        await query.answer(
+            "The selected hosting channel changed. No giveaway was created.",
+            show_alert=True,
+        )
+        if query.message is not None:
+            await query.message.reply_text(
+                "Please choose and verify your giveaway hosting channel again.",
+                reply_markup=back_home(),
+            )
+        return
+
     giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
     try:
         rec = await giveaway_service.create_giveaway(
@@ -715,12 +774,16 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     host_channels = context.bot_data.get("giveaway_host_channel_service")
     if host_channels is None:
-        # Compatibility for isolated legacy unit tests only. The live
-        # application always wires GiveawayHostChannelService in main.py.
-        giveaway_service: GiveawayService = context.bot_data["giveaway_service"]
-        await _finish_creation(
-            update, context, user, _resolve_channel_id(giveaway_service),
-            [CONFIG.required_channel],
+        # Never fall back to CONFIG.voting_channel/Force Join. A missing
+        # hosting-channel service must stop creation before setup begins.
+        logger.error(
+            "Giveaway host-channel service is unavailable; refusing default-channel fallback."
+        )
+        await _reply(
+            update,
+            "⚠️ <b>GIVEAWAY CHANNEL SETUP UNAVAILABLE</b>\n\n"
+            "No giveaway was created. Please contact the Bot Owner and try again later.",
+            back_home(),
         )
         return
 
