@@ -230,7 +230,7 @@ async def post_init(application: Application) -> None:
         owner_id=CONFIG.owner_id,
         memory_threshold=CONFIG.health_memory_percent_threshold,
         disk_threshold=CONFIG.health_disk_percent_threshold,
-        load_per_core_threshold=CONFIG.health_load_per_core_threshold,
+        cpu_pressure_percent_threshold=CONFIG.health_cpu_pressure_percent_threshold,
         alert_cooldown_seconds=CONFIG.health_alert_cooldown_seconds,
     ) if CONFIG.health_monitor_enabled else None
 
