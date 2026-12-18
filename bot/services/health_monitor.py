@@ -112,6 +112,7 @@ class HealthMonitorService:
     def __init__(
         self, bot: Any, owner_id: int, *, memory_threshold: float = 90.0,
         disk_threshold: float = 90.0, cpu_pressure_percent_threshold: float = 20.0,
+        load_per_core_threshold: float | None = None,
         alert_cooldown_seconds: int = 1800, path: str = ".",
     ):
         self.bot = bot
