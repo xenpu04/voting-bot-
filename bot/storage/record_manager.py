@@ -56,6 +56,12 @@ class RecordManager:
     async def delete(self, record_id: str) -> bool:
         return await self.storage.delete_record(record_id)
 
+    async def save_giveaway_if_channel_available(
+        self, data: dict[str, Any], status: str = "ACTIVE"
+    ) -> tuple[Record, bool, bool]:
+        """Atomic giveaway creation, including active destination-channel conflict checks."""
+        return await self.storage.save_giveaway_if_channel_available(data, status=status)
+
     async def list(self, type_: str, status: str | None = None) -> list[Record]:
         return await self.storage.list_records(type_, status=status)
 
