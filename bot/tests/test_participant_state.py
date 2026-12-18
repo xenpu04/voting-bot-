@@ -162,6 +162,7 @@ async def test_missing_ai_configuration_keeps_entry_retryable_until_key_is_added
     moderation = SequenceModeration([
         (ModerationOutcome.MANUAL_REVIEW, "AI moderation not configured"),
         (ModerationOutcome.MANUAL_REVIEW, "AI moderation not configured"),
+        (ModerationOutcome.MANUAL_REVIEW, "AI moderation not configured"),
         (ModerationOutcome.APPROVE, "No disallowed display-name signal detected"),
     ])
     ps = ParticipantService(records, audit, moderation)
