@@ -251,3 +251,120 @@ async def test_tracked_chat_projection_keeps_group_channels(tmp_path):
     assert len(captured) == 1
     assert captured[0][0] == "/api/internal/tracked-chats"
     assert captured[0][1]["chat_type"] == "supergroup"
+
+
+
+@pytest.mark.asyncio
+async def test_full_giveaway_snapshot_replays_campaign_participants_and_votes_in_order(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    calls = []
+
+    async def capture(path, payload, event_id=None):
+        calls.append((path, payload, event_id))
+
+    service.enqueue = capture
+    approved = SimpleNamespace(
+        id="P-APPROVED",
+        version=8,
+        status="approved",
+        created_at=1.0,
+        data={"telegram_id": 111, "name": "Approved Name", "votes": 5, "username": "approved"},
+    )
+    pending = SimpleNamespace(
+        id="P-PENDING",
+        version=3,
+        status="pending_review",
+        created_at=2.0,
+        data={"telegram_id": 222, "name": "Private Name", "votes": 0, "username": "pending"},
+    )
+    valid_vote = SimpleNamespace(
+        id="V-VALID",
+        version=1,
+        status="valid",
+        created_at=3.0,
+        data={"participant_id": "P-APPROVED", "voter_id": 333, "voter_name": "Voter", "voter_username": "voter"},
+    )
+    deducted_vote = SimpleNamespace(
+        id="V-DEDUCTED",
+        version=2,
+        status="deducted",
+        created_at=4.0,
+        data={"participant_id": "P-APPROVED", "voter_id": 444, "voter_name": "Deducted"},
+    )
+    giveaway = SimpleNamespace(
+        id="GW-1",
+        version=2,
+        created_at=0.0,
+        status="ACTIVE",
+        data={
+            "host_id": 999,
+            "channel_id": "-100123",
+            "title": "Giveaway One",
+            "state": "ACTIVE",
+            "multi_vote_enabled": True,
+        },
+    )
+
+    class FakeRecords:
+        async def find_one(self, *_args, **_kwargs):
+            return None
+
+        async def find(self, type_, **kwargs):
+            assert kwargs == {"giveaway_id": "GW-1"}
+            return {"PARTICIPANT": [approved, pending], "VOTE": [valid_vote, deducted_vote]}[type_]
+
+    class FakeBot:
+        username = "zevixvote_bot"
+
+        async def get_chat(self, _chat_id):
+            return SimpleNamespace(username="grow_network", title="Grow Network")
+
+    result = await service.enqueue_giveaway_snapshot(giveaway, FakeBot(), FakeRecords())
+
+    paths = [item[0] for item in calls]
+    assert paths[0] == "/api/internal/giveaways/GW-1"
+    participant_path = "/api/internal/giveaways/GW-1/participants"
+    snapshot_path = "/api/internal/giveaways/GW-1/participant-votes"
+    vote_path = "/api/internal/giveaways/GW-1/votes"
+    assert paths.count(participant_path) == 2
+    assert paths.count(snapshot_path) == 2
+    assert paths.count(vote_path) == 1
+    assert paths.index(participant_path) < paths.index(snapshot_path) < paths.index(vote_path)
+
+    pending_row = next(item for item in calls if item[0] == participant_path and item[1]["telegram_user_id"] == "222")
+    assert pending_row[1]["display_name"] == "Hidden participant"
+    assert pending_row[1]["name_moderation_status"] == "manual_review"
+
+    approved_snapshot = next(item for item in calls if item[0] == snapshot_path and item[1]["telegram_user_id"] == "111")
+    assert approved_snapshot[1]["votes_received"] == 5
+    assert approved_snapshot[1]["votes_version"] == 8
+
+    replayed_vote = next(item for item in calls if item[0] == vote_path)
+    assert replayed_vote[2] == "V-VALID"
+    assert replayed_vote[1]["voter_telegram_user_id"] == "333"
+
+    assert result == {"participants": 2, "vote_snapshots": 2, "vote_details": 1}
+
+
+@pytest.mark.asyncio
+async def test_participant_projection_uses_stable_event_id_for_replay(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    captured = []
+
+    async def capture(path, payload, event_id=None):
+        captured.append(event_id)
+
+    service.enqueue = capture
+    participant = SimpleNamespace(
+        id="P-1", version=4, status="approved",
+        data={"telegram_id": 123, "name": "Name", "votes": 0},
+    )
+    user = SimpleNamespace(id=123, username=None)
+
+    await service.enqueue_participant("GW-1", participant, user, "approved")
+    await service.enqueue_participant("GW-1", participant, user, "approved")
+
+    assert captured == [
+        "participant:GW-1:P-1:4:approved",
+        "participant:GW-1:P-1:4:approved",
+    ]
