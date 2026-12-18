@@ -11,7 +11,9 @@ Confirms:
 """
 from __future__ import annotations
 import asyncio
+import time
 import pytest
+from telegram.error import TelegramError
 from services.giveaway_service import GiveawayService
 from services.participant_service import ParticipantService
 from services.contestant_service import ContestantService
@@ -194,3 +196,41 @@ async def test_private_channel_uses_only_an_existing_invite_link(records, audit)
     card = bot.sent[0][1]
     assert 'href="https://t.me/+existing-invite"' in card
     assert "Private Voting Channel" in card
+
+
+@pytest.mark.asyncio
+async def test_failed_channel_post_is_alerted_and_automatically_retryable(records, audit):
+    giveaway, ps, cs, rec = await _setup(records, audit)
+
+    class FailOnceBot(FakeBot):
+        def __init__(self):
+            super().__init__()
+            self.failed_once = False
+
+        async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None):
+            if "Nᴀᴍᴇ:" in text and not self.failed_once:
+                self.failed_once = True
+                raise TelegramError("not enough rights to send text messages")
+            return await super().send_message(
+                chat_id, text, parse_mode=parse_mode, reply_markup=reply_markup
+            )
+
+    bot = FailOnceBot()
+    first = await cs.publish_if_needed(bot, giveaway.id, rec.id)
+    assert first is False
+    assert not _contestant_posts(bot)
+    stored = await records.get(rec.id)
+    assert stored.data["published"] is False
+
+    claims = await records.find("CONTESTANT_PUBLISH", participant_id=rec.id)
+    assert len(claims) == 1
+    assert claims[0].status == "failed"
+    assert claims[0].data["failure_notified"] is True
+    assert any("CONTESTANT CARD NOT PUBLISHED" in row[1] for row in bot.sent if len(row) > 1)
+
+    retried = await cs.retry_failed_publications(bot, now=time.time() + 7200, limit=10)
+    assert retried == 1
+    assert len(_contestant_posts(bot)) == 1
+    assert len(_leaderboard_posts(bot)) == 1
+    stored = await records.get(rec.id)
+    assert stored.data["published"] is True
