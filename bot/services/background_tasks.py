@@ -171,9 +171,12 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
                 logger.warning("Creator participant sync failed after moderation re-check")
 
         if status == "approved":
+            published = False
             if contestant_service is not None:
                 try:
-                    await contestant_service.publish_if_needed(context.bot, giveaway_id, participant.id)
+                    published = await contestant_service.publish_if_needed(
+                        context.bot, giveaway_id, participant.id
+                    )
                 except Exception:
                     logger.exception("Approved contestant publish failed after moderation re-check")
             if community is not None:
