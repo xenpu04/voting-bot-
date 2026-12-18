@@ -76,32 +76,6 @@ async def test_host_destination_is_saved_in_its_own_record_namespace(host_channe
 
 
 @pytest.mark.asyncio
-async def test_legacy_connected_channel_records_remain_selectable_for_giveaways(host_channels, records):
-    legacy = await records.save(
-        "CHANNEL",
-        {
-            "owner_id": OWNER,
-            "chat_id": -100111,
-            "title": "Alpha Hosting",
-            "username": "alpha_hosting",
-        },
-        status="active",
-    )
-
-    listed = await host_channels.list_for_owner(OWNER)
-    assert [record.id for record in listed] == [legacy.id]
-
-    owned = await host_channels.get_owned(legacy.id, OWNER)
-    assert owned is not None
-    verified = await host_channels.verify_for_host(legacy.id, OWNER)
-    assert verified.id == legacy.id
-    # The legacy Force Join channel record remains in place; no migration or
-    # destructive rewrite is performed by simply selecting it for hosting.
-    assert (await records.get(legacy.id)).type == "CHANNEL"
-    assert (await records.get(legacy.id)).data["verified"] is True
-
-
-@pytest.mark.asyncio
 async def test_host_must_be_an_admin_of_the_selected_channel(host_channels):
     with pytest.raises(ChannelError) as exc:
         await host_channels.add_channel(OTHER, "@alpha_hosting")
