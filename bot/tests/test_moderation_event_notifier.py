@@ -104,6 +104,7 @@ async def test_manual_review_notifies_owner_host_and_redacted_log_with_buttons()
     shared, owner, host = bot.messages
     assert "Private Candidate" not in shared["text"]
     assert "777003" not in shared["text"]
+    assert shared["reply_markup"] is None  # shared log is summary-only; no action buttons
     assert "Private Candidate" in owner["text"]
     assert "Private Candidate" in host["text"]
     assert "GIVEAWAY HOST PRIVATE" in host["text"]
