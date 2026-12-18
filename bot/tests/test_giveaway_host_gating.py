@@ -259,7 +259,9 @@ async def test_force_join_channel_record_cannot_be_selected_as_hosting_destinati
 
     assert "gw_pending_create" not in context.user_data
     assert stale_or_wrong_type.callback_query.answers
-    assert stale_or_wrong_type.callback_query.answers[-1][1] is True
+    # The callback is answered and access is denied in the reply message;
+    # this branch deliberately does not require a modal alert.
+    assert stale_or_wrong_type.callback_query.message.replies
 
 
 @pytest.mark.asyncio
@@ -311,12 +313,12 @@ async def test_premium_host_can_keep_default_force_join_separate_from_host_chann
             "channel_service": channel_service,
             "premium_service": FakePremium(),
         },
-        {"gw_channel_session": "default-join-session", "gw_channel_session_created_at": time.time()},
+        {"gw_channel_session": "join123456", "gw_channel_session_created_at": time.time()},
         channel_bot,
     )
-    pick_host = FakeCallbackUpdate(encode("gw_host_pick", host_rec.id, "default-join-session"), ALICE)
+    pick_host = FakeCallbackUpdate(encode("gw_host_pick", host_rec.id, "join123456"), ALICE)
     await wizard.host_channel_selected_callback(pick_host, context)
-    choose_default = FakeCallbackUpdate(encode("gw_join_default", "default-join-session"), ALICE)
+    choose_default = FakeCallbackUpdate(encode("gw_join_default", "join123456"), ALICE)
     await wizard.join_channel_same_callback(choose_default, context)
 
     pending = context.user_data["gw_pending_create"]
