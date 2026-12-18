@@ -44,6 +44,7 @@ class FakeHostChannelService:
     def __init__(self):
         self.added = []
         self.channels = []
+        self.verification_error = None
 
     async def list_for_owner(self, user_id):
         return list(self.channels)
@@ -60,6 +61,8 @@ class FakeHostChannelService:
 
     async def verify_for_host(self, record_id, user_id):
         assert record_id == "host_channel_1"
+        if self.verification_error is not None:
+            raise self.verification_error
         return self.channels[0]
 
 
@@ -144,3 +147,48 @@ async def test_link_input_connects_host_destination_without_changing_force_join(
     assert "awaiting_giveaway_host_channel_input" not in context.user_data
     assert "gw_pending_create" not in context.user_data
     assert "force join settings were not changed" in update.effective_message.replies[-1][0].lower()
+
+
+@pytest.mark.asyncio
+async def test_missing_host_channel_service_fails_closed_instead_of_using_default_channel():
+    context = FakeContext({"giveaway_service": FakeGiveawayService()})
+    update = FakeUpdate()
+
+    await wizard.start_wizard(update, context)
+
+    assert "GIVEAWAY CHANNEL SETUP UNAVAILABLE" in update.effective_message.replies[-1][0]
+    assert "gw_pending_create" not in context.user_data
+    assert "setup_mode" not in update.effective_message.replies[-1][0].lower()
+
+
+@pytest.mark.asyncio
+async def test_final_creation_aborts_if_host_or_bot_loses_channel_admin_rights():
+    import time
+
+    host_channels = FakeHostChannelService()
+    host_channels.channels.append(SimpleNamespace(
+        id="host_channel_1",
+        type="GIVEAWAY_HOST_CHANNEL",
+        data={"chat_id": -100111, "title": "Alpha Hosting"},
+    ))
+    host_channels.verification_error = ChannelError("bot_not_admin")
+    context = FakeContext({
+        "giveaway_service": FakeGiveawayService(),
+        "giveaway_host_channel_service": host_channels,
+    }, {
+        "gw_pending_create": {
+            "host_id": HOST,
+            "channel_id": -100111,
+            "hosting_channel_record_id": "host_channel_1",
+            "step": "creating",
+            "created_at": time.time(),
+            "creation_key": "creation-token",
+        },
+    })
+    update = FakeUpdate(encode("gw_multi", "off", "creation-token"))
+
+    await wizard._create_giveaway_from_pending(update, context, multi_vote_enabled=False)
+
+    assert "gw_pending_create" not in context.user_data
+    assert any("permissions changed" in (answer[0] or "").lower() for answer in update.callback_query.answers)
+    assert "No giveaway was created" in update.callback_query.message.replies[-1][0]
