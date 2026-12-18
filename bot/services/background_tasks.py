@@ -158,7 +158,13 @@ async def _retry_pending_name_review_notifications(context: ContextTypes.DEFAULT
     from types import SimpleNamespace
     for participant in pending:
         data = participant.data
-        if not data.get("moderation_review_notification_pending"):
+        notification_pending = data.get("moderation_review_notification_pending")
+        if notification_pending is None:
+            # Older records created by the previous capacity-only path never
+            # stored a reviewer notification receipt. Recover those queued
+            # cases without resending cards for old human-review cases.
+            notification_pending = bool(data.get("moderation_retry_pending"))
+        if not notification_pending:
             continue
         if float(data.get("moderation_review_notify_after", 0) or 0) > now:
             continue
@@ -237,12 +243,15 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
     participant_service = context.bot_data.get("participant_service")
     if participant_service is None:
         return
-    await _retry_pending_name_review_notifications(context)
     try:
         updates = await participant_service.retry_capacity_limited_reviews(limit=2)
     except Exception:
         logger.exception("Deferred participant-name moderation retry failed")
+        await _retry_pending_name_review_notifications(context)
         return
+    # Process old/current pending cases only after the AI attempt, so an
+    # entry that auto-approves on this pass does not receive a stale review card.
+    await _retry_pending_name_review_notifications(context)
 
     creator_sync = context.bot_data.get("creator_sync")
     contestant_service = context.bot_data.get("contestant_service")
