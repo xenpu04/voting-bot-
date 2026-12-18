@@ -217,3 +217,14 @@ def test_ai_detection_variants_include_spacing_confusables_and_unicode_styles(tm
     confusable = nf._ai_detection_variants("аlphа")
     assert "alpha" in spaced
     assert "alpha" in confusable
+
+
+@pytest.mark.asyncio
+async def test_ai_exception_never_offline_approves_a_plain_name(tmp_path):
+    class BrokenAi:
+        async def classify_name(self, _name):
+            raise RuntimeError("provider unavailable")
+
+    nf = NameFilter(str(tmp_path / "blocked.txt"), str(tmp_path / "severe.txt"))
+    outcome, _ = await ModerationPipeline(nf, BrokenAi()).evaluate("Rahul Kumar")
+    assert outcome == ModerationOutcome.MANUAL_REVIEW
