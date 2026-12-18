@@ -10,6 +10,14 @@ from storage.record_manager import RecordManager
 from services.audit_service import AuditService
 
 
+class ActiveGiveawayConflict(Exception):
+    """A destination channel already has an active giveaway."""
+
+    def __init__(self, giveaway_id: str):
+        self.giveaway_id = str(giveaway_id)
+        super().__init__(f"Channel already has active giveaway {self.giveaway_id}")
+
+
 class GiveawayService:
     def __init__(self, records: RecordManager, audit: AuditService):
         self.records = records
@@ -55,21 +63,52 @@ class GiveawayService:
             "winner_rule": config.get("winner_rule", "highest"),
             "tie_rule": config.get("tie_rule", "all"),
             "state": "ACTIVE",  # ACTIVE -> ENDED
+            "announcement_status": "pending",
         }
         creation_key = str(config.get("creation_key") or "").strip()
         if creation_key:
-            # A setup retry after a transient storage/audit error must not
-            # create a second giveaway from the same wizard session.
             data["creation_key"] = creation_key
-            rec, created = await self.records.save_if_unique(
-                "GIVEAWAY", {"creation_key": creation_key}, data, status="ACTIVE"
-            )
-            if not created:
-                return rec
-        else:
-            rec = await self.records.save("GIVEAWAY", data, status="ACTIVE")
+
+        # The storage lock makes the active-channel check and insert one
+        # atomic operation. It also sees legacy active records that predate
+        # this guard, and the creation key remains idempotent across retries.
+        rec, created, channel_conflict = await self.records.save_giveaway_if_channel_available(
+            data, status="ACTIVE"
+        )
+        if channel_conflict:
+            raise ActiveGiveawayConflict(rec.id)
+        if not created:
+            return rec
+
         await self.audit.log("giveaway_created", host_id, giveaway_id=rec.id, details={"title": data["title"]})
         return rec
+
+    async def mark_announcement_sending(self, giveaway_id: str):
+        return await self.records.update(
+            giveaway_id,
+            data={"announcement_status": "sending", "announcement_attempted_at": time.time()},
+        )
+
+    async def mark_announcement_sent(self, giveaway_id: str, message_id: int):
+        return await self.records.update(
+            giveaway_id,
+            data={
+                "announcement_status": "sent",
+                "announcement_message_id": int(message_id),
+                "announcement_sent_at": time.time(),
+                "announcement_error": None,
+            },
+        )
+
+    async def mark_announcement_failed(self, giveaway_id: str, error: str):
+        return await self.records.update(
+            giveaway_id,
+            data={
+                "announcement_status": "failed",
+                "announcement_error": str(error or "Telegram delivery failed")[:160],
+                "announcement_failed_at": time.time(),
+            },
+        )
 
     async def get(self, giveaway_id: str):
         return await self.records.get(giveaway_id)
