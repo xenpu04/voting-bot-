@@ -196,7 +196,7 @@ class ModerationEventNotifier:
 
         destinations: list[tuple[int, str, object | None]] = []
         if self.log_chat_id is not None and self.log_chat_id not in {self.owner_id, target_host}:
-            destinations.append((self.log_chat_id, shared_text, markup))
+            destinations.append((self.log_chat_id, shared_text, None))
         destinations.append((self.owner_id, owner_text, markup))
         if target_host > 0 and target_host not in {self.owner_id, self.log_chat_id}:
             destinations.append((target_host, host_text, markup))
