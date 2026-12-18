@@ -179,7 +179,7 @@ class ParticipantService:
                 # automatic re-check after the Owner configures the key.
                 retry_again = retryable and (missing_configuration or attempts + 1 < 12)
                 retry_delay = 300 if missing_configuration else 90
-                await self.records.update(
+                updated = await self.records.update(
                     record.id,
                     data={
                         "moderation_detail": str(detail or "Name moderation requires review")[:180],
@@ -189,6 +189,11 @@ class ParticipantService:
                         "moderation_retry_input": retry_input if retry_again else "",
                     },
                 )
+                if updated is not None and not retry_again and not missing_configuration:
+                    # Once transient provider retries are exhausted, the case
+                    # finally becomes a genuine human-review item. Return it
+                    # once so the host and Owner receive the same controls.
+                    results.append((updated, "manual_review"))
                 continue
 
             severe = outcome in (ModerationOutcome.SEVERE_REJECT, ModerationOutcome.PERMANENT_BAN)
