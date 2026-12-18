@@ -96,7 +96,7 @@ class ParticipantService:
         )
         reason = "The display name did not meet the bot's naming rules."
         if outcome in (ModerationOutcome.SEVERE_REJECT, ModerationOutcome.PERMANENT_BAN):
-            severe_category = str(model_reason or "High-confidence prohibited-activity category")
+            severe_category = "High-confidence prohibited-activity category (AI moderation)"
             status = "severe_rejected"
             reason = "A high-risk prohibited display-name category was detected."
         else:
