@@ -237,3 +237,36 @@ def test_prompt_treats_submissions_as_untrusted_and_requires_variant_review():
     assert "detection-only variants" in MODERATION_PROMPT
     assert "Variants are not proof by themselves" in MODERATION_PROMPT
     assert "One ambiguous generic word is not enough" in MODERATION_PROMPT
+
+
+@pytest.mark.asyncio
+async def test_safe_name_verdict_at_fairness_threshold_is_accepted():
+    pool = groq_pool()
+    factory = make_factory([
+        '{"classification":"SAFE","category":"none","confidence":0.80,"reason":"ordinary name"}'
+    ])
+    service = AiModerationService(pool, client_factory=factory)
+    classification, reason = await service.classify_name("અનન્ય")
+    assert classification == Classification.SAFE
+    assert reason == "No disallowed display-name signal detected"
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_safe_name_below_fairness_threshold_stays_uncertain():
+    pool = groq_pool()
+    factory = make_factory([
+        '{"classification":"SAFE","category":"none","confidence":0.79,"reason":"ordinary name"}'
+    ])
+    service = AiModerationService(pool, client_factory=factory)
+    classification, _ = await service.classify_name("अनोखा")
+    assert classification == Classification.SUSPICIOUS
+    await service.close()
+
+
+def test_name_prompt_defaults_to_safe_for_harmless_unfamiliar_names():
+    from services.ai_moderation import MODERATION_PROMPT
+
+    assert "SAFE by default" in MODERATION_PROMPT
+    assert "Invented nicknames" in MODERATION_PROMPT
+    assert "do not use it merely because a name is short" in MODERATION_PROMPT

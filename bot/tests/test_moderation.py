@@ -228,3 +228,16 @@ async def test_ai_exception_never_offline_approves_a_plain_name(tmp_path):
     nf = NameFilter(str(tmp_path / "blocked.txt"), str(tmp_path / "severe.txt"))
     outcome, _ = await ModerationPipeline(nf, BrokenAi()).evaluate("Rahul Kumar")
     assert outcome == ModerationOutcome.MANUAL_REVIEW
+
+
+@pytest.mark.asyncio
+async def test_harmless_unusual_names_in_multiple_scripts_are_approved_when_ai_says_safe(tmp_path):
+    nf = NameFilter(str(tmp_path / "blocked.txt"), str(tmp_path / "severe.txt"))
+    ai = FakeAi(Classification.SAFE)
+    pipeline = ModerationPipeline(nf, ai)
+
+    for name in ("અનન્ય", "अनोखा", "أسماء", "Алина", "Nᴀᴍᴇ ✧", "xX_QuietFox_Xx"):
+        outcome, _reason = await pipeline.evaluate(name)
+        assert outcome == ModerationOutcome.APPROVE
+
+    assert len(ai.calls) == 6
