@@ -162,15 +162,38 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
         user_stub = SimpleNamespace(
             id=telegram_id,
             username=participant.data.get("username"),
+            first_name="Telegram user",
+            last_name="",
+            language_code=None,
             full_name="Telegram user",
         )
-        if creator_sync is not None:
+        creator_status = "pending_review" if status == "manual_review" else status
+        if creator_sync is not None and status != "manual_review":
             try:
-                await creator_sync.enqueue_participant(giveaway_id, participant, user_stub, status)
+                await creator_sync.enqueue_participant(giveaway_id, participant, user_stub, creator_status)
             except Exception:
                 logger.warning("Creator participant sync failed after moderation re-check")
 
-        if status == "approved":
+        if status == "manual_review":
+            notifier = context.bot_data.get("moderation_event_notifier")
+            if giveaway is not None and notifier is not None and telegram_id:
+                try:
+                    await notifier.notify_name_manual_review(
+                        user=user_stub,
+                        giveaway_id=giveaway_id,
+                        giveaway_title=giveaway_title,
+                        submitted_name=str(participant.data.get("name") or ""),
+                        participant_id=participant.id,
+                        category=str(participant.data.get("moderation_detail") or "AI result remains ambiguous"),
+                        host_id=giveaway.data.get("host_id"),
+                    )
+                except Exception:
+                    logger.exception("Could not notify host and Owner about exhausted AI review")
+            message = (
+                f"🛡 Your entry for <b>{esc(giveaway_title)}</b> needs a final human review "
+                "because the AI could not reach a reliable decision. The giveaway host and Owner have been notified."
+            )
+        elif status == "approved":
             published = False
             if contestant_service is not None:
                 try:
@@ -194,7 +217,7 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
                     "The voting-channel card is still being delivered; the host and Owner have been notified and the Bot will retry."
                 )
             )
-        else:
+        elif status in {"rejected", "severe_rejected"}:
             message = (
                 f"❌ Your entry for <b>{esc(giveaway_title)}</b> could not be approved "
                 "after an automatic safety re-check. Please use the entry's Resubmit option "
