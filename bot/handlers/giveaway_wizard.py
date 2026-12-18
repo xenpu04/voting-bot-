@@ -596,7 +596,8 @@ async def _create_giveaway_from_pending(
         )
         if query.message is not None:
             await query.message.reply_text(
-                channel_error_text(exc.code, exc.detail),
+                "❌ <b>No giveaway was created.</b>\n\n"
+                + channel_error_text(exc.code, exc.detail),
                 parse_mode="HTML",
                 reply_markup=channel_error_keyboard(),
             )
