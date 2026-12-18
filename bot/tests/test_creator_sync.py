@@ -342,6 +342,10 @@ async def test_full_giveaway_snapshot_replays_campaign_participants_and_votes_in
     replayed_vote = next(item for item in calls if item[0] == vote_path)
     assert replayed_vote[2] == "V-VALID"
     assert replayed_vote[1]["voter_telegram_user_id"] == "333"
+    assert not any(
+        item[0] == vote_path and item[1]["voter_telegram_user_id"] == "444"
+        for item in calls
+    )  # membership-deducted vote must not be replayed as valid
 
     assert result == {"participants": 2, "vote_snapshots": 2, "vote_details": 1}
 
