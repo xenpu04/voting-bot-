@@ -12,6 +12,7 @@ import datetime
 import pytest
 from telegram import Update, Message, Chat, User, CallbackQuery, Bot
 from config import CONFIG
+from telegram.error import NetworkError
 import main as main_module
 
 
@@ -107,3 +108,15 @@ async def test_callback_query_errors_are_answered_and_alerted():
     owner_msgs = [s for s in bot._sent if s[0] == CONFIG.owner_id]
     assert len(owner_msgs) == 1
     assert "callback broke" in owner_msgs[0][1]
+
+
+@pytest.mark.asyncio
+async def test_telegram_network_errors_are_not_reported_as_application_crashes():
+    bot = RecordingBot(token="123456:TEST-TOKEN-not-real")
+    update = make_message_update(bot, "/vote")
+    context = FakeContext(NetworkError("httpx.ConnectError"), bot)
+
+    await main_module.error_handler(update, context)
+
+    assert bot._sent == []
+    assert bot._answered == []

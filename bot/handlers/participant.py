@@ -15,6 +15,7 @@ contestant stayed invisible inside the bot with no way for anyone to vote
 for them.
 """
 from __future__ import annotations
+import logging
 from telegram.error import BadRequest, TelegramError
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -31,12 +32,8 @@ from utils.helpers import clear_awaiting_states
 from utils.formatting import participant_card, esc, heading, giveaway_membership_gate_text
 from utils.keyboards import review_buttons, resubmit_keyboard, giveaway_membership_gate_keyboard
 
-_STATUS_LABEL = {
-    "approved": "✅ Auto-approved",
-    "rejected": "❌ Auto-rejected",
-    "severe_rejected": "🚨 Severe name rejected (owner notified)",
-    "pending_review": "🛡 Needs review (AI uncertain)",
-}
+logger = logging.getLogger("participant_handler")
+
 
 
 async def _join_url_for_channel(bot, ref) -> str | None:
@@ -292,77 +289,53 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "✅ You're in! Your entry has been approved.\n\n" + participant_card(name, update.effective_user.id, 0),
             parse_mode="HTML",
         )
-        # Approved participant -> contestant profile in the voting channel,
-        # immediately and exactly once (see ContestantService docstring).
+        # Approved participant -> contestant profile in the voting channel.
+        # A failed Telegram send stays retryable; do not claim it is already
+        # visible when the channel rejected the post.
         contestant_service: ContestantService = context.bot_data["contestant_service"]
-        await contestant_service.publish_if_needed(context.bot, giveaway_id, rec.id)
+        published = await contestant_service.publish_if_needed(context.bot, giveaway_id, rec.id)
+        if not published:
+            latest = await participant_service.records.get(rec.id)
+            if latest is not None and not latest.data.get("published"):
+                await update.message.reply_text(
+                    "⚠️ Your entry is approved, but Telegram did not accept the voting-channel post yet. "
+                    "The bot has notified the host and will retry automatically."
+                )
     elif status == "rejected":
         await update.message.reply_text(
             "❌ You are not eligible with this name. Please try another name.",
             reply_markup=resubmit_keyboard(giveaway_id),
         )
-        if giveaway is not None:
-            notifier = context.bot_data.get("moderation_event_notifier")
-            if notifier is not None:
-                await notifier.notify_name_rejection(
-                    user=update.effective_user,
-                    giveaway_id=giveaway_id,
-                    giveaway_title=giveaway.data.get("title", "Giveaway"),
-                    category=rec.data.get("moderation_reason") or "Abusive or disallowed display-name category",
-                    submitted_name=name,
-                    severity="NAME REJECTED",
-                )
     else:  # pending_review
-        await update.message.reply_text(
-            "🛡 Your entry needs a quick manual review. You'll be notified once it's approved."
-        )
-        if giveaway is not None:
-            notifier = context.bot_data.get("moderation_event_notifier")
-            if notifier is not None:
-                await notifier.notify_name_manual_review(
-                    user=update.effective_user,
-                    giveaway_id=giveaway_id,
-                    giveaway_title=giveaway.data.get("title", "Giveaway"),
-                    submitted_name=name,
-                    participant_id=rec.id,
-                    category=(
-                        rec.data.get("moderation_detail")
-                        or "Ambiguous or low-confidence display-name category"
-                    ),
-                )
-
-    # Review groups receive a redacted card. The Main Owner gets full
-    # submitted-name/profile details through the private notifier above.
-    # Never make a pending/rejected name recoverable from a shared group,
-    # even through a Telegram spoiler or profile deep link.
-    review_chat_id = giveaway.data.get("review_chat_id") if giveaway else None
-    if review_chat_id:
-        telegram_id = int(update.effective_user.id)
-        owner_private_destination = int(review_chat_id) == int(CONFIG.owner_id)
-        if owner_private_destination:
-            display_name = esc(name)
-            identity_line = f"🆔 User ID : <code>{telegram_id}</code>\n🔗 <a href=\"tg://user?id={telegram_id}\">View Profile</a>"
+        if rec.data.get("moderation_retry_pending"):
+            # Provider capacity/configuration/network delay is not a human
+            # policy decision. Keep the participant queued for another AI
+            # attempt instead of flooding the host and Owner with review cards.
+            await update.message.reply_text(
+                "⏳ Your AI safety check is queued because the moderation service is busy. "
+                "You do not need to resubmit; the Bot will check again automatically."
+            )
         else:
-            display_name = "Hidden · Main Owner only"
-            identity_line = f"🔐 Account reference : <code>••••{str(abs(telegram_id))[-4:].zfill(4)}</code>"
-        moderation_detail = str(rec.data.get("moderation_detail") or "")
-        review_reason = (
-            f"Additional safety review required. {esc(moderation_detail)}"
-            if status == "pending_review" and moderation_detail
-            else "Name did not meet the bot naming rules."
-            if status in {"rejected", "severe_rejected"}
-            else "Automated checks passed."
-        )
-        await context.bot.send_message(
-            chat_id=review_chat_id,
-            text=(
-                f"🛡 <b>PARTICIPANT REVIEW</b>\n\n"
-                f"👤 <b>Participant:</b> {display_name}\n"
-                f"{identity_line}\n\n"
-                f"🎁 <b>Giveaway:</b> {esc(giveaway.data.get('title'))}\n"
-                f"🤖 <b>Moderation:</b> {_STATUS_LABEL.get(status, status)}\n"
-                f"📝 <b>Reason:</b> {review_reason}"
-            ),
-            parse_mode="HTML",
-            reply_markup=None if status == "severe_rejected" else review_buttons(rec.id),
-        )
+            await update.message.reply_text(
+                "🛡 Your entry needs a quick safety review. The giveaway host will decide and notify you."
+            )
+            if giveaway is not None:
+                notifier = context.bot_data.get("moderation_event_notifier")
+                if notifier is not None:
+                    await notifier.notify_name_manual_review(
+                        user=update.effective_user,
+                        giveaway_id=giveaway_id,
+                        giveaway_title=giveaway.data.get("title", "Giveaway"),
+                        submitted_name=name,
+                        participant_id=rec.id,
+                        category=str(
+                            rec.data.get("moderation_detail")
+                            or "Ambiguous or low-confidence display-name signal"
+                        ),
+                        host_id=giveaway.data.get("host_id"),
+                    )
+                else:
+                    logger.error(
+                        "Manual review notifier is unavailable for participant %s in giveaway %s",
+                        rec.id, giveaway_id,
+                    )

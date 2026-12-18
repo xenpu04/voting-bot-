@@ -257,3 +257,51 @@ def test_context_cannot_be_borrowed_from_a_different_identity_field(tmp_path):
 
     mixed_fields = "Profile name: restrictedmarker\nUsername: seller\nSubmitted entry name: Aarav"
     assert name_filter.severe_name_match(mixed_fields) is None
+
+
+@pytest.mark.asyncio
+async def test_explicit_owner_ban_is_persistent_and_can_be_revoked(records):
+    from services.user_ban_service import PersistentUserBanService
+
+    bans = PersistentUserBanService(records, exempt_user_ids={111})
+    assert await bans.ban_user(222, "owner_action", actor_id=111) is True
+    assert bans.is_banned(222) is True
+
+    restored = PersistentUserBanService(records, exempt_user_ids={111})
+    assert await restored.load() == 1
+    assert restored.is_banned(222) is True
+
+    assert await restored.unban_user(222, actor_id=111, reason_code="owner_restore") is True
+    assert restored.is_banned(222) is False
+
+    after_restart = PersistentUserBanService(records, exempt_user_ids={111})
+    assert await after_restart.load() == 0
+
+
+@pytest.mark.asyncio
+async def test_explicit_owner_ban_never_bans_the_main_owner(records):
+    from services.user_ban_service import PersistentUserBanService
+
+    bans = PersistentUserBanService(records, exempt_user_ids={111})
+    assert await bans.ban_user(111, "owner_action", actor_id=111) is False
+    assert await bans.unban_user(111, actor_id=111, reason_code="owner_restore") is False
+    assert bans.is_banned(111) is False
+
+
+@pytest.mark.asyncio
+async def test_legacy_name_moderation_ban_record_is_not_restored_as_account_ban(records):
+    from services.user_ban_service import PersistentUserBanService
+
+    await records.save(
+        "USER_BAN",
+        {
+            "telegram_id": 333,
+            "reason_code": "legacy_name_flag",
+            "source": "display_name_moderation",
+            "permanent": True,
+        },
+        status="permanent",
+    )
+    service = PersistentUserBanService(records, exempt_user_ids={111})
+    assert await service.load() == 0
+    assert service.is_banned(333) is False

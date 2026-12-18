@@ -6,7 +6,16 @@ never username/display-name/claims.
 """
 from __future__ import annotations
 import asyncio
+import base64
+import gzip
+import hashlib
+import io
+import os
+import json
+import re
+import shutil
 import tempfile
+import time
 from pathlib import Path
 from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import ContextTypes
@@ -16,6 +25,7 @@ from services.premium_service import PremiumService
 from services.analytics import AnalyticsService
 from services.audit_service import AuditService
 from services.voter_lookup_service import VoterLookupService
+from services.channel_inventory import inspect_known_channels
 from security.permissions import Permissions
 from security.validation import validate_telegram_id
 from security.callbacks import decode
@@ -55,6 +65,7 @@ HELP = (
     "<code>/admin filter view|add &lt;term&gt;|remove &lt;term&gt;</code>\n"
     "<code>/admin moderation</code> — list channel post-scanning status\n"
     "<code>/admin moderation &lt;bootstrap|chat_id|@handle&gt; on|off</code>\n"
+    "<code>/admin channels</code> — check live membership in all known chats (main Owner only)\n"
     "<code>/admin premiumemoji</code> — turn premium custom emoji on/off\n"
     "<code>/admin rewards</code> — view reward settings (main Owner only)\n"
     "<code>/admin rewards daily &lt;amount|on|off&gt;</code>\n"
@@ -67,6 +78,9 @@ HELP = (
     "<code>/admin plan remove &lt;plan_id&gt;</code>\n"
     "<code>/admin premium grant &lt;user_id&gt; &lt;days&gt;</code>\n"
     "<code>/admin premium revoke &lt;user_id&gt;</code>\n"
+    "<code>/admin user &lt;telegram_id&gt;</code> — inspect registered user access\n"
+    "<code>/admin ban &lt;telegram_id&gt; [reason_code]</code> — main Owner only\n"
+    "<code>/admin unban &lt;telegram_id&gt;</code> — main Owner only\n"
     "<code>/admin payadmin add|remove &lt;user_id&gt;</code>\n"
     "<code>/admin admins add|remove &lt;user_id&gt;</code> — grant/revoke /admin access "
     "(main-admin only; the main admin itself can never be removed)\n"
@@ -80,12 +94,309 @@ HELP = (
     "<code>/admin security</code> — recent security/admin events\n"
     "<code>/admin review</code> — moderation review queue\n"
     "<code>/admin analytics [days]</code> — cross-giveaway analytics\n"
-    "<code>/admin health</code> — VPS health metrics\n"
+    "<code>/admin health</code> — VPS health metrics (container CPU-aware)\n"
+    "<code>/admin chats</code> — re-check known chat IDs\n"
+    "<code>/admin broadcast</code> — inspect DM audience and skipped users\n"
     "<code>/admin backup [now]</code> — encrypted backup status/create\n"
-    "<code>/admin maintenance on|off</code> — pause/resume user interactions\n"
+    "<code>/admin maintenance on|off</code> — pause new setup; live giveaways continue\n"
     "<code>/broadcast</code> — reply to any message with this to DM-copy "
     "it to everyone who has ever started the bot\n"
 )
+
+
+async def _read_limited_gzip(raw: bytes, *, limit_bytes: int = 512 * 1024 * 1024) -> bytes:
+    with gzip.GzipFile(fileobj=io.BytesIO(raw), mode="rb") as handle:
+        result = handle.read(limit_bytes + 1)
+        if len(result) > limit_bytes or handle.read(1):
+            raise ValueError("The compressed legacy archive expands beyond the import safety limit")
+        return result
+
+
+async def _merge_bulk_backup_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Collect multipart ciphertext and merge one fully validated legacy bundle."""
+    message = update.effective_message
+    user = update.effective_user
+    if message is None or user is None or message.document is None:
+        return
+    permissions: Permissions | None = context.bot_data.get("permissions")
+    if permissions is None or not permissions.is_owner(user.id) or message.chat.type != "private":
+        return
+
+    document = message.document
+    filename = Path(document.file_name or "").name
+    match = re.fullmatch(r"zevix_bulk_merge_([a-f0-9]{12})\.part(\d{4})-of-(\d{4})", filename)
+    if not match:
+        await message.reply_text(
+            "❌ Expected a ZEVIX bulk recovery part named "
+            "<code>zevix_bulk_merge_&lt;id&gt;.part0001-of-000N</code>.",
+            parse_mode="HTML",
+        )
+        return
+
+    bundle_id, part_index_text, total_text = match.groups()
+    part_index, total_parts = int(part_index_text), int(total_text)
+    if not (1 <= part_index <= total_parts <= 1000):
+        await message.reply_text("❌ Invalid bulk recovery part numbering. No data was changed.")
+        return
+
+    max_part_bytes = 18 * 1024 * 1024
+    if document.file_size is not None and document.file_size > max_part_bytes:
+        await message.reply_text("❌ This part is over the supported 18 MiB limit. No data was changed.")
+        return
+
+    backup = context.bot_data.get("backup_service")
+    records = context.bot_data.get("records")
+    storage = getattr(records, "storage", None)
+    if backup is None or not backup.enabled or storage is None:
+        await message.reply_text("❌ Encrypted merge is unavailable; no records were changed.")
+        return
+
+    backup_root = Path(backup.backup_dir)
+    incoming_dir = backup_root / "legacy-imports"
+    bundle_dir = incoming_dir / bundle_id
+    incoming_dir.mkdir(parents=True, exist_ok=True)
+    incoming_dir.chmod(0o700)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    bundle_dir.chmod(0o700)
+    completed_path = bundle_dir / "completed.json"
+    if completed_path.exists():
+        await message.reply_text("✅ This recovery bundle has already been imported. No duplicate merge was run.")
+        return
+
+    part_path = bundle_dir / f"part_{part_index:04d}.bin"
+    metadata_path = bundle_dir / "parts.json"
+    try:
+        remote = await context.bot.get_file(document.file_id)
+        remote_size = getattr(remote, "file_size", None)
+        if remote_size is not None and remote_size > max_part_bytes:
+            raise ValueError("Telegram reports this part is over 18 MiB")
+        temp_path = bundle_dir / f"part_{part_index:04d}.download.tmp"
+        await remote.download_to_drive(custom_path=str(temp_path))
+        temp_path.chmod(0o600)
+        part_bytes = temp_path.read_bytes()
+        part_hash = hashlib.sha256(part_bytes).hexdigest()
+
+        if metadata_path.exists():
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if int(metadata.get("total_parts", 0)) != total_parts:
+                raise ValueError("This bundle ID was previously used with a different part count")
+        else:
+            metadata = {
+                "bundle_id": bundle_id,
+                "total_parts": total_parts,
+                "owner_id": int(user.id),
+                "received": {},
+                "created_at": time.time(),
+            }
+
+        if int(metadata.get("owner_id", 0)) != int(user.id):
+            raise ValueError("Bundle part owner does not match the original sender")
+
+        received = metadata.setdefault("received", {})
+        existing = received.get(str(part_index))
+        if existing:
+            if existing.get("sha256") != part_hash:
+                raise ValueError("A different file was already stored for this part number")
+            temp_path.unlink(missing_ok=True)
+        else:
+            os.replace(temp_path, part_path)
+            received[str(part_index)] = {
+                "sha256": part_hash,
+                "bytes": len(part_bytes),
+            }
+
+        metadata_tmp = metadata_path.with_suffix(".json.tmp")
+        metadata_tmp.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+        metadata_tmp.chmod(0o600)
+        os.replace(metadata_tmp, metadata_path)
+
+        received_count = len(received)
+        if received_count < total_parts:
+            missing = [
+                str(index).zfill(4)
+                for index in range(1, total_parts + 1)
+                if str(index) not in received
+            ]
+            await message.reply_text(
+                f"📦 Recovery part saved: <b>{received_count}/{total_parts}</b>. "
+                f"Missing part(s): <code>{', '.join(missing[:20])}</code>."
+                + (" …" if len(missing) > 20 else "")
+                + "\nSend the remaining parts; no live records have been changed.",
+                parse_mode="HTML",
+            )
+            return
+
+        combined_path = bundle_dir / f"zevix_bulk_merge_{bundle_id}.fernet"
+        total_bytes = sum(int(row.get("bytes", 0)) for row in received.values())
+        if total_bytes <= 0 or total_bytes > 512 * 1024 * 1024:
+            raise ValueError("Combined recovery bundle is empty or exceeds the 512 MiB safety limit")
+        free_before_assembly = shutil.disk_usage(backup_root).free
+        if free_before_assembly < total_bytes + 32 * 1024 * 1024:
+            raise ValueError("Not enough free runtime-volume space to assemble the bundle safely")
+        with open(combined_path.with_suffix(".fernet.tmp"), "wb") as output:
+            for index in range(1, total_parts + 1):
+                source = bundle_dir / f"part_{index:04d}.bin"
+                metadata_entry = received.get(str(index))
+                if not source.exists() or not isinstance(metadata_entry, dict):
+                    raise ValueError(f"Part {index}/{total_parts} is missing from the local recovery folder")
+                digest = hashlib.sha256()
+                byte_count = 0
+                with open(source, "rb") as part:
+                    while True:
+                        block = part.read(1024 * 1024)
+                        if not block:
+                            break
+                        digest.update(block)
+                        byte_count += len(block)
+                        output.write(block)
+                if digest.hexdigest() != metadata_entry.get("sha256") or byte_count != int(metadata_entry.get("bytes", -1)):
+                    raise ValueError(f"Part {index}/{total_parts} failed its stored SHA-256/size check")
+            output.flush()
+            os.fsync(output.fileno())
+        combined_path.with_suffix(".fernet.tmp").chmod(0o600)
+        os.replace(combined_path.with_suffix(".fernet.tmp"), combined_path)
+        payload = backup.decrypt_backup_payload(str(combined_path))
+
+        if payload.get("format") != "zevix_bulk_merge_v1":
+            raise ValueError("Unsupported bulk-merge bundle format")
+        manifest = payload.get("manifest")
+        if not isinstance(manifest, dict) or manifest.get("all_sources_complete") is not True:
+            raise ValueError("The recovery scanner did not verify every source file/message")
+        backup_count = int(manifest.get("backup_files_count", 0))
+        backup_inventory = manifest.get("backup_files")
+        if not isinstance(backup_inventory, list) or len(backup_inventory) != backup_count:
+            raise ValueError("The backup file inventory does not match the manifest count")
+        if backup_count < 1 or int(manifest.get("backup_file_failures", 0)):
+            raise ValueError("The bundle reports missing, corrupt or incompatible backup files")
+        if int(manifest.get("backup_files_validated", 0)) != backup_count:
+            raise ValueError("The number of validated backup files does not match the inventory")
+        if any(not isinstance(row, dict) or row.get("status") != "DECRYPTED_AND_VALIDATED" for row in backup_inventory):
+            raise ValueError("At least one backup is not marked DECRYPTED_AND_VALIDATED")
+        if int(manifest.get("storage_record_parse_failures", 0)) != 0:
+            raise ValueError("At least one STORAGE_RECORD message failed parsing")
+
+        records_blob = base64.b64decode(payload.get("records_gzip_b64", ""), validate=True)
+        history_blob = base64.b64decode(payload.get("history_gzip_b64", ""), validate=True)
+        records_raw = await _read_limited_gzip(records_blob)
+        history_raw = await _read_limited_gzip(history_blob)
+        incoming_records = json.loads(records_raw.decode("utf-8"))
+        history = json.loads(history_raw.decode("utf-8"))
+        if not isinstance(incoming_records, dict):
+            raise ValueError("The compressed record index is not an object")
+        if not isinstance(history, dict):
+            raise ValueError("The historical audit archive is not an object")
+        snapshot_versions = history.get("snapshot_record_versions")
+        storage_messages = history.get("storage_record_messages")
+        if not isinstance(snapshot_versions, list) or not isinstance(storage_messages, list):
+            raise ValueError("The historical version archive is incomplete")
+        if len(storage_messages) != int(manifest.get("storage_record_messages", 0)):
+            raise ValueError("The number of parsed STORAGE_RECORD messages does not match the manifest")
+        if len(snapshot_versions) != int(manifest.get("history_snapshot_record_versions", 0)):
+            raise ValueError("The number of snapshot versions does not match the manifest")
+
+        channel_inventory = payload.get("channel_inventory")
+        if not isinstance(channel_inventory, list):
+            raise ValueError("The account channel inventory is missing or malformed")
+        if len(channel_inventory) != int(manifest.get("channel_dialogs_scanned", -1)):
+            raise ValueError("The channel inventory count does not match the manifest")
+        if len(incoming_records) != int(manifest.get("merged_record_count", -1)):
+            raise ValueError("The merged record count does not match the manifest")
+
+        # Persist audit evidence first; it does not touch the live database.
+        stamp = int(time.time())
+        manifest_path = backup_root / f"legacy-migration-{stamp}.json"
+        history_path = incoming_dir / f"legacy-history-{bundle_id}.json.gz"
+        channels_path = incoming_dir / f"legacy-channels-{bundle_id}.json"
+        required_archive_bytes = len(history_blob) + len(
+            json.dumps(channel_inventory, ensure_ascii=False, default=str).encode("utf-8")
+        ) + len(json.dumps(manifest, ensure_ascii=False, default=str).encode("utf-8")) + 16 * 1024 * 1024
+        if shutil.disk_usage(backup_root).free < required_archive_bytes:
+            raise ValueError("Not enough free runtime-volume space to preserve all recovery history safely")
+        manifest_tmp = manifest_path.with_suffix(".json.tmp")
+        manifest_tmp.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        manifest_tmp.chmod(0o600)
+        os.replace(manifest_tmp, manifest_path)
+        history_tmp = history_path.with_suffix(".json.gz.tmp")
+        history_tmp.write_bytes(history_blob)
+        history_tmp.chmod(0o600)
+        os.replace(history_tmp, history_path)
+        channels_tmp = channels_path.with_suffix(".json.tmp")
+        channels_tmp.write_text(
+            json.dumps(channel_inventory, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        channels_tmp.chmod(0o600)
+        os.replace(channels_tmp, channels_path)
+
+        merge_result = await storage.merge_snapshot_records(incoming_records)
+        completion = {
+            "bundle_id": bundle_id,
+            "filename": filename,
+            "owner_id": int(user.id),
+            "completed_at": time.time(),
+            "manifest_file": str(manifest_path.name),
+            "history_archive": str(history_path.name),
+            "channel_inventory_archive": str(channels_path.name),
+            "merge_result": merge_result,
+        }
+        completed_tmp = completed_path.with_suffix(".json.tmp")
+        completed_tmp.write_text(json.dumps(completion, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        completed_tmp.chmod(0o600)
+        os.replace(completed_tmp, completed_path)
+
+        # The source backup files are already preserved on the owner's PC.
+        # Keep only the merged audit archive, manifest, channel report and
+        # completion marker on Railway; remove temporary transport parts.
+        for temporary in bundle_dir.glob("part_*.bin"):
+            temporary.unlink(missing_ok=True)
+        combined_path.unlink(missing_ok=True)
+        context.user_data.pop("awaiting_bulk_backup_merge", None)
+        audit_warning = ""
+        audit = context.bot_data.get("audit_service")
+        if audit is not None:
+            try:
+                await audit.log(
+                    "legacy_bulk_backup_merged",
+                    user.id,
+                    details={
+                        "bundle_id": bundle_id,
+                        "backup_files": backup_count,
+                        "storage_record_messages": int(manifest.get("storage_record_messages", 0)),
+                        "source_records": int(merge_result.get("source_records", 0)),
+                        "added": int(merge_result.get("added", 0)),
+                        "updated": int(merge_result.get("updated", 0)),
+                    },
+                )
+            except Exception:
+                audit_warning = "\n<i>Audit mirror logging failed; the local merge itself completed.</i>"
+
+        channel_counts = manifest.get("channel_membership_counts", {})
+        await message.reply_text(
+            "✅ <b>LEGACY BULK MERGE COMPLETE</b>\n\n"
+            f"Encrypted backup files validated: <b>{backup_count}</b>\n"
+            f"STORAGE_RECORD messages preserved: <b>{len(storage_messages)}</b>\n"
+            f"Snapshot record versions archived: <b>{len(snapshot_versions)}</b>\n"
+            f"Unique/latest records considered: <b>{len(incoming_records)}</b>\n"
+            f"Records added: <b>{int(merge_result.get('added', 0))}</b>\n"
+            f"Records updated: <b>{int(merge_result.get('updated', 0))}</b>\n"
+            f"Current active-giveaway records protected: <b>{int(merge_result.get('protected_active_giveaway_records', 0))}</b>\n"
+            f"Old active giveaways archived (not resumed): <b>{int(merge_result.get('archived_legacy_active_giveaways', 0))}</b>\n"
+            f"Bot-present channels/groups discovered: <b>{int(manifest.get('confirmed_bot_present_channels', 0))}</b> "
+            f"(admin {int(channel_counts.get('ADMIN', 0))}, member {int(channel_counts.get('MEMBER', 0))})\n\n"
+            "Previous Railway snapshot preserved. Full historical versions retained in the compressed archive on the runtime volume."
+            f"{audit_warning}",
+            parse_mode="HTML",
+        )
+    except Exception as exc:
+        await message.reply_text(
+            "❌ Bulk merge refused/failed safely: "
+            f"<code>{esc(type(exc).__name__)}</code>. "
+            "The live Railway snapshot was not replaced. Parts are retained for diagnosis; fix the source issue before retrying.",
+            parse_mode="HTML",
+        )
 
 
 async def restore_backup_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -98,6 +409,9 @@ async def restore_backup_document(update: Update, context: ContextTypes.DEFAULT_
     message = update.effective_message
     user = update.effective_user
     if message is None or user is None or message.document is None:
+        return
+    if context.user_data.get("awaiting_bulk_backup_merge"):
+        await _merge_bulk_backup_document(update, context)
         return
 
     permissions: Permissions | None = context.bot_data.get("permissions")
@@ -271,6 +585,16 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
         await _overview(panel_update, context)
     elif action == "storage":
         await _storage(panel_update, context)
+    elif action == "ai_filter":
+        await panel_update.message.reply_text(
+            "🤖 <b>AI & FILTERS</b>\\n\\nChoose the AI health view or manage local filter terms.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [_owner_button("AI moderation status", "owner_panel:ai")],
+                [_owner_button("View / edit filter terms", "owner_panel:filter")],
+                [_owner_button("↩ OWNER PANEL", "owner_panel")],
+            ]),
+        )
     elif action == "ai":
         await _ai(panel_update, context)
     elif action == "filter":
@@ -281,12 +605,36 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
         await _premiumemoji(panel_update, context, [])
     elif action == "plans":
         await _plan(panel_update, context, ["list"])
-    elif action == "premium_access":
+    elif action == "users":
+        user_tools = InlineKeyboardMarkup([
+            [_owner_button("🔎 LOOK UP USER", "owner_user:lookup")],
+            [_owner_button("💎 GRANT / EXTEND PREMIUM", "owner_user:grant")],
+            [_owner_button("↘ REVOKE PREMIUM", "owner_user:revoke")],
+            [_owner_button("⛔ BAN FROM BOT", "owner_user:ban")],
+            [_owner_button("✓ RESTORE BOT ACCESS", "owner_user:unban")],
+            [_owner_button("↩ OWNER PANEL", "owner_panel")],
+        ])
         await panel_update.message.reply_text(
-            "🎟 <b>PREMIUM ACCESS</b>\n\n"
-            "Grant: <code>/admin premium grant USER_ID DAYS</code>\n"
-            "Revoke: <code>/admin premium revoke USER_ID</code>",
+            "👥 <b>USERS & PREMIUM</b>\n\n"
+            "Choose one action. The next message will ask for the Telegram numeric ID "
+            "(and Premium days or a short ban reason where required).\n\n"
+            "<b>Bot ban is a persistent restriction from this bot only.</b> "
+            "It is not triggered by display-name moderation. The configured main Owner cannot be banned.",
             parse_mode="HTML",
+            reply_markup=user_tools,
+        )
+    elif action == "operations":
+        await panel_update.message.reply_text(
+            "🧰 <b>OPERATIONS</b>\\n\\nChoose one system operation.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [_owner_button("System health", "owner_panel:health")],
+                [_owner_button("Backup status", "owner_panel:backup")],
+                [_owner_button("Create backup now", "owner_panel:backup_now")],
+                [_owner_button("Restore backup", "owner_panel:backup_restore")],
+                [_owner_button("Maintenance controls", "owner_panel:maintenance")],
+                [_owner_button("↩ OWNER PANEL", "owner_panel")],
+            ]),
         )
     elif action == "bot_admins":
         permissions = context.bot_data["permissions"]
@@ -321,6 +669,16 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
         await _transactions(panel_update, context, [])
     elif action == "voters":
         await _voters(panel_update, context, [])
+    elif action == "audit_security":
+        await panel_update.message.reply_text(
+            "📜 <b>AUDIT & SECURITY</b>\\n\\nChoose the event history you want to inspect.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [_owner_button("Owner audit log", "owner_panel:audit")],
+                [_owner_button("Security events", "owner_panel:security")],
+                [_owner_button("↩ OWNER PANEL", "owner_panel")],
+            ]),
+        )
     elif action == "audit":
         await _audit(panel_update, context)
     elif action == "security":
@@ -358,6 +716,102 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
         await panel_update.message.reply_text("Unknown Owner Panel section.")
 
 
+async def owner_user_access_action_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Arm one explicit User/Premium action from the private main-Owner panel."""
+    query = update.callback_query
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or update.effective_user is None
+        or update.effective_user.id != CONFIG.owner_id
+    ):
+        await query.answer("❌ Main Owner access only.", show_alert=True)
+        return
+    action = (query.data or "").partition(":")[2].strip().lower()
+    prompts = {
+        "lookup": ("user", "Send the user's numeric Telegram ID."),
+        "grant": ("premium_grant", "Send: <code>TELEGRAM_ID DAYS</code> — example: <code>123456789 30</code>."),
+        "revoke": ("premium_revoke", "Send the user's numeric Telegram ID to revoke Premium."),
+        "ban": ("ban", "Send: <code>TELEGRAM_ID reason_code</code>. This blocks access to this bot only."),
+        "unban": ("unban", "Send the user's numeric Telegram ID to restore bot access."),
+    }
+    if action not in prompts:
+        await query.answer("Unknown user action.", show_alert=True)
+        return
+    state_key, prompt = prompts[action]
+    context.user_data["owner_user_access_pending"] = state_key
+    await query.answer()
+    await query.message.reply_text(
+        f"👤 <b>USER ACCESS · {action.upper()}</b>\n\n{prompt}\n\n"
+        "Tap Cancel below or type cancel to stop this action.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup([[_owner_button("✖ CANCEL", "owner_user:cancel")]]),
+    )
+
+
+async def owner_user_access_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or update.effective_user is None
+        or update.effective_user.id != CONFIG.owner_id
+    ):
+        await query.answer("❌ Main Owner access only.", show_alert=True)
+        return
+    context.user_data.pop("owner_user_access_pending", None)
+    await query.answer("Cancelled.")
+    await query.edit_message_text("User access action cancelled.", reply_markup=InlineKeyboardMarkup([
+        [_owner_button("👥 USERS & PREMIUM", "owner_panel:users")],
+        [_owner_button("↩ OWNER PANEL", "owner_panel")],
+    ]))
+
+
+async def handle_owner_user_access_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Consume the next private text message for a pending main-Owner action."""
+    action = context.user_data.get("owner_user_access_pending")
+    if not action:
+        return False
+
+    message = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+    if user is None or message is None or chat is None:
+        return False
+    if chat.type != "private" or user.id != CONFIG.owner_id:
+        context.user_data.pop("owner_user_access_pending", None)
+        return False
+
+    raw = str(message.text or "").strip()
+    if raw.casefold() in {"/cancel", "cancel"}:
+        context.user_data.pop("owner_user_access_pending", None)
+        await message.reply_text("User access action cancelled.", reply_markup=InlineKeyboardMarkup([
+            [_owner_button("👥 USERS & PREMIUM", "owner_panel:users")],
+            [_owner_button("↩ OWNER PANEL", "owner_panel")],
+        ]))
+        return True
+
+    parts = raw.split()
+    if action in {"premium_grant", "premium_revoke"}:
+        context.user_data.pop("owner_user_access_pending", None)
+        operation = "grant" if action == "premium_grant" else "revoke"
+        if len(parts) != (2 if operation == "grant" else 1):
+            await message.reply_text(
+                "❌ Invalid format. " + (
+                    "Send TELEGRAM_ID DAYS (for example 123456789 30)." if operation == "grant"
+                    else "Send only the numeric Telegram ID."
+                )
+            )
+            return True
+        await _premium(update, context, [operation, *parts])
+        return True
+
+    context.user_data.pop("owner_user_access_pending", None)
+    action_name = "user" if action == "user" else action
+    await _user_access(update, context, action_name, parts)
+    return True
+
+
 async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     permissions: Permissions = context.bot_data["permissions"]
     if not permissions.is_bot_admin(update.effective_user.id):
@@ -373,7 +827,16 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     sub = args[0].lower()
     rest = args[1:]
 
-    if sub == "rewards":
+    # User bans and Premium entitlements are main-Owner operations only.
+    # Other delegated Bot Admins retain the operational tools, not account
+    # punishment or entitlement authority.
+    if sub in {"user", "ban", "unban", "premium", "chats", "broadcast"} and not permissions.is_owner(update.effective_user.id):
+        await update.message.reply_text("❌ Only the main Owner can use this operation.")
+        return
+
+    if sub in {"user", "ban", "unban"}:
+        await _user_access(update, context, sub, rest)
+    elif sub == "rewards":
         await _community_rewards(update, context, rest)
     elif sub == "overview":
         await _overview(update, context)
@@ -385,6 +848,11 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _filter(update, context, rest)
     elif sub == "moderation":
         await _moderation(update, context, rest)
+    elif sub == "channels":
+        if not permissions.is_owner(update.effective_user.id):
+            await update.message.reply_text("❌ Only the main Owner can view the full channel inventory.")
+        else:
+            await _channels(update, context)
     elif sub == "premiumemoji":
         await _premiumemoji(update, context, rest)
     elif sub == "plan":
@@ -405,6 +873,10 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _analytics_dashboard(update, context, rest)
     elif sub == "health":
         await _health_dashboard(update, context)
+    elif sub == "chats":
+        await _admin_chats(update, context)
+    elif sub == "broadcast":
+        await _admin_broadcast_audience(update, context)
     elif sub == "backup":
         await _backup_dashboard(update, context, rest)
     elif sub == "maintenance":
@@ -419,6 +891,92 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _paymentqr_start(update, context)
     else:
         await update.message.reply_text(HELP, parse_mode="HTML")
+
+
+async def _user_access(update, context, action: str, rest: list[str]) -> None:
+    """Main-Owner-only user lookup and explicit bot-wide ban lifecycle."""
+    message = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+    if message is None or user is None or chat is None:
+        return
+    if chat.type != "private" or user.id != CONFIG.owner_id:
+        await message.reply_text("❌ Run user access controls in the private chat as the configured main Owner.")
+        return
+    if not rest:
+        await message.reply_text(
+            "Usage: /admin user TELEGRAM_ID · /admin ban TELEGRAM_ID [reason_code] · /admin unban TELEGRAM_ID"
+        )
+        return
+
+    valid, target_id, error = validate_telegram_id(rest[0])
+    if not valid:
+        await message.reply_text(f"❌ {esc(error)}")
+        return
+
+    records = context.bot_data["records"]
+    ban_service = context.bot_data.get("user_ban_service")
+    if action == "user":
+        tracked = await records.find_one("BOT_USER", user_id=target_id)
+        premium_service = context.bot_data.get("premium_service")
+        premium_active = await premium_service.is_active(target_id) if premium_service else False
+        premium_record = await premium_service.get_account(target_id) if premium_service else None
+        expiry = premium_record.data.get("expires_at") if premium_record and premium_record.data else None
+        lines = [
+            "👤 <b>USER ACCESS</b>",
+            f"Telegram ID: <code>{target_id}</code>",
+            f"Bot started: <b>{'Yes' if tracked else 'Not recorded'}</b>",
+            f"Bot access: <b>{'BANNED' if ban_service and ban_service.is_banned(target_id) else 'Active'}</b>",
+            f"Premium: <b>{'Active' if premium_active else 'Inactive'}</b>",
+        ]
+        if tracked:
+            name = " ".join(filter(None, [tracked.data.get("first_name"), tracked.data.get("last_name")]))
+            lines.append(f"Name: {esc(name or 'Unknown')}")
+            if tracked.data.get("username"):
+                lines.append(f"Username: @{esc(tracked.data['username'])}")
+        if expiry:
+            lines.append(f"Premium expiry: <code>{esc(fmt_time(expiry))}</code>")
+        lines.extend([
+            "",
+            f"Grant Premium: <code>/admin premium grant {target_id} DAYS</code>",
+            f"Revoke Premium: <code>/admin premium revoke {target_id}</code>",
+            f"Bot ban: <code>/admin ban {target_id} reason_code</code>",
+            f"Restore: <code>/admin unban {target_id}</code>",
+        ])
+        await message.reply_text("\n".join(lines), parse_mode="HTML")
+        return
+
+    if ban_service is None:
+        await message.reply_text("❌ Persistent user access controls are not ready.")
+        return
+
+    audit: AuditService = context.bot_data["audit_service"]
+    if action == "ban":
+        raw_reason = "_".join(rest[1:]).strip().casefold() if len(rest) > 1 else "owner_action"
+        reason_code = raw_reason[:40]
+        if not reason_code or any(not (ch.isalnum() or ch in "_-") for ch in reason_code):
+            await message.reply_text("❌ Use a short reason code containing letters, numbers, _ or - only.")
+            return
+        applied = await ban_service.ban_user(target_id, reason_code, actor_id=user.id)
+        if not applied:
+            await message.reply_text("❌ The configured main Owner cannot be banned.")
+            return
+        await audit.log("user_bot_banned", user.id, details={"target_telegram_id": target_id, "reason_code": reason_code})
+        await message.reply_text(
+            f"⛔ Bot access for <code>{target_id}</code> is now blocked. This action is persistent and can be reversed with /admin unban.",
+            parse_mode="HTML",
+        )
+        return
+
+    restored = await ban_service.unban_user(target_id, actor_id=user.id)
+    if not restored:
+        await message.reply_text("ℹ️ No active ban record exists for that user.")
+        return
+    await audit.log("user_bot_unbanned", user.id, details={"target_telegram_id": target_id})
+    await message.reply_text(
+        f"✅ Bot access for <code>{target_id}</code> has been restored.",
+        parse_mode="HTML",
+    )
 
 
 async def _premiumemoji(update, context, rest):
@@ -774,6 +1332,89 @@ async def _moderation(update, context, rest):
     )
 
 
+async def _channels(update, context):
+    """Show live Bot membership for every channel/chat ID known to local records."""
+    if update.effective_chat.type != "private":
+        await update.message.reply_text("🔒 Run this inventory in the Bot's private chat.")
+        return
+
+    records = context.bot_data.get("records")
+    if records is None:
+        await update.message.reply_text("❌ Storage is not initialized; channel inventory is unavailable.")
+        return
+
+    try:
+        record_groups = {
+            record_type: await records.list(record_type)
+            for record_type in ("TRACKED_CHAT", "CHANNEL", "GIVEAWAY", "MODERATION_ALERT")
+        }
+        inventory = await inspect_known_channels(context.bot, record_groups, CONFIG)
+    except Exception as exc:
+        await update.message.reply_text(
+            f"❌ Channel inventory failed safely ({esc(type(exc).__name__)}). No data was changed."
+        )
+        return
+
+    counts = {
+        status: sum(1 for item in inventory if item["status"] == status)
+        for status in ("ADMIN", "MEMBER", "REMOVED", "UNKNOWN")
+    }
+    header = (
+        "📡 <b>ZEVIX BOT · CHANNEL INVENTORY</b>\n\n"
+        f"Known chats: <b>{len(inventory)}</b>\n"
+        f"👑 Admin: <b>{counts['ADMIN']}</b> · "
+        f"Member: <b>{counts['MEMBER']}</b>\n"
+        f"⛔ Removed: <b>{counts['REMOVED']}</b> · "
+        f"❔ Unknown: <b>{counts['UNKNOWN']}</b>\n\n"
+        "<i>Live check of IDs found in tracking, connected-channel, giveaway and moderation records.</i>\n"
+    )
+    if not inventory:
+        await update.message.reply_text(
+            header
+            + "\nNo known channel IDs were found. Telegram's Bot API cannot discover "
+            "channels that were never recorded; this is not a global Telegram account list.",
+            parse_mode="HTML",
+        )
+        return
+
+    priority = {"ADMIN": 0, "MEMBER": 1, "UNKNOWN": 2, "REMOVED": 3}
+    inventory.sort(key=lambda item: (
+        priority.get(item["status"], 9),
+        (item.get("title") or item.get("username") or item["chat_ref"]).casefold(),
+    ))
+
+    page_size = 10
+    pages = [inventory[i:i + page_size] for i in range(0, len(inventory), page_size)]
+    for page_number, page in enumerate(pages, start=1):
+        lines = []
+        for item in page:
+            if item.get("username"):
+                label = "@" + item["username"].lstrip("@")
+            else:
+                label = item.get("title") or item["chat_ref"]
+            status = item["status"]
+            icon = {"ADMIN": "👑", "MEMBER": "✅", "REMOVED": "⛔", "UNKNOWN": "❔"}.get(status, "❔")
+            sources = ", ".join(item["sources"])
+            detail = f" · <code>{esc(item['detail'])}</code>" if item.get("detail") else ""
+            lines.append(
+                f"{icon} <b>{esc(label[:100])}</b> — <b>{status}</b>\n"
+                f"   <code>{esc(item['chat_ref'])}</code> · {esc(sources)}{detail}"
+            )
+        page_header = header if page_number == 1 else (
+            f"📡 <b>ZEVIX BOT · CHANNEL INVENTORY ({page_number}/{len(pages)})</b>\n\n"
+        )
+        footer = (
+            "\n\n<i>UNKNOWN means Telegram did not confirm the status; it is not counted as removed.</i>\n"
+            "<i>Only known IDs can be checked. Never-recorded channels require a separate account-level scan.</i>"
+        ) if page_number == len(pages) else f"\n\n<i>Page {page_number}/{len(pages)}</i>"
+        await update.message.reply_text(
+            page_header + "\n\n".join(lines) + footer,
+            parse_mode="HTML",
+        )
+        if page_number < len(pages):
+            await asyncio.sleep(0.15)
+
+
 async def _plan(update, context, rest):
     premium: PremiumService = context.bot_data["premium_service"]
     if not rest:
@@ -1070,17 +1711,115 @@ async def _health_dashboard(update, context):
         f"Memory used: <b>{memory}</b>",
         f"Disk used: <b>{metrics['disk_percent']}%</b>",
         f"Disk free: <b>{metrics['disk_free_bytes'] // (1024 ** 3)} GiB</b>",
-        f"Load per CPU core: <b>{load}</b>",
-        f"CPU cores: <b>{metrics['cpu_count']}</b>",
+        f"Load per effective CPU (5m): <b>{load}</b>",
+        f"Load per effective CPU (1m): <b>{metrics.get('load_1m_per_core', 'n/a')}</b>",
+        f"Effective CPU capacity: <b>{metrics.get('effective_cpu_capacity', metrics['cpu_count'])}</b>",
+        f"Host-visible CPU count: <b>{metrics['cpu_count']}</b>",
         f"Alerts: <b>{', '.join(metrics['alerts']) if metrics['alerts'] else 'none'}</b>",
     ]
     await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+
+
+async def _admin_chats(update, context):
+    """Re-check every chat ID already known from tracked chats, channels or giveaways."""
+    from handlers.chat_tracking import refresh_known_chat_inventory
+
+    rows = await refresh_known_chat_inventory(context.bot, context.bot_data["records"])
+    if not rows:
+        await update.message.reply_text(
+            "📡 <b>KNOWN CHAT INVENTORY</b>\n\nNo chat IDs are recorded yet. "
+            "The Bot API cannot enumerate chats it joined before tracking was enabled.",
+            parse_mode="HTML",
+        )
+        return
+    lines = [
+        "📡 <b>KNOWN CHAT INVENTORY</b>",
+        f"Re-checked known IDs: <b>{len(rows)}</b>",
+        "<i>Only IDs already present in ZEVIX records can be checked.</i>", "",
+    ]
+    for row in rows[:40]:
+        state = row["bot_status"] if row["inventory_status"] == "verified" else "unverified · API lookup failed"
+        lines.append(
+            f"• <b>{esc(row['title'])}</b> ({esc(row['chat_type'])})\n"
+            f"  ID: <code>{esc(row['chat_id'])}</code> · Bot: <code>{esc(state)}</code>\n"
+            f"  Source: {esc(', '.join(row['source_types']))}"
+        )
+    if len(rows) > 40:
+        lines.append(f"\n…and {len(rows) - 40} more known chats.")
+    lines.append(
+        "\nTelegram does not provide a list of every past chat. "
+        "Unknown pre-tracking chats require an older backup or their chat IDs."
+    )
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+def _broadcast_audience(users):
+    """Return one current, DM-eligible record per user plus accurate skip counts."""
+    latest: dict[int, object] = {}
+    for record in users:
+        try:
+            uid = int(record.data.get("user_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if uid <= 0:
+            continue
+        previous = latest.get(uid)
+        if previous is None or record.created_at >= previous.created_at:
+            latest[uid] = record
+    eligible, opted_out, unreachable = [], 0, 0
+    for _uid, record in sorted(latest.items()):
+        if record.data.get("broadcast_opt_out"):
+            opted_out += 1
+        elif record.data.get("broadcast_unreachable"):
+            unreachable += 1
+        else:
+            eligible.append(record)
+    return eligible, {
+        "recorded": len(latest), "eligible": len(eligible),
+        "opted_out": opted_out, "unreachable": unreachable,
+    }
+
+
+async def _admin_broadcast_audience(update, context):
+    users = await context.bot_data["records"].list("BOT_USER")
+    _eligible, counts = _broadcast_audience(users)
+    await update.message.reply_text(
+        "📢 <b>BROADCAST AUDIENCE</b>\n\n"
+        f"Recorded private /start users: <b>{counts['recorded']}</b>\n"
+        f"Currently eligible: <b>{counts['eligible']}</b>\n"
+        f"Opted out: <b>{counts['opted_out']}</b>\n"
+        f"Blocked/unreachable (persistently skipped): <b>{counts['unreachable']}</b>\n\n"
+        "Only private chats that have started the Bot are tracked. If older audience records are missing, "
+        "restore the older valid backup; Telegram cannot enumerate missing users.",
+        parse_mode="HTML",
+    )
 
 
 async def _backup_dashboard(update, context, rest):
     backup = context.bot_data.get("backup_service")
     if backup is None:
         await update.message.reply_text("Encrypted backup service is not initialized.")
+        return
+    if rest and rest[0].lower() == "merge":
+        permissions: Permissions = context.bot_data["permissions"]
+        if not permissions.is_owner(update.effective_user.id):
+            await update.message.reply_text("❌ Only the main Owner can merge a legacy backup.")
+            return
+        if update.effective_chat.type != "private":
+            await update.message.reply_text("❌ Arm the bulk merge in the Bot's private chat.")
+            return
+        if not backup.enabled:
+            await update.message.reply_text("❌ Bulk merge requires BACKUP_ENCRYPTION_KEY to be configured.")
+            return
+        context.user_data["awaiting_bulk_backup_merge"] = True
+        await update.message.reply_text(
+            "🔐 <b>LEGACY BULK MERGE ARMED</b>\n\n"
+            "Run the local ZEVIX recovery scanner with <code>--send</code>. It reads all old storage-channel backups and STORAGE_RECORD history using your own Telegram account session, then sends numbered encrypted parts (16 MiB each).\n\n"
+            "The Bot waits until every part arrives, validates the complete bundle, then merges without replacing the Railway snapshot. Existing active-giveaway data is protected.",
+            parse_mode="HTML",
+        )
         return
     if rest and rest[0].lower() == "restore":
         permissions: Permissions = context.bot_data["permissions"]
@@ -1164,8 +1903,15 @@ async def _maintenance_toggle(update, context, rest):
         update.effective_user.id,
     )
     await update.message.reply_text(
-        "🛠 Maintenance mode is now ON. Non-admin private interactions are paused."
-        if enabled else "✅ Maintenance mode is OFF. User interactions have resumed."
+        (
+            "🛠 <b>Maintenance mode is ON.</b> New giveaway setup and configuration "
+            "actions are paused. Existing giveaways remain live: joins, Force Join "
+            "verification, votes, standings, host dashboards and auto-end jobs continue. "
+            "Turn it OFF after the update with <code>/admin maintenance off</code>."
+        )
+        if enabled else
+        "✅ <b>Maintenance mode is OFF.</b> New setup and configuration actions have resumed.",
+        parse_mode="HTML",
     )
 
 
@@ -1431,93 +2177,107 @@ async def handle_payment_qr_photo(update: Update, context: ContextTypes.DEFAULT_
 
 
 # ----------------------------------------------------------------------
-# Broadcast — reply to any message with /broadcast (or /boadcast) to
-# DM-copy it to every user who has ever /start'd the bot (see
-# handlers/start.py:_track_bot_user for how that list is built).
+# Broadcast — private-chat users who have not blocked/opted out.
 # ----------------------------------------------------------------------
-_BROADCAST_SEND_DELAY = 0.05  # ~20 msg/s — comfortably under Telegram's
-                               # bot-wide ~30 msg/s cap, leaving headroom
-                               # for whatever else the bot is doing.
+_BROADCAST_SEND_DELAY = 0.05
 
 
 async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != CONFIG.owner_id:
-        # Do not reveal that /broadcast exists differently for non-owners.
         await update.message.reply_text("❌ Unknown command.")
         return
-
     target = update.message.reply_to_message
     if target is None:
         await update.message.reply_text(
-            "📢 Send (or forward) whatever you want to broadcast as a normal "
-            "message first, then reply to THAT message with /broadcast.\n\n"
-            "It gets copied — text, photo, video, whatever it is — into a "
-            "private DM to everyone who has ever started this bot. Never "
-            "posted to any group or channel."
+            "📢 Send or forward the content first, then reply to it with /broadcast.\n\n"
+            "Only users who started the Bot in a private chat and have not opted out "
+            "or been marked blocked/unreachable will receive it."
         )
         return
 
     records = context.bot_data["records"]
     audit: AuditService = context.bot_data["audit_service"]
-
     users = await records.list("BOT_USER")
-    user_ids = sorted({u.data["user_id"] for u in users if u.data.get("user_id")})
-    if not user_ids:
-        await update.message.reply_text("No recorded users to broadcast to yet — nobody has started the bot.")
+    targets, audience = _broadcast_audience(users)
+    if not targets:
+        await update.message.reply_text(
+            "No eligible recipients. "
+            f"Recorded: {audience['recorded']} · opted out: {audience['opted_out']} · "
+            f"blocked/unreachable: {audience['unreachable']}."
+        )
         return
 
-    status = await update.message.reply_text(f"📢 Broadcasting to {len(user_ids)} user(s)... 0 sent so far.")
-
-    sent = 0
-    blocked = 0
-    other_failed = 0
-    for i, uid in enumerate(user_ids, start=1):
-        for attempt in range(2):  # one retry, only for a rate-limit backoff
+    status = await update.message.reply_text(
+        f"📢 Broadcasting to {len(targets)} eligible user(s)... 0 delivered."
+    )
+    sent = newly_unreachable = other_failed = 0
+    for index, record in enumerate(targets, start=1):
+        uid = int(record.data["user_id"])
+        delivered = False
+        last_error = ""
+        for attempt in range(2):
             try:
                 await context.bot.copy_message(
-                    chat_id=uid,
-                    from_chat_id=target.chat_id,
-                    message_id=target.message_id,
+                    chat_id=uid, from_chat_id=target.chat_id, message_id=target.message_id,
                 )
-                sent += 1
+                delivered = True
                 break
-            except RetryAfter as e:
-                await asyncio.sleep(e.retry_after + 0.5)
-                continue
+            except RetryAfter as exc:
+                if attempt == 0:
+                    await asyncio.sleep(float(exc.retry_after) + 0.5)
+                    continue
+                last_error = "rate_limited_after_retry"
             except Forbidden:
-                # User blocked the bot, deleted their account, or never
-                # actually opened a private chat with it (e.g. only ever
-                # hit /start inside a group) — Telegram refuses to let a
-                # bot DM-initiate to that user. Expected and common at
-                # scale; just skip them, never raise.
-                blocked += 1
+                last_error = "forbidden_unreachable"
+                await records.update(record.id, data={
+                    "broadcast_unreachable": True,
+                    "broadcast_unreachable_at": time.time(),
+                    "broadcast_last_error": last_error,
+                })
+                newly_unreachable += 1
                 break
             except BadRequest:
+                last_error = "bad_request"
                 other_failed += 1
                 break
-            except TelegramError:
+            except TelegramError as exc:
+                last_error = type(exc).__name__
                 other_failed += 1
                 break
+        if delivered:
+            sent += 1
+            await records.update(record.id, data={
+                "last_broadcast_sent_at": time.time(), "broadcast_last_error": "",
+            })
+        elif last_error == "rate_limited_after_retry":
+            other_failed += 1
+            await records.update(record.id, data={"broadcast_last_error": last_error})
 
-        if i % 25 == 0 or i == len(user_ids):
+        if index % 25 == 0 or index == len(targets):
             try:
                 await status.edit_text(
-                    f"📢 Broadcasting to {len(user_ids)} user(s)... {sent} sent so far ({i}/{len(user_ids)})."
+                    f"📢 Broadcasting... {sent} delivered · {index}/{len(targets)} processed."
                 )
             except TelegramError:
-                pass  # "message not modified" or similar — never fatal to the broadcast itself
-
+                pass
         await asyncio.sleep(_BROADCAST_SEND_DELAY)
 
     await status.edit_text(
         "📢 <b>BROADCAST COMPLETE</b>\n\n"
         f"✅ Delivered: {sent}\n"
-        f"🚫 Blocked/unreachable: {blocked}\n"
+        f"🚫 Newly blocked/unreachable: {newly_unreachable}\n"
+        f"⏭ Previously blocked/unreachable skipped: {audience['unreachable']}\n"
+        f"🔕 Opted out skipped: {audience['opted_out']}\n"
         f"❌ Other failures: {other_failed}\n"
-        f"👥 Total recorded users: {len(user_ids)}",
+        f"👥 Eligible at start: {len(targets)}",
         parse_mode="HTML",
     )
     await audit.log(
         "broadcast_sent", update.effective_user.id,
-        details={"sent": sent, "blocked": blocked, "other_failed": other_failed, "total": len(user_ids)},
+        details={
+            "sent": sent, "newly_unreachable": newly_unreachable,
+            "skipped_unreachable": audience["unreachable"],
+            "opted_out": audience["opted_out"], "other_failed": other_failed,
+            "total_eligible": len(targets),
+        },
     )

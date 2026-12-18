@@ -58,7 +58,7 @@ def _join_url() -> str:
     return f"https://t.me/{channel.lstrip('@')}"
 
 
-async def _track_bot_user(context: ContextTypes.DEFAULT_TYPE, user) -> None:
+async def _track_bot_user(context: ContextTypes.DEFAULT_TYPE, user, chat_type: str = "private") -> None:
     """Records that this Telegram user has started the bot at least once
     (spec: /admin broadcast targets exactly this list — every DM the bot
     can legally message, and nothing else). Deliberately recorded here,
@@ -69,6 +69,10 @@ async def _track_bot_user(context: ContextTypes.DEFAULT_TYPE, user) -> None:
 
     Idempotent: a returning user just gets last_seen_at refreshed, never
     a duplicate record (save_if_unique is keyed on user_id)."""
+    # Only a private /start proves the user opened a direct conversation
+    # where the Bot is allowed to initiate a future broadcast.
+    if str(chat_type).lower() != "private":
+        return
     records = context.bot_data.get("records")
     if records is None:
         return
@@ -91,6 +95,8 @@ async def _track_bot_user(context: ContextTypes.DEFAULT_TYPE, user) -> None:
             "username": user.username,
             "first_name": getattr(user, "first_name", "") or "",
             "last_name": getattr(user, "last_name", "") or "",
+            "broadcast_unreachable": False,
+            "broadcast_unreachable_at": None,
         })
 
 
@@ -123,11 +129,15 @@ async def _membership_status(context: ContextTypes.DEFAULT_TYPE, user_id: int) -
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    await _track_bot_user(context, user)
+    await _track_bot_user(
+        context, user, getattr(getattr(update, "effective_chat", None), "type", "private")
+    )
 
     # Referral and Creator Studio deep-links are not giveaway IDs.
     # Registration is idempotent; the inviter's reward is only issued after
     # this user gets their first approved giveaway entry.
+    launch_new_giveaway = False
+    launch_channels = False
     if context.args:
         start_parameter = str(context.args[0]).strip()
         if start_parameter.startswith("ref_"):
@@ -142,6 +152,12 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.args = []
         elif start_parameter in {"creator", "home", "menu"}:
             context.args = []
+        elif start_parameter in {"creategiveaway", "newgiveaway"}:
+            context.args = []
+            launch_new_giveaway = True
+        elif start_parameter == "channels":
+            context.args = []
+            launch_channels = True
 
     # Real, live Telegram verification — never assume a click means the
     # user actually joined.
@@ -155,6 +171,16 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _gate_text(unavailable=membership_status == "unknown"),
             parse_mode="HTML", reply_markup=membership_gate_keyboard(_join_url())
         )
+        return
+
+    if launch_new_giveaway:
+        from handlers.giveaway_wizard import start_wizard
+        await start_wizard(update, context)
+        return
+
+    if launch_channels:
+        from handlers.channel import channels_cmd
+        await channels_cmd(update, context)
         return
 
     if context.args:
@@ -328,3 +354,44 @@ async def profile_menu_callback(update: Update, context: ContextTypes.DEFAULT_TY
         acc.data.get("expires_at") if acc else None,
     ))
     await safe_edit(query, "\n".join(lines), parse_mode="HTML", reply_markup=back_home())
+
+async def stop_broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Let a user opt out of future Bot DMs."""
+    user = update.effective_user
+    if user is None or getattr(update.effective_chat, "type", "") != "private":
+        if update.effective_message:
+            await update.effective_message.reply_text("Use this command in the Bot's private chat.")
+        return
+    records = context.bot_data.get("records")
+    record = await records.find_one("BOT_USER", user_id=int(user.id)) if records else None
+    if record is None:
+        await update.effective_message.reply_text("No broadcast subscription is recorded for this account.")
+        return
+    await records.update(record.id, data={"broadcast_opt_out": True, "broadcast_opt_out_at": time.time()})
+    await update.effective_message.reply_text("✅ You have opted out of future broadcast messages.")
+
+
+async def start_broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Re-enable future Bot DMs after the user explicitly starts a private chat."""
+    user = update.effective_user
+    if user is None or getattr(update.effective_chat, "type", "") != "private":
+        if update.effective_message:
+            await update.effective_message.reply_text("Use this command in the Bot's private chat.")
+        return
+    records = context.bot_data.get("records")
+    if records is None:
+        return
+    record = await records.find_one("BOT_USER", user_id=int(user.id))
+    if record is None:
+        await _track_bot_user(context, user, "private")
+        record = await records.find_one("BOT_USER", user_id=int(user.id))
+    if record is None:
+        await update.effective_message.reply_text("Could not update your broadcast preference.")
+        return
+    await records.update(record.id, data={
+        "broadcast_opt_out": False,
+        "broadcast_opt_out_at": None,
+        "broadcast_unreachable": False,
+        "broadcast_unreachable_at": None,
+    })
+    await update.effective_message.reply_text("✅ Broadcast messages are enabled again.")

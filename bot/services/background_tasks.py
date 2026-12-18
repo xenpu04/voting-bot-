@@ -1,13 +1,15 @@
 """
 services/background_tasks.py
-Periodic jobs registered on the PTB JobQueue: giveaway auto-end, membership
-monitoring (poll — Telegram has no push event for "user left a channel" a
-bot can subscribe to for arbitrary users), premium expiry sweep.
+Periodic jobs registered on the PTB JobQueue: giveaway auto-end, fallback
+membership reconciliation (chat_member events handle supported join/leave
+updates; polling covers gaps), and premium expiry sweep.
 """
 from __future__ import annotations
 import time
 import logging
 from telegram.ext import ContextTypes
+from config import CONFIG
+from services.membership_service import get_vote_required_channels
 from utils.formatting import esc
 
 logger = logging.getLogger("background")
@@ -49,81 +51,86 @@ async def job_auto_end_giveaways(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def job_membership_monitor(context: ContextTypes.DEFAULT_TYPE):
-    """
-    Polls required-channel membership for voters on active giveaways and
-    deducts/restores votes accordingly (spec 28-30). This is a poll, not a
-    push subscription — Bot API has no "notify me when any user leaves"
-    event for channels the bot doesn't own every member's client for.
+    """Fallback poll for required-channel membership changes.
+
+    The chat_member handler applies changes as soon as Telegram reports them.
+    This sweep reconciles any missed updates and runs for every host tier.
+    Membership is checked once per voter per giveaway, even when Multi Vote
+    lets the voter cast votes for several contestants.
     """
     giveaway_service = context.bot_data["giveaway_service"]
     vote_service = context.bot_data["vote_service"]
     membership_service = context.bot_data["membership_service"]
     notifications = context.bot_data["notifications"]
-    premium_service = context.bot_data["premium_service"]
     contestant_service = context.bot_data.get("contestant_service")
 
     active = await giveaway_service.list_active()
-    for g in active:
-        required = g.data.get("required_channels", [])
+    for giveaway in active:
+        required = get_vote_required_channels(giveaway, CONFIG.required_channel)
         if not required:
             continue
-        # Membership-based vote deduction/restoration is a Premium host
-        # feature — free hosts can still require channel membership to
-        # vote in the first place (checked at vote time), but ongoing
-        # after-the-fact deduction if someone leaves is Premium-only.
-        if not await premium_service.is_active(g.data["host_id"]):
-            continue
-        votes = await vote_service.records.find("VOTE", giveaway_id=g.id)
-        for v in votes:
-            if v.status not in ("valid", "deducted"):
-                continue
-            voter_id = v.data["voter_id"]
-            participant_id = v.data["participant_id"]
+
+        votes = await vote_service.records.find("VOTE", giveaway_id=giveaway.id)
+        by_voter: dict[int, list] = {}
+        for vote in votes:
+            if vote.status in {"valid", "deducted"}:
+                voter_id = int(vote.data.get("voter_id") or 0)
+                if voter_id:
+                    by_voter.setdefault(voter_id, []).append(vote)
+
+        for voter_id in by_voter:
             try:
-                membership_status, _details = await membership_service.check_membership_of_all(voter_id, required)
-                # A timeout, Telegram RetryAfter or permission/API error is
-                # UNKNOWN, not proof that the voter left. Never deduct a vote
-                # unless every required channel explicitly confirms non-membership.
-                if membership_status == "unknown":
-                    continue
-                if v.status == "valid" and membership_status == "not_member":
-                    await vote_service.deduct_for_membership_leave(g.id, voter_id, participant_id)
-                    # BUG FIX: this used to only ever write the new total to
-                    # storage — the "Vote - N" button in the giveaway channel
-                    # kept showing the stale pre-deduction count until
-                    # someone happened to press Vote again (which edits the
-                    # message as a side effect). Refresh it explicitly so a
-                    # voter leaving is reflected in the channel immediately,
-                    # not just in the DB.
-                    if contestant_service is not None:
-                        await contestant_service.refresh_card(context.bot, participant_id)
-                    participant = await vote_service.records.get(participant_id)
-                    if participant:
-                        await notifications.vote_deducted(participant.data["telegram_id"], g.data.get("title", ""))
-                elif v.status == "deducted" and membership_status == "member":
-                    await vote_service.restore_after_membership_rejoin(g.id, voter_id, participant_id)
-                    if contestant_service is not None:
-                        await contestant_service.refresh_card(context.bot, participant_id)
-                    participant = await vote_service.records.get(participant_id)
-                    if participant:
-                        await notifications.vote_restored(participant.data["telegram_id"], g.data.get("title", ""))
-            except Exception as e:
-                # BUG FIX: none of the awaits above were guarded — most
-                # commonly notifications.vote_deducted/vote_restored
-                # raising telegram.error.Forbidden because the *contestant*
-                # (not the voter) has blocked the bot. Uncaught, that
-                # propagated out of this whole function: since this loop is
-                # itself nested inside `for g in active:`, one blocked
-                # participant on ONE giveaway silently stalled membership
-                # deduction/restoration for every OTHER voter in this
-                # giveaway AND every giveaway processed after it in this
-                # sweep — recurring every 5 minutes forever, since the
-                # vote's status never changes to stop retriggering it.
-                # Skip just this one vote and keep going, same pattern as
-                # job_premium_expiry below.
+                async with vote_service.membership_reconcile_lock(giveaway.id, voter_id):
+                    voter_votes = await vote_service.records.find(
+                        "VOTE", giveaway_id=giveaway.id, voter_id=voter_id
+                    )
+                    voter_votes = [v for v in voter_votes if v.status in {"valid", "deducted"}]
+                    if not voter_votes:
+                        continue
+
+                    membership_status, _details = await membership_service.check_membership_of_all(
+                        voter_id, required
+                    )
+                    # An API error is not proof of leaving. Fail closed and retry
+                    # on the next sweep rather than changing the vote count.
+                    if membership_status == "unknown":
+                        continue
+
+                    for vote in voter_votes:
+                        participant_id = str(vote.data.get("participant_id") or "")
+                        changed = None
+                        if vote.status == "valid" and membership_status == "not_member":
+                            changed = await vote_service.deduct_for_membership_leave(
+                                giveaway.id, voter_id, participant_id
+                            )
+                        elif vote.status == "deducted" and membership_status == "member":
+                            changed = await vote_service.restore_after_membership_rejoin(
+                                giveaway.id, voter_id, participant_id
+                            )
+                        if changed is None:
+                            continue
+
+                        if contestant_service is not None:
+                            try:
+                                await contestant_service.refresh_card(context.bot, participant_id)
+                            except Exception:
+                                logger.warning("Could not refresh vote card after membership sweep")
+                        participant = await vote_service.records.get(participant_id)
+                        if participant is not None:
+                            contestant_id = int(participant.data.get("telegram_id") or 0)
+                            if contestant_id:
+                                if changed.status == "deducted":
+                                    await notifications.vote_deducted(
+                                        contestant_id, giveaway.data.get("title", "")
+                                    )
+                                else:
+                                    await notifications.vote_restored(
+                                        contestant_id, giveaway.data.get("title", "")
+                                    )
+            except Exception as exc:
                 logger.warning(
-                    "Membership check failed for giveaway %s, voter %s, participant %s: %s",
-                    g.id, voter_id, participant_id, e,
+                    "Membership reconciliation failed for giveaway %s, voter %s: %s",
+                    giveaway.id, voter_id, type(exc).__name__,
                 )
                 continue
 
@@ -155,18 +162,44 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
         user_stub = SimpleNamespace(
             id=telegram_id,
             username=participant.data.get("username"),
+            first_name="Telegram user",
+            last_name="",
+            language_code=None,
             full_name="Telegram user",
         )
-        if creator_sync is not None:
+        creator_status = "pending_review" if status == "manual_review" else status
+        if creator_sync is not None and status != "manual_review":
             try:
-                await creator_sync.enqueue_participant(giveaway_id, participant, user_stub, status)
+                await creator_sync.enqueue_participant(giveaway_id, participant, user_stub, creator_status)
             except Exception:
                 logger.warning("Creator participant sync failed after moderation re-check")
 
-        if status == "approved":
+        if status == "manual_review":
+            notifier = context.bot_data.get("moderation_event_notifier")
+            if giveaway is not None and notifier is not None and telegram_id:
+                try:
+                    await notifier.notify_name_manual_review(
+                        user=user_stub,
+                        giveaway_id=giveaway_id,
+                        giveaway_title=giveaway_title,
+                        submitted_name=str(participant.data.get("name") or ""),
+                        participant_id=participant.id,
+                        category=str(participant.data.get("moderation_detail") or "AI result remains ambiguous"),
+                        host_id=giveaway.data.get("host_id"),
+                    )
+                except Exception:
+                    logger.exception("Could not notify host and Owner about exhausted AI review")
+            message = (
+                f"🛡 Your entry for <b>{esc(giveaway_title)}</b> needs a final human review "
+                "because the AI could not reach a reliable decision. The giveaway host and Owner have been notified."
+            )
+        elif status == "approved":
+            published = False
             if contestant_service is not None:
                 try:
-                    await contestant_service.publish_if_needed(context.bot, giveaway_id, participant.id)
+                    published = await contestant_service.publish_if_needed(
+                        context.bot, giveaway_id, participant.id
+                    )
                 except Exception:
                     logger.exception("Approved contestant publish failed after moderation re-check")
             if community is not None:
@@ -177,9 +210,14 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
                     pass
             message = (
                 f"✅ Your entry for <b>{esc(giveaway_title)}</b> has been approved "
-                "after an automatic safety re-check. Your voting card is now available."
+                "after an automatic safety re-check. "
+                + (
+                    "Your voting card is now available."
+                    if published else
+                    "The voting-channel card is still being delivered; the host and Owner have been notified and the Bot will retry."
+                )
             )
-        else:
+        elif status in {"rejected", "severe_rejected"}:
             message = (
                 f"❌ Your entry for <b>{esc(giveaway_title)}</b> could not be approved "
                 "after an automatic safety re-check. Please use the entry's Resubmit option "
@@ -212,6 +250,19 @@ async def job_retry_name_moderation(context: ContextTypes.DEFAULT_TYPE):
             except Exception:
                 # A user may have blocked the Bot or closed the DM.
                 pass
+
+
+async def job_retry_contestant_publications(context: ContextTypes.DEFAULT_TYPE):
+    """Retry approved contestant cards whose earlier Telegram post failed."""
+    contestant_service = context.bot_data.get("contestant_service")
+    if contestant_service is None:
+        return
+    try:
+        published = await contestant_service.retry_failed_publications(context.bot, limit=10)
+        if published:
+            logger.info("Retried and published %d approved contestant card(s)", published)
+    except Exception:
+        logger.exception("Failed to retry approved contestant channel publications")
 
 
 async def job_premium_expiry(context: ContextTypes.DEFAULT_TYPE):
@@ -265,16 +316,48 @@ async def job_cleanup_expired_giveaways(context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+async def job_creator_startup_reconciliation(context: ContextTypes.DEFAULT_TYPE):
+    """Re-project active campaign settings after a coordinated multi-service deploy.
+
+    The Bot and Creator services can restart a few seconds apart. This delayed
+    pass ensures the Creator schema migration has completed before the Bot
+    re-sends authoritative campaign voting settings.
+    """
+    creator_sync = context.bot_data.get("creator_sync")
+    giveaway_service = context.bot_data.get("giveaway_service")
+    records = context.bot_data.get("records")
+    if creator_sync is None or not creator_sync.enabled or giveaway_service is None:
+        return
+    active_giveaways = await giveaway_service.list_active()
+    queued = 0
+    for giveaway in active_giveaways:
+        try:
+            await creator_sync.enqueue_giveaway_state(giveaway, context.bot, records=records)
+            queued += 1
+        except Exception:
+            logger.warning("Could not queue delayed Creator reconciliation for giveaway %s.", giveaway.id)
+    logger.info("Delayed Creator reconciliation queued for %d active giveaway(s).", queued)
+
+
 def register_jobs(application) -> None:
     jq = application.job_queue
     # The storage snapshot is restored in post_init before jobs are registered.
     # This first sweep resumes overdue auto-end decisions shortly after restart.
     jq.run_repeating(job_auto_end_giveaways, interval=60, first=5, name="auto_end_giveaways")
     jq.run_repeating(job_retry_name_moderation, interval=60, first=20, name="retry_name_moderation_capacity")
+    jq.run_repeating(
+        job_retry_contestant_publications,
+        interval=120,
+        first=45,
+        name="retry_contestant_publications",
+    )
     jq.run_repeating(job_membership_monitor, interval=300, first=30, name="membership_monitor")
     jq.run_repeating(job_premium_expiry, interval=3600, first=60, name="premium_expiry")
     jq.run_repeating(job_premium_expiry_warnings, interval=21600, first=90, name="premium_expiry_warnings")
     jq.run_repeating(job_cleanup_expired_giveaways, interval=21600, first=120, name="cleanup_expired_giveaways")
+    # Run after the Creator service has had time to finish its own container
+    # restart and additive schema migration during a coordinated rollout.
+    jq.run_once(job_creator_startup_reconciliation, when=90, name="creator_startup_reconciliation")
     from config import CONFIG
     if CONFIG.backup_encryption_key:
         jq.run_repeating(

@@ -47,6 +47,31 @@ async def test_stop_cleanly_finishes_writer_task_no_pending_task_left(storage):
 
 
 @pytest.mark.asyncio
+async def test_storage_shutdown_bounds_a_stalled_telegram_audit_mirror(storage):
+    """A Telegram storage outage must not hold a graceful deploy indefinitely."""
+    import asyncio
+    from storage.models import Record
+
+    async def stalled_send(_record):
+        await asyncio.sleep(30)
+
+    storage._send_to_telegram = stalled_send
+    storage._write_queue.put_nowait(
+        Record(type="GIVEAWAY", id="g1", version=1, status="ACTIVE", data={"state": "ACTIVE"})
+    )
+    storage._pending_writes = 1
+    storage.start()
+    await asyncio.sleep(0)
+
+    await storage.stop(timeout_seconds=0.01)
+
+    assert storage._writer_task is not None
+    assert storage._writer_task.done()
+    assert storage._writer_task.cancelled()
+    assert storage._write_queue.empty()
+
+
+@pytest.mark.asyncio
 async def test_snapshot_survives_reindex(storage):
     await storage.save_record("PARTICIPANT", {"name": "Test"})
     storage._by_id.clear()

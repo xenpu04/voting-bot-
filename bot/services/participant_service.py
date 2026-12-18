@@ -11,6 +11,7 @@ from services.moderation_pipeline import ModerationPipeline, ModerationOutcome
 
 class ParticipantService:
     _RETRYABLE_MODERATION_REASONS = (
+        "AI moderation not configured",
         "Name moderation capacity reached",
         "Groq moderation quota cooldown",
         "AI request timed out",
@@ -84,54 +85,43 @@ class ParticipantService:
         # entry name. The combined string is assessed but never stored as the
         # participant's public name.
         moderation_input = (identity_text or name).strip()
-        name_filter = getattr(self.moderation, "name_filter", None)
-        severe_match = (
-            name_filter.severe_name_match(moderation_input)
-            if name_filter is not None and hasattr(name_filter, "severe_name_match")
-            else (
-                name_filter.permanent_ban_match(moderation_input)
-                if name_filter is not None and hasattr(name_filter, "permanent_ban_match")
-                else None
-            )
-        )
-
+        # Every participant submission must pass through the AI-first
+        # moderation pipeline. Deterministic local rules are evaluated inside
+        # that pipeline as safety vetoes, never as an offline approval path.
         severe_category = None
-        model_reason = ""
-        retry_pending = False
+        outcome, model_reason = await self.moderation.evaluate(moderation_input)
+        retry_pending = (
+            outcome == ModerationOutcome.MANUAL_REVIEW
+            and self._is_retryable_moderation_reason(model_reason)
+        )
         reason = "The display name did not meet the bot's naming rules."
-        if severe_match:
+        if outcome in (ModerationOutcome.SEVERE_REJECT, ModerationOutcome.PERMANENT_BAN):
+            local_categories = {
+                "Child-safety exploitation category",
+                "Illegal drug-trade category",
+                "Malicious cybercrime-promotion category",
+                "High-risk prohibited-activity category",
+            }
             severe_category = (
-                name_filter.category_for_match(severe_match)
-                if hasattr(name_filter, "category_for_match")
-                else "High-risk prohibited-activity category"
+                str(model_reason)
+                if str(model_reason or "") in local_categories
+                else "High-confidence prohibited-activity category (AI moderation)"
             )
-            outcome = ModerationOutcome.SEVERE_REJECT
             status = "severe_rejected"
             reason = "A high-risk prohibited display-name category was detected."
         else:
-            outcome, model_reason = await self.moderation.evaluate(moderation_input)
-            retry_pending = (
-                outcome == ModerationOutcome.MANUAL_REVIEW
-                and self._is_retryable_moderation_reason(model_reason)
-            )
-            if outcome in (ModerationOutcome.SEVERE_REJECT, ModerationOutcome.PERMANENT_BAN):
-                severe_category = "High-confidence prohibited-activity category (AI moderation)"
-                status = "severe_rejected"
-                reason = "A high-risk prohibited display-name category was detected."
+            status_map = {
+                ModerationOutcome.APPROVE: "approved",
+                ModerationOutcome.REJECT: "rejected",
+                ModerationOutcome.MANUAL_REVIEW: "pending_review",
+            }
+            status = status_map[outcome]
+            if outcome == ModerationOutcome.REJECT:
+                reason = "This name contains language that is not allowed."
+            elif outcome == ModerationOutcome.MANUAL_REVIEW:
+                reason = "This name needs an additional AI safety review."
             else:
-                status_map = {
-                    ModerationOutcome.APPROVE: "approved",
-                    ModerationOutcome.REJECT: "rejected",
-                    ModerationOutcome.MANUAL_REVIEW: "pending_review",
-                }
-                status = status_map[outcome]
-                if outcome == ModerationOutcome.REJECT:
-                    reason = "This name contains language that is not allowed."
-                elif outcome == ModerationOutcome.MANUAL_REVIEW:
-                    reason = "This name needs an additional safety review."
-                else:
-                    reason = "Name approved."
-
+                reason = "Name approved."
         record_status = "rejected" if status == "severe_rejected" else status
         rec = await self.records.save(
             "PARTICIPANT",
@@ -192,20 +182,37 @@ class ParticipantService:
                 outcome, detail = ModerationOutcome.MANUAL_REVIEW, "AI request failed"
 
             if outcome == ModerationOutcome.MANUAL_REVIEW:
-                retry_again = (
-                    self._is_retryable_moderation_reason(detail)
-                    and attempts + 1 < 4
+                retryable = self._is_retryable_moderation_reason(detail)
+                missing_configuration = str(detail or "").startswith("AI moderation not configured")
+                # A missing provider key is a setup problem, not a final human
+                # policy verdict. Keep the original submission available for
+                # automatic re-check after the Owner configures the key.
+                quota_or_setup_hold = (
+                    missing_configuration
+                    or str(detail or "").startswith("Name moderation capacity reached")
+                    or str(detail or "").startswith("Groq moderation quota cooldown")
+                    or str(detail or "").startswith("All API keys temporarily unavailable")
                 )
-                await self.records.update(
+                # Keep quota/setup holds queued until an AI verdict is actually
+                # obtained. Only repeated transient transport failures exhaust
+                # their retry budget and then escalate to the host/Owner.
+                retry_again = retryable and (quota_or_setup_hold or attempts + 1 < 12)
+                retry_delay = 300 if missing_configuration else 90
+                updated = await self.records.update(
                     record.id,
                     data={
                         "moderation_detail": str(detail or "Name moderation requires review")[:180],
                         "moderation_retry_attempts": attempts + 1,
                         "moderation_retry_pending": retry_again,
-                        "moderation_retry_after": current_time + 75 if retry_again else 0,
+                        "moderation_retry_after": current_time + retry_delay if retry_again else 0,
                         "moderation_retry_input": retry_input if retry_again else "",
                     },
                 )
+                if updated is not None and not retry_again and not missing_configuration:
+                    # Once transient provider retries are exhausted, the case
+                    # finally becomes a genuine human-review item. Return it
+                    # once so the host and Owner receive the same controls.
+                    results.append((updated, "manual_review"))
                 continue
 
             severe = outcome in (ModerationOutcome.SEVERE_REJECT, ModerationOutcome.PERMANENT_BAN)

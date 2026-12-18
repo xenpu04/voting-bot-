@@ -13,7 +13,7 @@ from security.callbacks import decode
 from security.rate_limit import reject_if_limited
 from services.giveaway_service import GiveawayService
 from services.vote_service import VoteService, VoteError
-from services.membership_service import MembershipService
+from services.membership_service import MembershipService, get_vote_required_channels
 from services.anti_abuse import AntiAbuseService
 from utils.formatting import participant_card
 from utils.keyboards import (
@@ -22,12 +22,8 @@ from utils.keyboards import (
 
 
 def _vote_required_channels(giveaway) -> list[int | str]:
-    """Combine the bot-wide force-join channel with this campaign's join gate."""
-    channels = [CONFIG.required_channel]
-    for channel in giveaway.data.get("required_channels") or []:
-        if str(channel) not in {str(existing) for existing in channels}:
-            channels.append(channel)
-    return channels
+    """Include the bot-wide gate, campaign gates and the voting channel itself."""
+    return get_vote_required_channels(giveaway, CONFIG.required_channel)
 
 
 async def _channel_join_url(bot, channel_ref) -> str | None:
@@ -270,6 +266,14 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
         try:
             await creator_sync.enqueue_vote_details(giveaway_id, participant, user, vote_record.id)
         except Exception:
+            pass
+        try:
+            latest_participant = await vote_service.records.get(participant_id)
+            if latest_participant is not None:
+                await creator_sync.enqueue_participant_snapshot(giveaway_id, latest_participant)
+        except Exception:
+            # Creator standings are a projection; never roll back or block an
+            # accepted Telegram vote because the optional projection is down.
             pass
 
     await query.message.reply_text("✅ Your vote has been recorded successfully.")

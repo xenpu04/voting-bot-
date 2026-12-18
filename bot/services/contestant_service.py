@@ -22,6 +22,7 @@ for the whole check-then-write). This means:
     authoritative implementation, not two competing ones
 """
 from __future__ import annotations
+import asyncio
 import logging
 import time
 from telegram import Bot
@@ -29,7 +30,9 @@ from telegram.error import TelegramError
 from storage.record_manager import RecordManager
 from services.giveaway_service import GiveawayService
 from services.participant_service import ParticipantService
-from utils.formatting import participant_card
+from services.leaderboard import LeaderboardService
+from config import CONFIG
+from utils.formatting import participant_card, esc
 from utils.keyboards import vote_button, disqualified_vote_button
 
 logger = logging.getLogger("contestant_service")
@@ -40,6 +43,8 @@ class ContestantService:
         self.records = records
         self.giveaway_service = giveaway_service
         self.participant_service = participant_service
+        self.leaderboard = LeaderboardService(records)
+        self._leaderboard_locks: dict[str, asyncio.Lock] = {}
 
     async def remove_published_entry(self, bot: Bot, participant_id: str) -> bool:
         """Remove a rejected participant's public voting-channel message.
@@ -90,24 +95,81 @@ class ContestantService:
                 status="removed" if removed else "remove_failed",
                 data={"removed_at": time.time()},
             )
+        await self.refresh_live_leaderboard(bot, str(participant.data.get("giveaway_id") or ""))
         return removed
 
-    async def publish_if_needed(self, bot: Bot, giveaway_id: str, participant_id: str) -> bool:
-        """Returns True if this call actually published the contestant just
-        now, False if it was already published, not approved, or failed."""
+    async def _mark_publication_failed(self, bot: Bot, claim, giveaway, participant, error: Exception) -> None:
+        """Persist a retryable post failure and notify the Owner/host once."""
+        attempts = int(claim.data.get("attempts", 0) or 0) + 1
+        retry_delay = min(3600, 60 * (2 ** min(attempts - 1, 6)))
+        first_notice = not bool(claim.data.get("failure_notified"))
+        await self.records.update(
+            claim.id,
+            status="failed",
+            data={
+                "attempts": attempts,
+                "retry_after": time.time() + retry_delay,
+                "last_error_type": type(error).__name__,
+                "failure_notified": True,
+            },
+        )
+        await self.records.update(
+            participant.id,
+            data={"published": False, "publish_error_type": type(error).__name__},
+        )
+
+        if not first_notice:
+            return
+        host_id = int(giveaway.data.get("host_id", 0) or 0)
+        destinations = []
+        if CONFIG.owner_id:
+            destinations.append(int(CONFIG.owner_id))
+        if host_id > 0 and host_id not in destinations:
+            destinations.append(host_id)
+        message = (
+            "⚠️ <b>CONTESTANT CARD NOT PUBLISHED</b>\n\n"
+            f"🎁 <b>Giveaway:</b> {esc(giveaway.data.get('title') or 'Giveaway')}\n"
+            f"🧾 <b>Giveaway ID:</b> <code>{esc(giveaway.id)}</code>\n"
+            f"🆔 <b>Participant ID:</b> <code>{esc(participant.id)}</code>\n\n"
+            "The entry is approved, but Telegram did not accept the public voting-channel post. "
+            "Check that the Bot is an administrator with permission to post messages in the giveaway channel. "
+            "The Bot will retry automatically."
+        )
+        for destination in destinations:
+            try:
+                await bot.send_message(chat_id=destination, text=message, parse_mode="HTML")
+            except TelegramError as exc:
+                logger.warning(
+                    "Could not notify %s about failed contestant post %s: %s",
+                    destination, participant.id, exc,
+                )
+
+    async def publish_if_needed(
+        self,
+        bot: Bot,
+        giveaway_id: str,
+        participant_id: str,
+        *,
+        force_retry: bool = False,
+    ) -> bool:
+        """Publish one approved contestant exactly once, retrying failed sends safely.
+
+        A failed Telegram send leaves a unique claim in FAILED state. It can
+        be atomically reclaimed after its backoff (or by a host catch-up run),
+        instead of remaining a permanent find-or-create no-op.
+        """
         participant = await self.records.get(participant_id)
         if participant is None or participant.type != "PARTICIPANT":
             return False
         if participant.status != "approved":
-            return False  # only APPROVED participants ever become contestants
-
-        giveaway = await self.giveaway_service.get(giveaway_id)
-        if giveaway is None:
+            return False
+        if participant.data.get("published"):
             return False
 
-        # Atomic claim: only the caller that actually creates this record
-        # gets to post the channel message. Every other (concurrent or
-        # later) caller sees created=False and does nothing.
+        giveaway = await self.giveaway_service.get(giveaway_id)
+        if giveaway is None or str(giveaway.data.get("state") or "").upper() != "ACTIVE":
+            return False
+
         claim, created = await self.records.save_if_unique(
             "CONTESTANT_PUBLISH",
             unique_fields={"participant_id": participant_id},
@@ -115,12 +177,32 @@ class ContestantService:
             status="pending",
         )
         if not created:
+            if claim.status != "failed":
+                return False
+            retry_after = float(claim.data.get("retry_after", 0) or 0)
+            if not force_retry and retry_after > time.time():
+                return False
+            reclaimed = await self.records.try_transition(
+                claim.id,
+                "failed",
+                "pending",
+                data={"last_retry_at": time.time()},
+            )
+            if reclaimed is None:
+                return False
+            claim = reclaimed
+
+        channel_id = giveaway.data.get("channel_id")
+        if not channel_id:
+            await self._mark_publication_failed(
+                bot, claim, giveaway, participant, ValueError("Giveaway has no voting channel ID")
+            )
             return False
 
         channel_title = None
         channel_url = None
         try:
-            channel = await bot.get_chat(giveaway.data["channel_id"])
+            channel = await bot.get_chat(channel_id)
             channel_title = getattr(channel, "title", None) or getattr(channel, "username", None)
             username = getattr(channel, "username", None)
             if username:
@@ -130,12 +212,13 @@ class ContestantService:
                 if invite_link and str(invite_link).startswith("https://t.me/"):
                     channel_url = str(invite_link)
         except Exception:
-            # The giveaway still works when Telegram cannot expose channel metadata.
+            # Channel metadata is optional; posting to the saved channel ID
+            # remains authoritative.
             logger.debug("Channel link unavailable for giveaway %s", giveaway_id)
 
         try:
             msg = await bot.send_message(
-                chat_id=giveaway.data["channel_id"],
+                chat_id=channel_id,
                 text=participant_card(
                     participant.data["name"],
                     participant.data["telegram_id"],
@@ -144,30 +227,68 @@ class ContestantService:
                     channel_title=channel_title,
                 ),
                 parse_mode="HTML",
-                reply_markup=vote_button(giveaway_id, participant_id, participant.data.get("votes", 0), getattr(bot, "username", None)),
+                reply_markup=vote_button(
+                    giveaway_id,
+                    participant_id,
+                    participant.data.get("votes", 0),
+                    getattr(bot, "username", None),
+                ),
             )
-        except TelegramError as e:
-            # Channel post genuinely failed (bot not admin, missing Post
-            # Messages right, channel gone, etc.) — release the claim so a
-            # later retry (e.g. host fixes permissions and re-runs the
-            # manual publish) can actually succeed, instead of silently
-            # believing it already worked (spec: no silent false-success).
-            logger.warning("Failed to publish contestant %s to channel %s: %s", participant_id, giveaway.data.get("channel_id"), e)
-            await self.records.update(claim.id, status="failed", data={"error": str(e)[:300]})
+        except Exception as exc:
+            logger.warning(
+                "Failed to publish contestant %s to channel %s: %s",
+                participant_id, channel_id, exc,
+            )
+            await self._mark_publication_failed(bot, claim, giveaway, participant, exc)
             return False
 
-        await self.records.update(claim.id, status="done", data={"message_id": msg.message_id})
+        await self.records.update(
+            claim.id,
+            status="done",
+            data={
+                "message_id": msg.message_id,
+                "retry_after": 0,
+                "last_error_type": None,
+            },
+        )
         await self.participant_service.records.update(
             participant_id,
             data={
                 "published": True,
-                "channel_id": giveaway.data["channel_id"],
+                "channel_id": channel_id,
                 "channel_title": channel_title or "",
                 "channel_url": channel_url or "",
                 "message_id": msg.message_id,
+                "publish_error_type": None,
             },
         )
+        await self.refresh_live_leaderboard(bot, giveaway_id)
         return True
+
+    async def retry_failed_publications(
+        self,
+        bot: Bot,
+        now: float | None = None,
+        limit: int = 10,
+    ) -> int:
+        """Retry due failed contestant-card sends without touching live votes."""
+        current_time = time.time() if now is None else float(now)
+        claims = await self.records.list("CONTESTANT_PUBLISH", status="failed")
+        due = [
+            claim for claim in claims
+            if float(claim.data.get("retry_after", 0) or 0) <= current_time
+        ]
+        due.sort(key=lambda claim: float(claim.data.get("retry_after", 0) or 0))
+        published = 0
+        for claim in due[:max(1, min(int(limit), 20))]:
+            giveaway_id = str(claim.data.get("giveaway_id") or "")
+            participant_id = str(claim.data.get("participant_id") or "")
+            if giveaway_id and participant_id:
+                if await self.publish_if_needed(
+                    bot, giveaway_id, participant_id, force_retry=True
+                ):
+                    published += 1
+        return published
 
     async def publish_all_pending(self, bot: Bot, giveaway_id: str) -> int:
         """Catch-up publish for any approved-but-not-yet-published entries
@@ -178,7 +299,7 @@ class ContestantService:
         approved = await self.participant_service.list_for_giveaway(giveaway_id, status="approved")
         count = 0
         for p in approved:
-            if await self.publish_if_needed(bot, giveaway_id, p.id):
+            if await self.publish_if_needed(bot, giveaway_id, p.id, force_retry=True):
                 count += 1
         return count
 
@@ -211,13 +332,19 @@ class ContestantService:
         participant = await self.records.get(participant_id)
         if participant is None or participant.type != "PARTICIPANT":
             return False
+
+        # The aggregate board must refresh even when this entry has no
+        # individual channel card (for example, a host manually adds votes).
+        giveaway_id = str(participant.data.get("giveaway_id") or "")
+        if giveaway_id:
+            await self.refresh_live_leaderboard(bot, giveaway_id)
+
         channel_id = participant.data.get("channel_id")
         message_id = participant.data.get("message_id")
         if not channel_id or not message_id:
-            return False  # never published (or publish failed) — nothing to refresh
+            return False  # no individual contestant card to refresh
 
-        giveaway_id = participant.data.get("giveaway_id")
-        votes = participant.data.get("votes", 0)
+        votes = await self.leaderboard.vote_count(giveaway_id, participant_id) if giveaway_id else 0
         try:
             await bot.edit_message_reply_markup(
                 chat_id=channel_id,
@@ -231,6 +358,75 @@ class ContestantService:
             )
             return False
         return True
+
+    async def refresh_live_leaderboard(self, bot: Bot, giveaway_id: str) -> bool:
+        """Create or edit the one persistent Top 3 post for this giveaway."""
+        if not giveaway_id:
+            return False
+        lock = self._leaderboard_locks.setdefault(str(giveaway_id), asyncio.Lock())
+        async with lock:
+            giveaway = await self.giveaway_service.get(giveaway_id)
+            if giveaway is None:
+                return False
+            channel_id = giveaway.data.get("channel_id")
+            if not channel_id:
+                return False
+
+            message_id = giveaway.data.get("live_leaderboard_message_id")
+            saved_channel_id = giveaway.data.get("live_leaderboard_channel_id")
+            ranked = await self.leaderboard.top(giveaway_id, limit=1)
+            if not ranked and not message_id:
+                return False
+
+            text = await self.leaderboard.live_text(
+                giveaway_id, str(giveaway.data.get("title") or "Giveaway")
+            )
+            if message_id and str(saved_channel_id or channel_id) == str(channel_id):
+                try:
+                    await bot.edit_message_text(
+                        chat_id=channel_id,
+                        message_id=int(message_id),
+                        text=text,
+                        parse_mode="HTML",
+                    )
+                    return True
+                except TelegramError as exc:
+                    error_text = str(exc).casefold()
+                    if "message is not modified" in error_text:
+                        return True
+                    if not any(
+                        marker in error_text
+                        for marker in ("message to edit not found", "message_id_invalid", "message to be edited not found")
+                    ):
+                        logger.warning(
+                            "Could not refresh live leaderboard for giveaway %s: %s",
+                            giveaway_id, exc,
+                        )
+                        return False
+                    # Only a confirmed missing message is replaced. Permission,
+                    # network and rate-limit failures must not create duplicates.
+
+            try:
+                message = await bot.send_message(
+                    chat_id=channel_id,
+                    text=text,
+                    parse_mode="HTML",
+                )
+            except TelegramError as exc:
+                logger.warning(
+                    "Could not publish live leaderboard for giveaway %s: %s",
+                    giveaway_id, exc,
+                )
+                return False
+
+            await self.records.update(
+                giveaway_id,
+                data={
+                    "live_leaderboard_message_id": int(message.message_id),
+                    "live_leaderboard_channel_id": channel_id,
+                },
+            )
+            return True
 
     # ------------------------------------------------------------------
     # Disqualify / Undisqualify — live channel card update
@@ -247,13 +443,18 @@ class ContestantService:
         participant = await self.records.get(participant_id)
         if participant is None or participant.type != "PARTICIPANT":
             return False
+
+        # Keep the aggregate ranking current even if no contestant card exists.
+        giveaway_id = str(participant.data.get("giveaway_id") or "")
+        if giveaway_id:
+            await self.refresh_live_leaderboard(bot, giveaway_id)
+
         channel_id = participant.data.get("channel_id")
         message_id = participant.data.get("message_id")
         if not channel_id or not message_id:
-            return False  # never published — nothing in the channel to update
+            return False  # no individual contestant card to update
 
-        giveaway_id = participant.data.get("giveaway_id")
-        votes = participant.data.get("votes", 0)
+        votes = await self.leaderboard.vote_count(giveaway_id, participant_id) if giveaway_id else 0
         name = participant.data.get("name", "")
         telegram_id = participant.data.get("telegram_id")
 

@@ -92,7 +92,7 @@ def test_premium_user_sees_bot_endpoint_after_owner_grant(monkeypatch):
     from datetime import timedelta
     premium_until = (main.utc_now() + timedelta(days=30)).isoformat()
     with main.db_conn() as db:
-        db.execute("UPDATE creators SET premium_until=? WHERE telegram_user_id=?", (premium_until, "772004"))
+        db.execute("UPDATE creators SET premium_until=?,premium_source='bot' WHERE telegram_user_id=?", (premium_until, "772004"))
     # A fresh Telegram auth response reflects the current entitlement.
     token, creator = login_as(monkeypatch, 772004)
     assert creator["is_premium"] is True
@@ -493,22 +493,22 @@ def test_legacy_logout_endpoint_is_not_present():
 
 
 
-def test_master_owner_can_grant_premium_from_owner_api(monkeypatch):
+def test_creator_owner_api_does_not_create_a_second_premium_entitlement(monkeypatch):
     monkeypatch.setattr(main, "MASTER_OWNER_TG_ID", "773001")
     owner_token, _ = login_as(monkeypatch, 773001)
-    _, target = login_as(monkeypatch, 773002)
+    login_as(monkeypatch, 773002)
 
     response = client.post(
         "/api/master/premium/grant",
         headers={"X-Telegram-InitData": owner_token},
         json={"telegram_user_id": "773002", "days": 45},
     )
-    assert response.status_code == 200, response.text
-    assert response.json()["creator_id"] == target["creator_id"]
+    assert response.status_code == 409
+    assert "Telegram Bot Premium service" in response.json()["detail"]
 
     target_profile = client.get("/api/identity", headers={"X-Telegram-InitData": make_init_data(773002)})
     assert target_profile.status_code == 200
-    assert target_profile.json()["is_premium"] is True
+    assert target_profile.json()["is_premium"] is False
 
 
 def test_non_owner_cannot_grant_premium(monkeypatch):
@@ -582,3 +582,393 @@ def test_non_owner_cannot_read_observed_chat_inventory(monkeypatch):
     token, _ = login_as(monkeypatch, 773312)
     response = client.get("/api/master/chats", headers={"X-Telegram-InitData": token})
     assert response.status_code == 403
+
+
+def test_owner_can_search_revoke_premium_and_suspend_restore_creator_access(monkeypatch):
+    monkeypatch.setattr(main, "MASTER_OWNER_TG_ID", "774001")
+    owner_token, _ = login_as(monkeypatch, 774001)
+    target_token, target = login_as(monkeypatch, 774002)
+    owner_headers = {"X-Telegram-InitData": owner_token}
+    target_headers = {"X-Telegram-InitData": target_token}
+
+    found = client.get("/api/master/users?q=774002", headers=owner_headers)
+    assert found.status_code == 200, found.text
+    assert any(row["telegram_user_id"] == "774002" for row in found.json())
+
+    grant = client.post(
+        "/api/master/premium/grant",
+        headers=owner_headers,
+        json={"telegram_user_id": "774002", "days": 45},
+    )
+    assert grant.status_code == 409, grant.text
+    revoke = client.post(
+        "/api/master/premium/revoke",
+        headers=owner_headers,
+        json={"telegram_user_id": "774002"},
+    )
+    assert revoke.status_code == 409, revoke.text
+    assert client.get("/api/identity", headers=target_headers).json()["is_premium"] is False
+
+    suspend = client.post(
+        "/api/master/users/774002/suspend",
+        headers=owner_headers,
+        json={"days": 0, "reason": "policy_abuse"},
+    )
+    assert suspend.status_code == 200, suspend.text
+    blocked = client.get("/api/identity", headers=target_headers)
+    assert blocked.status_code == 403
+
+    restore = client.post("/api/master/users/774002/restore", headers=owner_headers)
+    assert restore.status_code == 200, restore.text
+    assert client.get("/api/identity", headers=target_headers).status_code == 200
+
+
+def test_non_owner_cannot_search_or_suspend_creator_accounts(monkeypatch):
+    monkeypatch.setattr(main, "MASTER_OWNER_TG_ID", "774101")
+    token, _ = login_as(monkeypatch, 774102)
+    login_as(monkeypatch, 774103)
+    headers = {"X-Telegram-InitData": token}
+
+    listing = client.get("/api/master/users?q=774103", headers=headers)
+    suspend = client.post(
+        "/api/master/users/774103/suspend",
+        headers=headers,
+        json={"days": 30, "reason": "abuse"},
+    )
+    assert listing.status_code == 403
+    assert suspend.status_code == 403
+
+
+def test_participation_standings_report_exact_rank_and_podium_gaps(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    giveaway_id = "GW-STANDINGS-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    now = main.utc_now().isoformat()
+
+    participants = [
+        ("standing-self", str(user_id), "Self Candidate", 5),
+        ("standing-second", str(user_id + 1), "Second Candidate", 8),
+        ("standing-first", str(user_id + 2), "First Candidate", 12),
+    ]
+    with main.db_conn() as db:
+        for participant_id, telegram_id, name, count in participants:
+            db.execute(
+                "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,outcome,joined_at,name_moderation_status) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (participant_id, giveaway_id, telegram_id, name, "pending", now, "approved"),
+            )
+            for index in range(count):
+                db.execute(
+                    "INSERT INTO giveaway_votes(vote_id,giveaway_id,candidate_telegram_user_id,voter_telegram_user_id,created_at,multi_vote_enabled) "
+                    "VALUES(?,?,?,?,?,1)",
+                    (f"{participant_id}-vote-{index}", giveaway_id, telegram_id, str(user_id + 100 + index), now),
+                )
+
+    response = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    assert response.status_code == 200, response.text
+    self_entry = next(row for row in response.json()["items"] if row["giveaway_id"] == giveaway_id)
+    standing = self_entry["standing"]
+    assert standing["rank"] == 3
+    assert standing["votes_received"] == 5
+    assert standing["votes_behind_first"] == 7
+    assert standing["votes_behind_second"] == 3
+    assert standing["votes_behind_third"] == 0
+
+
+def test_my_votes_and_inbox_are_persisted_and_user_scoped(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    giveaway_id = "GW-MY-VOTES-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    now = main.utc_now().isoformat()
+    with main.db_conn() as db:
+        db.execute(
+            "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,outcome,joined_at,name_moderation_status) "
+            "VALUES(?,?,?,?,?,?,?)",
+            ("candidate-row", giveaway_id, str(user_id + 1), "Approved Candidate", "pending", now, "approved"),
+        )
+        db.execute(
+            "INSERT INTO giveaway_votes(vote_id,giveaway_id,candidate_telegram_user_id,voter_telegram_user_id,created_at,multi_vote_enabled) "
+            "VALUES(?,?,?,?,?,1)",
+            ("my-vote-row", giveaway_id, str(user_id + 1), str(user_id), now),
+        )
+        db.execute(
+            "INSERT INTO notifications(notification_id,creator_id,telegram_user_id,kind,title,message,giveaway_id,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            ("inbox-row", creator["creator_id"], str(user_id), "system", "Update", "A saved notification.", giveaway_id, now),
+        )
+
+    headers = {"X-Telegram-InitData": token}
+    votes = client.get("/api/creator/my-votes", headers=headers)
+    assert votes.status_code == 200, votes.text
+    assert votes.json()["items"][0]["candidate_display_name"] == "Approved Candidate"
+
+    inbox = client.get("/api/creator/inbox", headers=headers)
+    assert inbox.status_code == 200, inbox.text
+    assert inbox.json()["unread_count"] == 1
+    read = client.post("/api/creator/inbox/inbox-row/read", headers=headers)
+    assert read.status_code == 200, read.text
+    after_read = client.get("/api/creator/inbox", headers=headers)
+    assert after_read.json()["unread_count"] == 0
+
+
+def test_tied_standings_preserve_competition_rank_and_exact_vote_gaps(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    giveaway_id = "GW-STANDING-TIE-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    now = main.utc_now().isoformat()
+    # The current user is tied for second; the next distinct score is fourth.
+    candidates = [
+        ("tie-first", str(user_id + 1), 11),
+        ("tie-self", str(user_id), 7),
+        ("tie-peer", str(user_id + 2), 7),
+        ("tie-fourth", str(user_id + 3), 2),
+    ]
+    with main.db_conn() as db:
+        for participant_id, telegram_id, score in candidates:
+            db.execute(
+                "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,outcome,joined_at,name_moderation_status) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (participant_id, giveaway_id, telegram_id, participant_id, "pending", now, "approved"),
+            )
+            for index in range(score):
+                db.execute(
+                    "INSERT INTO giveaway_votes(vote_id,giveaway_id,candidate_telegram_user_id,voter_telegram_user_id,created_at,multi_vote_enabled) "
+                    "VALUES(?,?,?,?,?,1)",
+                    (f"{participant_id}-tie-vote-{index}", giveaway_id, telegram_id, str(user_id + 200 + index), now),
+                )
+
+    response = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    assert response.status_code == 200, response.text
+    entry = next(row for row in response.json()["items"] if row["giveaway_id"] == giveaway_id)
+    standing = entry["standing"]
+    assert standing["rank"] == 2
+    assert standing["rank_label"] == "Tied for 2"
+    assert standing["tie_count"] == 2
+    assert standing["votes_behind_first"] == 4
+    assert standing["votes_behind_second"] == 0
+    assert standing["votes_behind_third"] == 0
+
+
+def test_theme_preference_is_saved_and_returned_from_verified_identity(monkeypatch):
+    token, user = login_as(monkeypatch, 774501)
+    headers = {"X-Telegram-InitData": token}
+    saved = client.put(
+        "/api/creator/preferences",
+        headers=headers,
+        json={"theme": "dusk"},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["theme"] == "dusk"
+    refreshed = client.get("/api/identity", headers=headers)
+    assert refreshed.status_code == 200
+    assert refreshed.json()["theme_preference"] == "dusk"
+
+
+def test_public_giveaway_preview_only_returns_live_discoverable_giveaways(monkeypatch):
+    token, creator = login_as(monkeypatch, 774601)
+    giveaway_id = "GW-PUBLIC-PREVIEW-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    with main.db_conn() as db:
+        db.execute("UPDATE giveaways SET discoverable=1 WHERE giveaway_id=?", (giveaway_id,))
+    preview = client.get(f"/api/discovery/giveaways/{giveaway_id}")
+    assert preview.status_code == 200
+    assert preview.json()["giveaway_id"] == giveaway_id
+    with main.db_conn() as db:
+        db.execute("UPDATE giveaways SET discoverable=0 WHERE giveaway_id=?", (giveaway_id,))
+    private = client.get(f"/api/discovery/giveaways/{giveaway_id}")
+    assert private.status_code == 404
+
+
+def test_bot_premium_projection_is_the_shared_mini_app_entitlement(monkeypatch):
+    user_id = 779001
+    token, _ = login_as(monkeypatch, user_id)
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", "test-premium-projection-key")
+    expiry = (main.utc_now() + __import__("datetime").timedelta(days=21)).isoformat()
+    headers = {"X-ZEVIX-INGEST-KEY": "test-premium-projection-key"}
+
+    granted = client.post(
+        f"/api/internal/users/{user_id}/premium",
+        headers=headers,
+        json={
+            "telegram_user_id": str(user_id),
+            "premium_until": expiry,
+            "first_name": "Premium Tester",
+            "username": f"tester{user_id}",
+        },
+    )
+    assert granted.status_code == 200, granted.text
+    fresh = client.get("/api/identity", headers={"X-Telegram-InitData": make_init_data(user_id)})
+    assert fresh.status_code == 200
+    assert fresh.json()["is_premium"] is True
+
+    revoked = client.post(
+        f"/api/internal/users/{user_id}/premium",
+        headers=headers,
+        json={
+            "telegram_user_id": str(user_id),
+            "premium_until": None,
+            "first_name": "Premium Tester",
+            "username": f"tester{user_id}",
+        },
+    )
+    assert revoked.status_code == 200, revoked.text
+    fresh = client.get("/api/identity", headers={"X-Telegram-InitData": make_init_data(user_id)})
+    assert fresh.status_code == 200
+    assert fresh.json()["is_premium"] is False
+
+
+def test_public_discovery_includes_manual_end_and_returns_safe_telegram_links(monkeypatch):
+    _, creator = login_as(monkeypatch, 779101)
+    giveaway_id = "GW-MANUAL-PUBLIC-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    with main.db_conn() as db:
+        db.execute(
+            "UPDATE giveaways SET discoverable=1,ends_at='',max_winners=4 WHERE giveaway_id=?",
+            (giveaway_id,),
+        )
+    preview = client.get(f"/api/discovery/giveaways/{giveaway_id}")
+    assert preview.status_code == 200, preview.text
+    item = preview.json()
+    assert item["join_url"] == f"https://t.me/sample_vote_bot?start={giveaway_id}"
+    assert item["channel_url"] == "https://t.me/sample_vote_channel"
+    assert item["max_winners"] == 4
+    listing = client.get("/api/discovery/giveaways")
+    assert listing.status_code == 200
+    assert any(row["giveaway_id"] == giveaway_id for row in listing.json())
+
+
+def test_authoritative_vote_snapshots_override_raw_vote_count_and_ignore_stale_versions(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", "test-ingest-secret")
+    giveaway_id = "GW-VOTE-SNAPSHOT-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    now = main.utc_now().isoformat()
+    with main.db_conn() as db:
+        db.execute(
+            "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,outcome,joined_at,name_moderation_status) "
+            "VALUES(?,?,?,?,?,?,?)",
+            ("snapshot-candidate", giveaway_id, str(user_id), "Snapshot Candidate", "pending", now, "approved"),
+        )
+
+    ingest_headers = {"X-ZEVIX-INGEST-KEY": "test-ingest-secret"}
+    snapshot = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participant-votes",
+        headers=ingest_headers,
+        json={"telegram_user_id": str(user_id), "votes_received": 12, "votes_version": 5, "event_id": "snapshot-v5"},
+    )
+    assert snapshot.status_code == 200, snapshot.text
+    assert snapshot.json()["votes_received"] == 12
+
+    stale = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participant-votes",
+        headers=ingest_headers,
+        json={"telegram_user_id": str(user_id), "votes_received": 7, "votes_version": 4, "event_id": "snapshot-v4"},
+    )
+    assert stale.status_code == 200
+    assert stale.json()["stale"] is True
+    assert stale.json()["votes_received"] == 12
+
+    history = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    assert history.status_code == 200
+    item = next(row for row in history.json()["items"] if row["giveaway_id"] == giveaway_id)
+    assert item["votes_received"] == 12
+    assert item["standing"]["votes_received"] == 12
+
+
+def test_disqualified_participants_are_removed_from_standings_and_return_after_restore(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    monkeypatch.setattr(main, "EVENT_INGEST_KEY", "test-ingest-secret")
+    giveaway_id = "GW-DISQUALIFY-STANDING-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    headers = {"X-ZEVIX-INGEST-KEY": "test-ingest-secret"}
+
+    for telegram_id, name in [(user_id, "Own entry"), (user_id + 1, "Other entry")]:
+        response = client.post(
+            f"/api/internal/giveaways/{giveaway_id}/participants",
+            headers=headers,
+            json={
+                "telegram_user_id": str(telegram_id),
+                "display_name": name,
+                "name_moderation_status": "approved",
+                "is_disqualified": telegram_id == user_id,
+            },
+        )
+        assert response.status_code == 200, response.text
+
+    history = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    own = next(row for row in history.json()["items"] if row["giveaway_id"] == giveaway_id)
+    assert own["is_disqualified"] is True
+    assert own["standing"] is None
+
+    # A previously queued event from an older Bot version has no
+    # disqualification field and must not clear the newer owner decision.
+    legacy_update = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participants",
+        headers=headers,
+        json={
+            "telegram_user_id": str(user_id),
+            "display_name": "Own entry",
+            "name_moderation_status": "approved",
+        },
+    )
+    assert legacy_update.status_code == 200
+    history = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    own = next(row for row in history.json()["items"] if row["giveaway_id"] == giveaway_id)
+    assert own["is_disqualified"] is True
+    assert own["standing"] is None
+
+    restored = client.post(
+        f"/api/internal/giveaways/{giveaway_id}/participants",
+        headers=headers,
+        json={
+            "telegram_user_id": str(user_id),
+            "display_name": "Own entry",
+            "name_moderation_status": "approved",
+            "is_disqualified": False,
+        },
+    )
+    assert restored.status_code == 200
+    history = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    own = next(row for row in history.json()["items"] if row["giveaway_id"] == giveaway_id)
+    assert own["is_disqualified"] is False
+    assert own["standing"] is not None
+
+
+def test_leaderboard_shows_votes_ahead_of_second_and_third_for_first_place(monkeypatch):
+    user_id = uuid.uuid4().int % 8_000_000_000 + 1_000_000_000
+    token, creator = login_as(monkeypatch, user_id)
+    giveaway_id = "GW-STANDING-LEAD-" + uuid.uuid4().hex[:10].upper()
+    make_giveaway_for_participant(creator["creator_id"], giveaway_id)
+    now = main.utc_now().isoformat()
+    entries = [
+        ("lead-first", str(user_id), 14),
+        ("lead-second", str(user_id + 1), 10),
+        ("lead-third", str(user_id + 2), 6),
+    ]
+    with main.db_conn() as db:
+        for participant_id, telegram_id, score in entries:
+            db.execute(
+                "INSERT INTO giveaway_participants(participant_id,giveaway_id,telegram_user_id,display_name,outcome,joined_at,name_moderation_status) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (participant_id, giveaway_id, telegram_id, participant_id, "pending", now, "approved"),
+            )
+            for index in range(score):
+                db.execute(
+                    "INSERT INTO giveaway_votes(vote_id,giveaway_id,candidate_telegram_user_id,voter_telegram_user_id,created_at,multi_vote_enabled) "
+                    "VALUES(?,?,?,?,?,1)",
+                    (f"{participant_id}-lead-vote-{index}", giveaway_id, telegram_id, str(user_id + 300 + index), now),
+                )
+
+    response = client.get("/api/creator/participations", headers={"X-Telegram-InitData": token})
+    assert response.status_code == 200, response.text
+    own = next(row for row in response.json()["items"] if row["giveaway_id"] == giveaway_id)
+    standing = own["standing"]
+    assert standing["rank"] == 1
+    assert standing["score_gap_to_first"] == 0
+    assert standing["score_gap_to_second"] == -4
+    assert standing["score_gap_to_third"] == -8

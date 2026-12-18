@@ -155,3 +155,91 @@ async def test_manual_review_decision_wins_over_deferred_automatic_retry(records
     results = await ps.retry_capacity_limited_reviews(now=record.data["moderation_retry_after"] + 1)
     assert results == []
     assert (await records.get(record.id)).status == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_missing_ai_configuration_keeps_entry_retryable_until_key_is_added(records, audit):
+    moderation = SequenceModeration([
+        (ModerationOutcome.MANUAL_REVIEW, "AI moderation not configured"),
+        (ModerationOutcome.MANUAL_REVIEW, "AI moderation not configured"),
+        (ModerationOutcome.MANUAL_REVIEW, "AI moderation not configured"),
+        (ModerationOutcome.APPROVE, "No disallowed display-name signal detected"),
+    ])
+    ps = ParticipantService(records, audit, moderation)
+
+    record, status = await ps.register(GIVEAWAY_ID, USER_ID, "Rahul Kumar")
+    assert status == "pending_review"
+    assert record.data["moderation_retry_pending"] is True
+
+    # The absent-key condition remains retryable beyond the ordinary
+    # transient retry budget; a later configured provider can clear it.
+    first = await ps.retry_capacity_limited_reviews(
+        now=record.data["moderation_retry_after"] + 1
+    )
+    assert first == []
+    still_pending = await records.get(record.id)
+    assert still_pending.status == "pending_review"
+    assert still_pending.data["moderation_retry_pending"] is True
+    assert still_pending.data["moderation_retry_attempts"] == 1
+
+    second = await ps.retry_capacity_limited_reviews(
+        now=still_pending.data["moderation_retry_after"] + 1
+    )
+    assert second == []
+    still_pending = await records.get(record.id)
+    assert still_pending.data["moderation_retry_pending"] is True
+
+    final = await ps.retry_capacity_limited_reviews(
+        now=still_pending.data["moderation_retry_after"] + 1
+    )
+    assert len(final) == 1
+    updated, final_status = final[0]
+    assert final_status == "approved"
+    assert updated.status == "approved"
+    assert updated.data["moderation_retry_pending"] is False
+
+
+@pytest.mark.asyncio
+async def test_ai_quota_capacity_stays_queued_without_human_review_after_many_retries(records, audit):
+    replies = [
+        (ModerationOutcome.MANUAL_REVIEW, "Groq moderation quota cooldown; manual review required")
+        for _ in range(16)
+    ]
+    ps = ParticipantService(records, audit, SequenceModeration(replies))
+    record, status = await ps.register(GIVEAWAY_ID, USER_ID, "Rahul Kumar")
+    assert status == "pending_review"
+    assert record.data["moderation_retry_pending"] is True
+
+    current = record
+    for _ in range(15):
+        due_at = current.data["moderation_retry_after"] + 1
+        result = await ps.retry_capacity_limited_reviews(now=due_at)
+        assert result == []
+        current = await records.get(record.id)
+        assert current.status == "pending_review"
+        assert current.data["moderation_retry_pending"] is True
+        assert current.data["moderation_retry_input"]
+
+    assert current.data["moderation_retry_attempts"] == 15
+
+
+@pytest.mark.asyncio
+async def test_ai_ambiguous_after_capacity_retry_escalates_to_human_review(records, audit):
+    moderation = SequenceModeration([
+        (ModerationOutcome.MANUAL_REVIEW, "Name moderation capacity reached; manual review required"),
+        (ModerationOutcome.MANUAL_REVIEW, "An ambiguous name meaning needs review"),
+    ])
+    ps = ParticipantService(records, audit, moderation)
+    record, status = await ps.register(GIVEAWAY_ID, USER_ID, "Aarav Kumar")
+    assert status == "pending_review"
+    assert record.data["moderation_retry_pending"] is True
+
+    result = await ps.retry_capacity_limited_reviews(
+        now=record.data["moderation_retry_after"] + 1
+    )
+    assert len(result) == 1
+    updated, review_status = result[0]
+    assert review_status == "manual_review"
+    assert updated.status == "pending_review"
+    assert updated.data["moderation_retry_pending"] is False
+    assert updated.data["moderation_retry_input"] == ""

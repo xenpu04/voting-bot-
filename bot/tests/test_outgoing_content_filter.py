@@ -38,3 +38,17 @@ def test_storage_records_remain_byte_exact_for_recovery(tmp_path):
 
     text = '<b>STORAGE_RECORD</b> {"display_name": "Stolen Accounts For Sale"}'
     assert sanitize_outgoing_text(text) == text
+
+
+def test_outgoing_filter_failure_withholds_message():
+    class BrokenFilter:
+        def severe_trade_match(self, _value):
+            raise RuntimeError("rule set unavailable")
+
+    configure_outgoing_name_filter(BrokenFilter())
+    assert sanitize_outgoing_text("A message that could not be checked") == BLOCK_NOTICE
+
+
+def test_outgoing_filter_unavailable_withholds_message():
+    configure_outgoing_name_filter(None)
+    assert sanitize_outgoing_text("A message that could not be checked") == BLOCK_NOTICE

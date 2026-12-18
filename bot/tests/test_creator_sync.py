@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from services.creator_sync import CreatorSyncService
+
+
+@pytest.mark.asyncio
+async def test_repeated_premium_revocations_get_distinct_outbox_ids(tmp_path):
+    """A second revoke after a re-grant must not be deduplicated as an old revoke."""
+    # Enabled outbox configuration, but do not start the background worker.
+    service = CreatorSyncService("https://creator.example", "test-ingest-key", str(tmp_path / "outbox.sqlite"))
+
+    await service.enqueue_premium_access(12345, None, first_name="Alice")
+    await service.enqueue_premium_access(12345, None, first_name="Alice")
+
+    db = service._connect()
+    try:
+        rows = db.execute(
+            "SELECT event_id,path,payload FROM creator_outbox ORDER BY id"
+        ).fetchall()
+    finally:
+        db.close()
+
+    assert len(rows) == 2
+    assert rows[0]["event_id"] != rows[1]["event_id"]
+    assert rows[0]["path"] == "/api/internal/users/12345/premium"
+    assert rows[1]["path"] == "/api/internal/users/12345/premium"
+
+
+@pytest.mark.asyncio
+async def test_participant_vote_snapshot_uses_bot_total_and_monotonic_version(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    captured = []
+
+    async def capture(path, payload, event_id=None):
+        captured.append((path, payload, event_id))
+
+    service.enqueue = capture
+    participant = SimpleNamespace(
+        id="PARTICIPANT-123",
+        version=17,
+        data={"telegram_id": 12345, "votes": 9},
+    )
+
+    await service.enqueue_participant_snapshot("GW-123", participant)
+
+    assert len(captured) == 1
+    path, payload, event_id = captured[0]
+    assert path == "/api/internal/giveaways/GW-123/participant-votes"
+    assert payload["telegram_user_id"] == "12345"
+    assert payload["votes_received"] == 9
+    assert payload["votes_version"] == 17
+    assert payload["event_id"] == event_id
+    assert event_id == "participant-votes:GW-123:PARTICIPANT-123:17"
+
+
+@pytest.mark.asyncio
+async def test_participant_vote_snapshot_skips_invalid_telegram_identity(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    called = False
+
+    async def capture(path, payload, event_id=None):
+        nonlocal called
+        called = True
+
+    service.enqueue = capture
+    participant = SimpleNamespace(
+        id="PARTICIPANT-INVALID",
+        version=2,
+        data={"telegram_id": "not-numeric", "votes": 3},
+    )
+
+    await service.enqueue_participant_snapshot("GW-123", participant)
+
+    assert called is False
+
+
+@pytest.mark.asyncio
+async def test_participant_state_projection_carries_disqualification_flag(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    captured = []
+
+    async def capture(path, payload, event_id=None):
+        captured.append((path, payload, event_id))
+
+    service.enqueue = capture
+    participant = SimpleNamespace(
+        id="PARTICIPANT-STATE",
+        status="approved",
+        data={
+            "telegram_id": 7654321,
+            "username": "contestant",
+            "name": "Contestant",
+            "disqualified": True,
+        },
+    )
+    user = SimpleNamespace(id=7654321, username="contestant")
+
+    await service.enqueue_participant("GW-STATE", participant, user, "approved")
+
+    assert captured[0][1]["is_disqualified"] is True
+
+
+@pytest.mark.asyncio
+async def test_giveaway_projection_carries_authoritative_self_vote_setting(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    captured = []
+
+    async def capture(path, payload, event_id=None):
+        captured.append((path, payload, event_id))
+
+    service.enqueue = capture
+    giveaway = SimpleNamespace(
+        id="GW-SELF-VOTE",
+        created_at=1_700_000_000,
+        data={
+            "host_id": 12345,
+            "channel_id": "-1001234567890",
+            "title": "Self vote test",
+            "allow_self_vote": True,
+            "multi_vote_enabled": False,
+        },
+    )
+    host = SimpleNamespace(id=12345, first_name="Owner", username="owner")
+
+    await service.enqueue_giveaway(giveaway, host, "zevixvote_bot")
+
+    assert len(captured) == 1
+    path, payload, _ = captured[0]
+    assert path == "/api/internal/giveaways/GW-SELF-VOTE"
+    assert payload["allow_self_vote"] is True
+    assert payload["multi_vote_enabled"] is False
+
+
+@pytest.mark.parametrize("status_code", [400, 422])
+@pytest.mark.asyncio
+async def test_creator_outbox_permanently_discards_validation_errors_without_retry_loop(tmp_path, status_code):
+    service = CreatorSyncService(
+        "https://creator.example",
+        "test-ingest-key",
+        str(tmp_path / "outbox.sqlite"),
+    )
+    await service.enqueue("/api/internal/giveaways/GW-1/votes", {"event_id": "bad-event"}, event_id="bad-event")
+
+    class RejectingClient:
+        calls = 0
+
+        async def post(self, *args, **kwargs):
+            self.calls += 1
+            return SimpleNamespace(status_code=status_code)
+
+    client = RejectingClient()
+    service._client = client
+
+    assert await service.flush_once() == 0
+    db = service._connect()
+    try:
+        row = db.execute(
+            "SELECT sent_at,discarded_at,attempts,last_error FROM creator_outbox WHERE event_id=?",
+            ("bad-event",),
+        ).fetchone()
+    finally:
+        db.close()
+
+    assert row["sent_at"] is None
+    assert row["discarded_at"] is not None
+    assert row["attempts"] == 1
+    assert f"HTTP {status_code}" in row["last_error"]
+    assert await service.flush_once() == 0
+    assert client.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_creator_outbox_keeps_http_404_retryable_for_out_of_order_projection(tmp_path):
+    service = CreatorSyncService(
+        "https://creator.example",
+        "test-ingest-key",
+        str(tmp_path / "outbox.sqlite"),
+    )
+    await service.enqueue("/api/internal/giveaways/GW-1/votes", {"event_id": "late-event"}, event_id="late-event")
+
+    class MissingResourceClient:
+        async def post(self, *args, **kwargs):
+            return SimpleNamespace(status_code=404)
+
+    service._client = MissingResourceClient()
+    assert await service.flush_once() == 0
+
+    db = service._connect()
+    try:
+        row = db.execute(
+            "SELECT discarded_at,attempts,last_error FROM creator_outbox WHERE event_id=?",
+            ("late-event",),
+        ).fetchone()
+    finally:
+        db.close()
+
+    assert row["discarded_at"] is None
+    assert row["attempts"] == 1
+    assert "HTTP 404" in row["last_error"]
+
+
+@pytest.mark.asyncio
+async def test_tracked_chat_projection_skips_private_dm_chats(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    captured = []
+
+    async def capture(path, payload, event_id=None):
+        captured.append((path, payload, event_id))
+
+    service.enqueue = capture
+    private_chat = SimpleNamespace(
+        id="PRIVATE-CHAT-1",
+        version=2,
+        data={"chat_id": "9146523985", "chat_type": "private", "title": "Private chat"},
+    )
+
+    await service.enqueue_tracked_chat(private_chat)
+
+    assert captured == []
+
+
+@pytest.mark.asyncio
+async def test_tracked_chat_projection_keeps_group_channels(tmp_path):
+    service = CreatorSyncService("", "", str(tmp_path / "outbox.sqlite"))
+    captured = []
+
+    async def capture(path, payload, event_id=None):
+        captured.append((path, payload, event_id))
+
+    service.enqueue = capture
+    group_chat = SimpleNamespace(
+        id="GROUP-CHAT-1",
+        version=3,
+        data={
+            "chat_id": "-1001234567890",
+            "chat_type": "supergroup",
+            "title": "Zevix Group",
+            "bot_status": "administrator",
+            "bot_is_present": True,
+            "bot_is_admin": True,
+            "last_observed_at": "2026-12-15T13:00:00Z",
+        },
+    )
+
+    await service.enqueue_tracked_chat(group_chat)
+
+    assert len(captured) == 1
+    assert captured[0][0] == "/api/internal/tracked-chats"
+    assert captured[0][1]["chat_type"] == "supergroup"

@@ -5,15 +5,18 @@ now posts a review card with live buttons, and admins can override ANY
 prior decision — not just ones that were originally "pending_review".
 """
 from __future__ import annotations
+from types import SimpleNamespace
 import pytest
 from services.giveaway_service import GiveawayService
 from services.participant_service import ParticipantService
 from services.contestant_service import ContestantService
 from services.notification_service import NotificationService
+from services.moderation_event_notifier import ModerationEventNotifier
 from services.moderation_pipeline import ModerationOutcome
 from security.permissions import Permissions
 from handlers import participant as participant_handlers
 from handlers import moderation as moderation_handlers
+from services.background_tasks import job_retry_name_moderation
 
 
 class FixedModeration:
@@ -76,7 +79,7 @@ class FakeBot:
     def __init__(self):
         self.sent = []
 
-    async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None):
+    async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None, **kwargs):
         self.sent.append((chat_id, text, reply_markup))
         return FakeMessage(text, 0)
 
@@ -106,7 +109,7 @@ async def _make_giveaway(records, audit, review_chat_id=REVIEW_CHAT_ID):
 
 
 @pytest.mark.asyncio
-async def test_auto_approved_still_gets_review_card(records, audit):
+async def test_auto_approved_does_not_send_a_moderation_review(records, audit):
     giveaway = await _make_giveaway(records, audit)
     ps = ParticipantService(records, audit, FixedModeration(ModerationOutcome.APPROVE))
     gs = GiveawayService(records, audit)
@@ -123,13 +126,14 @@ async def test_auto_approved_still_gets_review_card(records, audit):
 
     await participant_handlers.handle_free_text(update, context)
 
-    # Approval now ALSO publishes the contestant to the voting channel —
-    # that's the auto-publish-on-approval fix — in addition to the review
-    # card, which must still be sent regardless of the automated outcome.
-    assert len(fake_bot.sent) == 2
-    assert fake_bot.sent[0][0] == giveaway.data["channel_id"]  # contestant profile posted first
-    assert fake_bot.sent[1][0] == REVIEW_CHAT_ID
-    assert "Auto-approved" in fake_bot.sent[1][1]
+    # An automatically approved entry is published, but no review DM/button
+    # is sent to either the host or the Main Owner.
+    channel_posts = [row for row in fake_bot.sent if row[0] == giveaway.data["channel_id"]]
+    assert len(channel_posts) == 2
+    assert any("Nᴀᴍᴇ:" in row[1] for row in channel_posts)
+    assert any("LIVE TOP 3 LEADERBOARD" in row[1] for row in channel_posts)
+    assert not any(row[0] in {HOST_ID, REVIEW_CHAT_ID} for row in fake_bot.sent)
+    assert any("approved" in reply.casefold() for reply in message.replies)
 
 
 @pytest.mark.asyncio
@@ -149,21 +153,12 @@ async def test_auto_rejected_review_card_is_redacted_and_has_no_override_for_sev
 
     await participant_handlers.handle_free_text(update, context)
 
-    assert len(fake_bot.sent) == 1
-    sent_text = fake_bot.sent[0][1]
-    assert "Auto-rejected" in sent_text or "Auto-rejected" not in sent_text  # status wording is presentation-only
-    assert "Hidden · Main Owner only" in sent_text
-    assert "PrivateSubmittedName" not in sent_text
-    assert "disallowed category" not in sent_text
-    assert "••••0042" in sent_text
-    assert "tg://user?id=42" not in sent_text
-    # High-confidence severe results have no Approve button; ordinary local
-    # rejects still retain an explicit human decision keyboard.
-    assert fake_bot.sent[0][0] == REVIEW_CHAT_ID
+    assert fake_bot.sent == []  # ordinary automatic rejection needs no human review card
+    assert any("not eligible" in reply.casefold() for reply in message.replies)
 
 
 @pytest.mark.asyncio
-async def test_pending_review_shared_card_hides_name_and_identity(records, audit):
+async def test_pending_review_is_sent_privately_to_the_giveaway_host(records, audit):
     """The Main Owner receives full details privately; shared review cards do not."""
     giveaway = await _make_giveaway(records, audit)
     ps = ParticipantService(records, audit, FixedModeration(ModerationOutcome.MANUAL_REVIEW, reason="uncertain category"))
@@ -172,6 +167,9 @@ async def test_pending_review_shared_card_hides_name_and_identity(records, audit
         "giveaway_service": GiveawayService(records, audit),
         "participant_service": ps,
         "anti_abuse": _permissive_anti_abuse(),
+        "moderation_event_notifier": ModerationEventNotifier(
+            bot=fake_bot, owner_id=999, log_chat_id=-10098765
+        ),
     }
     message = FakeMessage("Private Candidate Name", PARTICIPANT_TG_ID)
     update = FakeUpdateMsg(message, PARTICIPANT_TG_ID)
@@ -179,14 +177,14 @@ async def test_pending_review_shared_card_hides_name_and_identity(records, audit
 
     await participant_handlers.handle_free_text(update, context)
 
-    assert len(fake_bot.sent) == 1
-    sent_text = fake_bot.sent[0][1]
-    assert "Hidden · Main Owner only" in sent_text
-    assert "Private Candidate Name" not in sent_text
-    assert "tg://user?id=42" not in sent_text
-    assert "••••0042" in sent_text
-    assert fake_bot.sent[0][0] == REVIEW_CHAT_ID
-    assert fake_bot.sent[0][2] is not None  # Approve/Reject controls remain present
+    assert [row[0] for row in fake_bot.sent] == [-10098765, 999, HOST_ID]
+    shared, owner, host = fake_bot.sent
+    assert "Private Candidate Name" not in shared[1]
+    assert "Private Candidate Name" in owner[1]
+    assert "Private Candidate Name" in host[1]
+    assert "tg://user?id=42" in host[1]
+    assert "••••0042" not in host[1]
+    assert owner[2] is not None and host[2] is not None  # both private cards have Approve/Reject
 
 
 @pytest.mark.asyncio
@@ -200,11 +198,12 @@ async def test_admin_can_override_an_auto_rejected_decision(records, audit):
 
     class DummyBot:
         pass
-    permissions = Permissions(DummyBot(), records)
+    permissions = Permissions(SimpleNamespace(), records)
 
-    async def fake_is_review_admin(giveaway_id, user_id):
-        return user_id == HOST_ID
-    permissions.is_review_admin = fake_is_review_admin
+    permissions.is_owner = lambda user_id: user_id == 999
+    async def fake_is_giveaway_host(giveaway_id, user_id):
+        return giveaway_id == giveaway.id and user_id == HOST_ID
+    permissions.is_giveaway_host = fake_is_giveaway_host
 
     notifications = NotificationService(bot=FakeBot())
     gs = GiveawayService(records, audit)
@@ -227,3 +226,148 @@ async def test_admin_can_override_an_auto_rejected_decision(records, audit):
     assert updated.status == "approved"  # successfully overridden
     assert "APPROVED" in (query.edited_text or "")
     assert query.edited_text and query.message.reply_markup is None
+
+@pytest.mark.asyncio
+async def test_giveaway_host_can_review_even_if_legacy_review_chat_is_different(records, audit):
+    giveaway = await _make_giveaway(records, audit, review_chat_id=REVIEW_CHAT_ID)
+    permissions = Permissions(None, records)
+    assert await permissions.is_review_admin(giveaway.id, HOST_ID) is True
+
+
+
+@pytest.mark.asyncio
+async def test_provider_capacity_is_queued_without_host_or_owner_manual_card(records, audit):
+    giveaway = await _make_giveaway(records, audit)
+    ps = ParticipantService(
+        records, audit,
+        FixedModeration(
+            ModerationOutcome.MANUAL_REVIEW,
+            reason="Name moderation capacity reached; manual review required",
+        ),
+    )
+    fake_bot = FakeBot()
+    bot_data = {
+        "giveaway_service": GiveawayService(records, audit),
+        "participant_service": ps,
+        "anti_abuse": _permissive_anti_abuse(),
+        "moderation_event_notifier": ModerationEventNotifier(
+            bot=fake_bot, owner_id=999, log_chat_id=-10098765
+        ),
+    }
+    message = FakeMessage("Rahul Kumar", PARTICIPANT_TG_ID)
+    update = FakeUpdateMsg(message, PARTICIPANT_TG_ID)
+    context = FakeContext(bot_data, fake_bot, {"awaiting_name_for": giveaway.id})
+
+    await participant_handlers.handle_free_text(update, context)
+
+    assert fake_bot.sent == []
+    assert any("queued" in reply.casefold() for reply in message.replies)
+    records_for_user = await records.find(
+        "PARTICIPANT", giveaway_id=giveaway.id, telegram_id=PARTICIPANT_TG_ID
+    )
+    assert len(records_for_user) == 1
+    assert records_for_user[0].status == "pending_review"
+    assert records_for_user[0].data["moderation_retry_pending"] is True
+
+
+class SequenceModeration:
+    def __init__(self, replies):
+        self.replies = list(replies)
+
+    async def evaluate(self, _name):
+        return self.replies.pop(0)
+
+
+@pytest.mark.asyncio
+async def test_exhausted_ai_retry_sends_final_review_to_host_and_owner(records, audit):
+    giveaway = await _make_giveaway(records, audit)
+    ps = ParticipantService(
+        records,
+        audit,
+        SequenceModeration([
+            (ModerationOutcome.MANUAL_REVIEW, "Name moderation capacity reached; manual review required"),
+            (ModerationOutcome.MANUAL_REVIEW, "An ambiguous name meaning needs human review"),
+        ]),
+    )
+    participant, status = await ps.register(
+        giveaway.id, PARTICIPANT_TG_ID, "Private Candidate Name"
+    )
+    assert status == "pending_review"
+    assert participant.data["moderation_retry_pending"] is True
+    await records.update(
+        participant.id,
+        data={"moderation_retry_after": 0},
+    )
+
+    fake_bot = FakeBot()
+    notifier = ModerationEventNotifier(
+        bot=fake_bot, owner_id=999, log_chat_id=None
+    )
+    context = FakeContext(
+        {
+            "participant_service": ps,
+            "giveaway_service": GiveawayService(records, audit),
+            "moderation_event_notifier": notifier,
+            "owner_id": 999,
+        },
+        fake_bot,
+        {},
+    )
+
+    await job_retry_name_moderation(context)
+
+    assert [row[0] for row in fake_bot.sent] == [999, HOST_ID, PARTICIPANT_TG_ID]
+    owner, host, participant_notice = fake_bot.sent
+    assert "Private Candidate Name" in owner[1]
+    assert "Private Candidate Name" in host[1]
+    assert owner[2] is not None and host[2] is not None
+    assert "human review" in participant_notice[1].casefold()
+    updated = await records.get(participant.id)
+    assert updated.status == "pending_review"
+    assert updated.data["moderation_retry_pending"] is False
+
+
+@pytest.mark.asyncio
+async def test_only_main_owner_or_this_giveaway_host_can_approve_review(records, audit):
+    giveaway = await _make_giveaway(records, audit)
+    ps = ParticipantService(
+        records, audit,
+        FixedModeration(ModerationOutcome.MANUAL_REVIEW, reason="ambiguous"),
+    )
+    rec, status = await ps.register(giveaway.id, PARTICIPANT_TG_ID, "Candidate")
+    assert status == "pending_review"
+
+    permissions = Permissions(SimpleNamespace(), records)
+    permissions.is_owner = lambda user_id: user_id == 999
+    # Simulate another globally granted Bot Admin. They must not be allowed
+    # to decide a campaign's participant-name review.
+    permissions.grant_bot_admin(2)
+
+    notifications = NotificationService(bot=FakeBot())
+    gs = GiveawayService(records, audit)
+    bot = FakeBot()
+    context = FakeContext(
+        {
+            "participant_service": ps,
+            "giveaway_service": gs,
+            "permissions": permissions,
+            "notifications": notifications,
+            "contestant_service": ContestantService(records, gs, ps),
+        },
+        bot,
+        {},
+    )
+
+    # The other campaign host / global Bot Admin is denied.
+    denied_query = FakeQuery("review_ok:" + rec.id, 2, FakeMessage("review card", 2))
+    await moderation_handlers.review_callback(FakeUpdateCb(denied_query, 2), context)
+    unchanged = await records.get(rec.id)
+    assert unchanged.status == "pending_review"
+    assert any("Only authorized" in reply for reply in denied_query.message.replies)
+
+    # The Main Owner can approve the same pending entry.
+    owner_query = FakeQuery("review_ok:" + rec.id, 999, FakeMessage("review card", 999))
+    await moderation_handlers.review_callback(FakeUpdateCb(owner_query, 999), context)
+    approved = await records.get(rec.id)
+    assert approved.status == "approved"
+    assert approved.data["reviewed_by"] == 999

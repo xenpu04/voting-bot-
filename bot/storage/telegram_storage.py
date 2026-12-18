@@ -117,29 +117,52 @@ class TelegramStorage:
         if self._writer_task is None or self._writer_task.done():
             self._writer_task = asyncio.create_task(self._writer_loop())
 
-    async def stop(self) -> None:
-        """Drain the queue and stop the worker (best-effort, for clean shutdown).
+    async def stop(self, timeout_seconds: float = 15.0) -> None:
+        """Drain the audit mirror queue, but never let a network outage hang deploys.
 
-        Cancelling the task alone only *schedules* the cancellation — the
-        task is still "pending" until the event loop actually runs it one
-        more time to deliver the CancelledError. If nothing awaits it
-        after cancel(), the loop can close first (e.g. right after
-        Application.shutdown()), which is exactly what produced:
-            Task was destroyed but it is pending!
-            ...
-            RuntimeError: Event loop is closed
-        Awaiting the task here (swallowing the expected CancelledError)
-        makes sure it actually finishes before the loop goes away.
+        Every application record is synchronously checkpointed to the local
+        snapshot before this queue is used. The Telegram storage-chat copy is
+        a secondary audit mirror. During shutdown we give that mirror a bounded
+        drain window, then cancel the worker and discard only the remaining
+        mirror copies; the authoritative snapshot is left untouched.
         """
-        if self._writer_task is not None:
-            await self._write_queue.join()
-            self._writer_task.cancel()
+        task = self._writer_task
+        if task is None:
+            return
+
+        try:
+            await asyncio.wait_for(self._write_queue.join(), timeout=max(0.1, float(timeout_seconds)))
+        except asyncio.TimeoutError:
+            queued = self._write_queue.qsize()
+            logger.warning(
+                "Telegram audit mirror drain timed out with %d queued item(s); "
+                "the synchronous local snapshot remains authoritative.",
+                queued,
+            )
+            self._dropped_writes += queued
+
+        if not task.done():
+            task.cancel()
+        try:
+            await asyncio.wait_for(task, timeout=2.0)
+        except asyncio.CancelledError:
+            pass
+        except asyncio.TimeoutError:
+            logger.error("Telegram audit writer did not stop within the final shutdown grace period.")
+        except Exception:
+            logger.exception("Writer task raised during shutdown")
+
+        # The process is exiting; acknowledge any mirror-only items left in
+        # the bounded queue so Queue.join() cannot remain permanently blocked
+        # if shutdown cleanup is invoked again by a host wrapper.
+        while True:
             try:
-                await self._writer_task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                logger.exception("Writer task raised during shutdown")
+                self._write_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            else:
+                self._pending_writes = max(0, self._pending_writes - 1)
+                self._write_queue.task_done()
 
     # ------------------------------------------------------------------
     # Startup / recovery
@@ -378,6 +401,94 @@ class TelegramStorage:
             self._queue_write(new_rec)
             return new_rec
 
+    async def try_transition_and_adjust_votes(
+        self,
+        record_id: str,
+        expected_status: str,
+        new_status: str,
+        participant_id: str,
+        votes_delta: int,
+        data: dict[str, Any] | None = None,
+    ) -> tuple[Optional[Record], Optional[Record]]:
+        """Atomically transition a VOTE and adjust its participant counter.
+
+        Both record versions are committed in one snapshot while holding the
+        storage lock. If persistence fails, both in-memory indexes are rolled
+        back before the exception escapes. A missing participant is a no-op:
+        never mark a vote deducted/restored without its counter update.
+        """
+        if record_id == participant_id:
+            raise ValueError("vote and participant records must be distinct")
+
+        async with self._lock:
+            vote = self._by_id.get(record_id)
+            participant = self._by_id.get(participant_id)
+            if (
+                vote is None
+                or vote.type != "VOTE"
+                or vote.status != expected_status
+                or participant is None
+                or participant.type != "PARTICIPANT"
+            ):
+                return None, None
+
+            vote_next = Record(
+                type=vote.type,
+                id=vote.id,
+                version=vote.version + 1,
+                status=new_status,
+                data={**vote.data, **(data or {})},
+                created_at=vote.created_at,
+            )
+            current_votes = int(participant.data.get("votes", 0) or 0)
+            participant_next = Record(
+                type=participant.type,
+                id=participant.id,
+                version=participant.version + 1,
+                status=participant.status,
+                data={**participant.data, "votes": max(0, current_votes + int(votes_delta))},
+                created_at=participant.created_at,
+            )
+
+            self._index_record(vote_next)
+            self._index_record(participant_next)
+            try:
+                await asyncio.to_thread(self._persist_snapshot)
+            except Exception:
+                self._index_record(vote)
+                self._index_record(participant)
+                raise
+
+            self._queue_write(vote_next)
+            self._queue_write(participant_next)
+            return vote_next, participant_next
+
+    async def adjust_participant_votes(self, participant_id: str, delta: int) -> Optional[Record]:
+        """Atomically apply a vote delta to one participant's stored counter."""
+        async with self._lock:
+            participant = self._by_id.get(participant_id)
+            if participant is None or participant.type != "PARTICIPANT":
+                return None
+
+            current_votes = int(participant.data.get("votes", 0) or 0)
+            updated = Record(
+                type=participant.type,
+                id=participant.id,
+                version=participant.version + 1,
+                status=participant.status,
+                data={**participant.data, "votes": max(0, current_votes + int(delta))},
+                created_at=participant.created_at,
+            )
+            self._index_record(updated)
+            try:
+                await asyncio.to_thread(self._persist_snapshot)
+            except Exception:
+                self._index_record(participant)
+                raise
+
+            self._queue_write(updated)
+            return updated
+
     async def save_if_unique(
         self, type_: str, unique_fields: dict[str, Any], data: dict[str, Any], status: str = "active",
     ) -> tuple[Record, bool]:
@@ -464,6 +575,198 @@ class TelegramStorage:
             except Exception:
                 pass
         return None
+
+    async def merge_snapshot_records(self, incoming_records: dict[str, Any]) -> dict[str, Any]:
+        """Merge a validated legacy snapshot without replacing live data.
+
+        Current active giveaway records and their existing/missing child
+        records are never changed by historical imports. A legacy giveaway
+        that was active only on the expired VPS is imported as ENDED with its
+        original state retained in metadata, so it cannot unexpectedly resume.
+        """
+        if not isinstance(incoming_records, dict):
+            raise ValueError("Bulk snapshot records must be a dictionary")
+
+        parsed: dict[str, Record] = {}
+        invalid = 0
+        for record_id, payload in incoming_records.items():
+            try:
+                if not isinstance(payload, dict):
+                    raise ValueError("record envelope is not an object")
+                record = Record.from_wire(payload, message_id=payload.get("message_id"))
+                if not record.id or str(record.id) != str(record_id) or not record.type:
+                    raise ValueError("record envelope does not match its dictionary key")
+                if not isinstance(record.data, dict):
+                    raise ValueError("record data must be an object")
+                int(record.version)
+                float(record.updated_at or 0)
+                parsed[str(record_id)] = record
+            except Exception as exc:
+                invalid += 1
+                raise ValueError(
+                    f"Bulk snapshot contains an invalid record ({str(record_id)[:80]}): {type(exc).__name__}"
+                ) from exc
+
+        async with self._lock:
+            original_records = dict(self._by_id)
+            active_giveaway_ids = {
+                record.id
+                for record in original_records.values()
+                if record.type == "GIVEAWAY"
+                and str(record.data.get("state") or record.status).upper() in {"ACTIVE", "RUNNING", "OPEN"}
+            }
+            tracked_by_chat = {
+                str(record.data.get("chat_id")): record
+                for record in original_records.values()
+                if record.type == "TRACKED_CHAT" and record.data.get("chat_id") is not None
+            }
+
+            additions: list[Record] = []
+            updates: list[Record] = []
+            unchanged = 0
+            protected = 0
+            conflicts = 0
+            archived_legacy_active_giveaways = 0
+
+            for record_id, incoming in parsed.items():
+                current = original_records.get(record_id)
+                # The MTProto scan creates deterministic IDs. Reuse the
+                # existing TRACKED_CHAT record for a chat instead of creating
+                # a duplicate row for the same Telegram chat ID.
+                if current is None and incoming.type == "TRACKED_CHAT":
+                    current = tracked_by_chat.get(str(incoming.data.get("chat_id") or ""))
+
+                incoming_state = str(
+                    incoming.data.get("state") or incoming.status
+                ).upper()
+                incoming_giveaway_id = (
+                    incoming.id if incoming.type == "GIVEAWAY"
+                    else str(incoming.data.get("giveaway_id") or "")
+                )
+
+                if incoming_giveaway_id in active_giveaway_ids:
+                    # Includes children absent from Railway: do not reinsert
+                    # old participants/votes into an active live campaign.
+                    if current is None or (
+                        current.type == "GIVEAWAY" and current.id in active_giveaway_ids
+                    ) or str(current.data.get("giveaway_id") or "") in active_giveaway_ids:
+                        protected += 1
+                        continue
+
+                if current is None:
+                    if incoming.type == "GIVEAWAY" and incoming_state in {"ACTIVE", "RUNNING", "OPEN"}:
+                        # Preserve the old campaign and its records as history,
+                        # but never let an expired VPS campaign resume on Railway.
+                        archived_data = {
+                            **incoming.data,
+                            "legacy_original_state": incoming.data.get("state") or incoming.status,
+                            "state": "ENDED",
+                            "legacy_imported_as_historical": True,
+                        }
+                        incoming = Record(
+                            type=incoming.type,
+                            id=incoming.id,
+                            version=incoming.version,
+                            status="ENDED",
+                            data=archived_data,
+                            created_at=incoming.created_at,
+                            updated_at=incoming.updated_at,
+                            message_id=incoming.message_id,
+                        )
+                        archived_legacy_active_giveaways += 1
+                    additions.append(incoming)
+                    if incoming.type == "TRACKED_CHAT":
+                        tracked_by_chat[str(incoming.data.get("chat_id") or "")] = incoming
+                    continue
+
+                if current.type != incoming.type:
+                    conflicts += 1
+                    continue
+
+                if current.type == "GIVEAWAY":
+                    current_state = str(
+                        current.data.get("state") or current.status
+                    ).upper()
+                    if current.id in active_giveaway_ids:
+                        protected += 1
+                        continue
+                    if incoming_state in {"ACTIVE", "RUNNING", "OPEN"} and current_state not in {"ACTIVE", "RUNNING", "OPEN"}:
+                        # A historical snapshot must never reactivate a campaign
+                        # that Railway has already paused or ended.
+                        unchanged += 1
+                        continue
+                if str(current.data.get("giveaway_id") or "") in active_giveaway_ids:
+                    protected += 1
+                    continue
+
+                try:
+                    current_rank = (int(current.version), float(current.updated_at or 0))
+                    incoming_rank = (int(incoming.version), float(incoming.updated_at or 0))
+                except (TypeError, ValueError):
+                    conflicts += 1
+                    continue
+                if incoming_rank > current_rank:
+                    if incoming.id != current.id:
+                        incoming = Record(
+                            type=incoming.type,
+                            id=current.id,
+                            version=max(int(current.version) + 1, int(incoming.version)),
+                            status=incoming.status,
+                            data=incoming.data,
+                            created_at=current.created_at,
+                            updated_at=incoming.updated_at,
+                            message_id=incoming.message_id,
+                        )
+                    updates.append(incoming)
+                    if incoming.type == "TRACKED_CHAT":
+                        tracked_by_chat[str(incoming.data.get("chat_id") or "")] = incoming
+                else:
+                    unchanged += 1
+
+            changed = bool(additions or updates)
+            preserved_path = None
+            if changed and os.path.exists(SNAPSHOT_PATH):
+                stamp = int(time.time())
+                preserved_path = SNAPSHOT_PATH.replace(
+                    ".json", f".pre_bulk_merge_{stamp}.json"
+                )
+                with open(SNAPSHOT_PATH, "rb") as source, open(preserved_path, "wb") as target:
+                    target.write(source.read())
+                    target.flush()
+                    os.fsync(target.fileno())
+                os.chmod(preserved_path, 0o600)
+
+            try:
+                for record in additions:
+                    self._index_record(record)
+                for record in updates:
+                    self._index_record(record)
+                if changed:
+                    await asyncio.to_thread(self._persist_snapshot)
+            except Exception:
+                self._by_id.clear()
+                self._by_type.clear()
+                self._field_index.clear()
+                for record in original_records.values():
+                    self._index_record(record)
+                if preserved_path and os.path.exists(preserved_path):
+                    try:
+                        os.replace(preserved_path, SNAPSHOT_PATH)
+                    except OSError:
+                        logger.exception("Could not roll back the snapshot after a failed bulk merge")
+                raise
+
+            return {
+                "source_records": len(incoming_records),
+                "added": len(additions),
+                "updated": len(updates),
+                "unchanged": unchanged,
+                "protected_active_giveaway_records": protected,
+                "archived_legacy_active_giveaways": archived_legacy_active_giveaways,
+                "type_conflicts": conflicts,
+                "invalid": invalid,
+                "preserved_snapshot": preserved_path,
+            }
 
     # ------------------------------------------------------------------
     # Telegram write path

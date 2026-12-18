@@ -80,6 +80,10 @@ class Permissions:
         rec = await self.records.get(giveaway_id)
         if rec is None:
             return False
+        # The campaign creator always owns the final participant-entry decision,
+        # regardless of which legacy review_chat_id was saved.
+        if int(rec.data.get("host_id", -1)) == int(user_id):
+            return True
         review_chat_id = rec.data.get("review_chat_id")
         if review_chat_id is None:
             return False

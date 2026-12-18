@@ -7,11 +7,13 @@ Confirms:
   - a second publish attempt (double-tap Approve, a restart, a repeated
     background scan) never creates a duplicate channel post
   - concurrent publish attempts for the same participant still only ever
-    produce ONE channel message
+    produce ONE contestant card, alongside the campaign's single live leaderboard
 """
 from __future__ import annotations
 import asyncio
+import time
 import pytest
+from telegram.error import TelegramError
 from services.giveaway_service import GiveawayService
 from services.participant_service import ParticipantService
 from services.contestant_service import ContestantService
@@ -49,6 +51,14 @@ HOST_ID = 1
 CHANNEL_ID = -100555
 
 
+def _contestant_posts(bot):
+    return [message for message in bot.sent if "Nᴀᴍᴇ:" in message[1]]
+
+
+def _leaderboard_posts(bot):
+    return [message for message in bot.sent if "LIVE TOP 3 LEADERBOARD" in message[1]]
+
+
 async def _setup(records, audit):
     gs = GiveawayService(records, audit)
     giveaway = await gs.create_giveaway(HOST_ID, CHANNEL_ID, {"title": "GW"})
@@ -67,7 +77,8 @@ async def test_approval_publishes_contestant_to_channel(records, audit):
     published = await cs.publish_if_needed(bot, giveaway.id, rec.id)
 
     assert published is True
-    assert len(bot.sent) == 1
+    assert len(_contestant_posts(bot)) == 1
+    assert len(_leaderboard_posts(bot)) == 1
     assert bot.sent[0][0] == CHANNEL_ID
     updated = await records.get(rec.id)
     assert updated.data["published"] is True
@@ -84,7 +95,8 @@ async def test_double_click_approve_never_duplicates_the_post(records, audit):
 
     assert first is True
     assert second is False
-    assert len(bot.sent) == 1  # only ever one channel post
+    assert len(_contestant_posts(bot)) == 1  # no duplicate contestant card
+    assert len(_leaderboard_posts(bot)) == 1  # one persistent leaderboard post
 
 
 @pytest.mark.asyncio
@@ -101,7 +113,8 @@ async def test_restart_safe_republish_does_not_duplicate(records, audit):
     again = await cs2.publish_if_needed(bot, giveaway.id, rec.id)
 
     assert again is False
-    assert len(bot.sent) == 1
+    assert len(_contestant_posts(bot)) == 1
+    assert len(_leaderboard_posts(bot)) == 1
 
 
 @pytest.mark.asyncio
@@ -114,7 +127,8 @@ async def test_concurrent_publish_attempts_produce_exactly_one_post(records, aud
     ])
 
     assert sum(1 for r in results if r) == 1
-    assert len(bot.sent) == 1
+    assert len(_contestant_posts(bot)) == 1
+    assert len(_leaderboard_posts(bot)) == 1
 
 
 @pytest.mark.asyncio
@@ -182,3 +196,41 @@ async def test_private_channel_uses_only_an_existing_invite_link(records, audit)
     card = bot.sent[0][1]
     assert 'href="https://t.me/+existing-invite"' in card
     assert "Private Voting Channel" in card
+
+
+@pytest.mark.asyncio
+async def test_failed_channel_post_is_alerted_and_automatically_retryable(records, audit):
+    giveaway, ps, cs, rec = await _setup(records, audit)
+
+    class FailOnceBot(FakeBot):
+        def __init__(self):
+            super().__init__()
+            self.failed_once = False
+
+        async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None):
+            if "Nᴀᴍᴇ:" in text and not self.failed_once:
+                self.failed_once = True
+                raise TelegramError("not enough rights to send text messages")
+            return await super().send_message(
+                chat_id, text, parse_mode=parse_mode, reply_markup=reply_markup
+            )
+
+    bot = FailOnceBot()
+    first = await cs.publish_if_needed(bot, giveaway.id, rec.id)
+    assert first is False
+    assert not _contestant_posts(bot)
+    stored = await records.get(rec.id)
+    assert stored.data["published"] is False
+
+    claims = await records.find("CONTESTANT_PUBLISH", participant_id=rec.id)
+    assert len(claims) == 1
+    assert claims[0].status == "failed"
+    assert claims[0].data["failure_notified"] is True
+    assert any("CONTESTANT CARD NOT PUBLISHED" in row[1] for row in bot.sent if len(row) > 1)
+
+    retried = await cs.retry_failed_publications(bot, now=time.time() + 7200, limit=10)
+    assert retried == 1
+    assert len(_contestant_posts(bot)) == 1
+    assert len(_leaderboard_posts(bot)) == 1
+    stored = await records.get(rec.id)
+    assert stored.data["published"] is True

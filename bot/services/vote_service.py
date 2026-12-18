@@ -5,6 +5,9 @@ prevention, host add/remove vote, undo, and membership-driven vote
 deduction/restoration. The host chooses multi-vote ON/OFF at campaign setup.
 """
 from __future__ import annotations
+import asyncio
+import logging
+from contextlib import asynccontextmanager
 from storage.record_manager import RecordManager
 from services.audit_service import AuditService
 
@@ -17,6 +20,30 @@ class VoteService:
     def __init__(self, records: RecordManager, audit: AuditService):
         self.records = records
         self.audit = audit
+
+        self._membership_locks: dict[tuple[str, int], tuple[asyncio.Lock, int]] = {}
+
+    @asynccontextmanager
+    async def membership_reconcile_lock(self, giveaway_id: str, voter_id: int):
+        """Serialize membership checks for one voter/campaign without leaking locks."""
+        key = (str(giveaway_id), int(voter_id))
+        entry = self._membership_locks.get(key)
+        if entry is None:
+            lock, users = asyncio.Lock(), 0
+        else:
+            lock, users = entry
+        self._membership_locks[key] = (lock, users + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            current = self._membership_locks.get(key)
+            if current is not None and current[0] is lock:
+                remaining = current[1] - 1
+                if remaining <= 0:
+                    self._membership_locks.pop(key, None)
+                else:
+                    self._membership_locks[key] = (lock, remaining)
 
     # ------------------------------------------------------------------
     # Normal voting
@@ -224,34 +251,55 @@ class VoteService:
         vote = await self.records.find_one(
             "VOTE", giveaway_id=giveaway_id, participant_id=participant_id, voter_id=voter_id
         )
-        if not vote or vote.status != "valid":
-            return None  # nothing to deduct — idempotent no-op
-        await self.records.update(vote.id, status="deducted", data={"deduction_reason": "left_required_channel"})
-        await self._bump_participant_votes(participant_id, -1)
-        await self.audit.log(
-            "vote_deducted", voter_id, giveaway_id=giveaway_id,
-            details={"participant_id": participant_id, "vote_id": vote.id},
+        if not vote:
+            return None
+        changed, _participant = await self.records.try_transition_and_adjust_votes(
+            vote.id,
+            expected_status="valid",
+            new_status="deducted",
+            participant_id=participant_id,
+            votes_delta=-1,
+            data={"deduction_reason": "left_required_channel"},
         )
-        return vote
+        if changed is None:
+            return None
+        try:
+            await self.audit.log(
+                "vote_deducted", voter_id, giveaway_id=giveaway_id,
+                details={"participant_id": participant_id, "vote_id": changed.id},
+            )
+        except Exception:
+            logging.getLogger("votes").exception("Could not append vote-deduction audit event")
+        return changed
 
     async def restore_after_membership_rejoin(self, giveaway_id: str, voter_id: int, participant_id: str):
         vote = await self.records.find_one(
             "VOTE", giveaway_id=giveaway_id, participant_id=participant_id, voter_id=voter_id
         )
-        if not vote or vote.status != "deducted":
-            return None  # idempotent no-op (e.g. already valid, or never voted)
-        await self.records.update(vote.id, status="valid", data={"restored": True})
-        await self._bump_participant_votes(participant_id, +1)
-        await self.audit.log(
-            "vote_restored", voter_id, giveaway_id=giveaway_id,
-            details={"participant_id": participant_id, "vote_id": vote.id},
+        if not vote:
+            return None
+        changed, _participant = await self.records.try_transition_and_adjust_votes(
+            vote.id,
+            expected_status="deducted",
+            new_status="valid",
+            participant_id=participant_id,
+            votes_delta=+1,
+            data={"restored": True},
         )
-        return vote
+        if changed is None:
+            return None
+        try:
+            await self.audit.log(
+                "vote_restored", voter_id, giveaway_id=giveaway_id,
+                details={"participant_id": participant_id, "vote_id": changed.id},
+            )
+        except Exception:
+            logging.getLogger("votes").exception("Could not append vote-restoration audit event")
+        return changed
 
     # ------------------------------------------------------------------
     async def _bump_participant_votes(self, participant_id: str, delta: int):
-        p = await self.records.get(participant_id)
-        if p is None:
-            return
-        new_total = max(0, p.data.get("votes", 0) + delta)
-        await self.records.update(participant_id, data={"votes": new_total})
+        # Vote increments can arrive concurrently from public votes and host
+        # adjustments. Keep the read/modify/write inside the storage lock so
+        # one update can never overwrite another.
+        return await self.records.adjust_participant_votes(participant_id, delta)
