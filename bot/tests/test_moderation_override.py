@@ -339,8 +339,12 @@ async def test_only_main_owner_or_this_giveaway_host_can_approve_review(records,
 
     permissions = Permissions(SimpleNamespace(), records)
     permissions.is_owner = lambda user_id: user_id == 999
-    # Simulate another globally granted Bot Admin. They must not be allowed
-    # to decide a campaign's participant-name review.
+    # User 2 hosts a different campaign and is also a global Bot Admin.
+    # Neither relationship grants access to this giveaway's review.
+    other_giveaway = await GiveawayService(records, audit).create_giveaway(
+        2, -100222, {"title": "Second Giveaway"}
+    )
+    assert await permissions.is_giveaway_host(other_giveaway.id, 2) is True
     permissions.grant_bot_admin(2)
 
     notifications = NotificationService(bot=FakeBot())
@@ -358,7 +362,7 @@ async def test_only_main_owner_or_this_giveaway_host_can_approve_review(records,
         {},
     )
 
-    # The other campaign host / global Bot Admin is denied.
+    # The host of the second giveaway / global Bot Admin is denied here.
     denied_query = FakeQuery("review_ok:" + rec.id, 2, FakeMessage("review card", 2))
     await moderation_handlers.review_callback(FakeUpdateCb(denied_query, 2), context)
     unchanged = await records.get(rec.id)
@@ -371,3 +375,26 @@ async def test_only_main_owner_or_this_giveaway_host_can_approve_review(records,
     approved = await records.get(rec.id)
     assert approved.status == "approved"
     assert approved.data["reviewed_by"] == 999
+
+
+
+@pytest.mark.asyncio
+async def test_first_authorized_manual_review_decision_wins(records, audit):
+    giveaway = await _make_giveaway(records, audit)
+    ps = ParticipantService(
+        records, audit,
+        FixedModeration(ModerationOutcome.MANUAL_REVIEW, reason="ambiguous"),
+    )
+    rec, status = await ps.register(giveaway.id, PARTICIPANT_TG_ID, "Candidate")
+    assert status == "pending_review"
+
+    owner_decision = await ps.decide_review(rec.id, 999, "approved", reason="Manual review")
+    later_host_decision = await ps.decide_review(rec.id, HOST_ID, "rejected", reason="Manual review")
+
+    assert owner_decision is not None
+    assert owner_decision.status == "approved"
+    assert later_host_decision is None
+    final = await records.get(rec.id)
+    assert final.status == "approved"
+    assert final.data["review_decision_locked"] is True
+    assert final.data["reviewed_by"] == 999
