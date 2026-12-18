@@ -135,9 +135,12 @@ def _details_prompt(step: str) -> str:
 def _voting_prompt() -> str:
     return (
         f"{heading('⚙️', 'VOTING RULE')}\n\n"
-        "Choose how many contestants each Telegram account may vote for.\n\n"
-        "<b>Multi ON:</b> one vote per contestant per account.\n"
-        "<b>Multi OFF:</b> one vote total across this giveaway."
+        "Set the voting limit for each Telegram account in this giveaway.\n\n"
+        "<b>Multi ON</b> — one vote for each contestant. An account may vote "
+        "for A, B and C once each, but cannot vote for A twice.\n\n"
+        "<b>Multi OFF</b> — one vote total. An account may choose A or B or C; "
+        "after voting once, it cannot vote for another contestant in this giveaway.\n\n"
+        "This rule applies only to this giveaway. Self-voting is a separate setting."
     )
 
 
