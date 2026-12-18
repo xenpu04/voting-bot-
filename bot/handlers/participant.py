@@ -343,7 +343,9 @@ async def handle_free_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 rec.id, giveaway_id,
             )
 
-        notification_pending = not expected.issubset(delivered)
+        notification_pending = (
+            notifier is None or giveaway is None or not expected.issubset(delivered)
+        )
         await participant_service.records.update(
             rec.id,
             data={
