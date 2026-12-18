@@ -181,7 +181,7 @@ async def test_unavailable_ai_uses_only_conservative_plain_name_fallback(tmp_pat
     nf = NameFilter(str(tmp_path / "blocked.txt"), str(tmp_path / "severe.txt"))
     ai = FakeAi(Classification.UNCERTAIN, reason="AI moderation not configured")
     pipeline = ModerationPipeline(nf, ai)
-    safe_outcome, _ = await pipeline.evaluate("𝔙𝔞𝔰𝔲 𝔕𝔞𝔱𝔥𝔬𝔯𝔢 ✨")
+    safe_outcome, _ = await pipeline.evaluate("Rahul Kumar")
     ambiguous_outcome, _ = await pipeline.evaluate("Some_Name")
     assert safe_outcome == ModerationOutcome.APPROVE
     assert ambiguous_outcome == ModerationOutcome.MANUAL_REVIEW
