@@ -98,6 +98,7 @@ async def test_legacy_connected_channel_records_remain_selectable_for_giveaways(
     # The legacy Force Join channel record remains in place; no migration or
     # destructive rewrite is performed by simply selecting it for hosting.
     assert (await records.get(legacy.id)).type == "CHANNEL"
+    assert (await records.get(legacy.id)).data["verified"] is True
 
 
 @pytest.mark.asyncio
