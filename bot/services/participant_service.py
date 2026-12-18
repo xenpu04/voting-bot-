@@ -85,54 +85,33 @@ class ParticipantService:
         # entry name. The combined string is assessed but never stored as the
         # participant's public name.
         moderation_input = (identity_text or name).strip()
-        name_filter = getattr(self.moderation, "name_filter", None)
-        severe_match = (
-            name_filter.severe_name_match(moderation_input)
-            if name_filter is not None and hasattr(name_filter, "severe_name_match")
-            else (
-                name_filter.permanent_ban_match(moderation_input)
-                if name_filter is not None and hasattr(name_filter, "permanent_ban_match")
-                else None
-            )
-        )
-
+        # Every participant submission must pass through the AI-first
+        # moderation pipeline. Deterministic local rules are evaluated inside
+        # that pipeline as safety vetoes, never as an offline approval path.
         severe_category = None
-        model_reason = ""
-        retry_pending = False
+        outcome, model_reason = await self.moderation.evaluate(moderation_input)
+        retry_pending = (
+            outcome == ModerationOutcome.MANUAL_REVIEW
+            and self._is_retryable_moderation_reason(model_reason)
+        )
         reason = "The display name did not meet the bot's naming rules."
-        if severe_match:
-            severe_category = (
-                name_filter.category_for_match(severe_match)
-                if hasattr(name_filter, "category_for_match")
-                else "High-risk prohibited-activity category"
-            )
-            outcome = ModerationOutcome.SEVERE_REJECT
+        if outcome in (ModerationOutcome.SEVERE_REJECT, ModerationOutcome.PERMANENT_BAN):
+            severe_category = str(model_reason or "High-confidence prohibited-activity category")
             status = "severe_rejected"
             reason = "A high-risk prohibited display-name category was detected."
         else:
-            outcome, model_reason = await self.moderation.evaluate(moderation_input)
-            retry_pending = (
-                outcome == ModerationOutcome.MANUAL_REVIEW
-                and self._is_retryable_moderation_reason(model_reason)
-            )
-            if outcome in (ModerationOutcome.SEVERE_REJECT, ModerationOutcome.PERMANENT_BAN):
-                severe_category = "High-confidence prohibited-activity category (AI moderation)"
-                status = "severe_rejected"
-                reason = "A high-risk prohibited display-name category was detected."
+            status_map = {
+                ModerationOutcome.APPROVE: "approved",
+                ModerationOutcome.REJECT: "rejected",
+                ModerationOutcome.MANUAL_REVIEW: "pending_review",
+            }
+            status = status_map[outcome]
+            if outcome == ModerationOutcome.REJECT:
+                reason = "This name contains language that is not allowed."
+            elif outcome == ModerationOutcome.MANUAL_REVIEW:
+                reason = "This name needs an additional AI safety review."
             else:
-                status_map = {
-                    ModerationOutcome.APPROVE: "approved",
-                    ModerationOutcome.REJECT: "rejected",
-                    ModerationOutcome.MANUAL_REVIEW: "pending_review",
-                }
-                status = status_map[outcome]
-                if outcome == ModerationOutcome.REJECT:
-                    reason = "This name contains language that is not allowed."
-                elif outcome == ModerationOutcome.MANUAL_REVIEW:
-                    reason = "This name needs an additional safety review."
-                else:
-                    reason = "Name approved."
-
+                reason = "Name approved."
         record_status = "rejected" if status == "severe_rejected" else status
         rec = await self.records.save(
             "PARTICIPANT",
