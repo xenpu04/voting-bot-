@@ -706,6 +706,7 @@ async def start_wizard(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user is None:
         return
 
+    clear_awaiting_states(context.user_data)
     context.user_data.pop("gw_pending_create", None)
     context.user_data.pop("gw_pending_host_channel_id", None)
     context.user_data.pop("gw_channel_session", None)
