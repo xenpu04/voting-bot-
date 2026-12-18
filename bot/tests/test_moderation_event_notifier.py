@@ -132,3 +132,39 @@ async def test_manual_review_deduplicates_host_when_host_is_main_owner():
     assert len(bot.messages) == 1
     assert bot.messages[0]["chat_id"] == 12345
     assert bot.messages[0]["reply_markup"] is not None
+
+
+@pytest.mark.asyncio
+async def test_manual_review_destinations_are_scoped_to_each_giveaway_host():
+    bot = FakeBot()
+    notifier = ModerationEventNotifier(bot=bot, owner_id=999, log_chat_id=None)
+    user = SimpleNamespace(
+        id=777005, first_name="Candidate", last_name="", username=None, language_code=None
+    )
+
+    await notifier.notify_name_manual_review(
+        user=user,
+        giveaway_id="giveaway-one",
+        giveaway_title="First Giveaway",
+        submitted_name="First Candidate",
+        participant_id="participant-one",
+        category="Ambiguous result",
+        host_id=111,
+    )
+    await notifier.notify_name_manual_review(
+        user=user,
+        giveaway_id="giveaway-two",
+        giveaway_title="Second Giveaway",
+        submitted_name="Second Candidate",
+        participant_id="participant-two",
+        category="Ambiguous result",
+        host_id=222,
+    )
+
+    assert [row["chat_id"] for row in bot.messages] == [999, 111, 999, 222]
+    assert "First Giveaway" in bot.messages[0]["text"]
+    assert "First Giveaway" in bot.messages[1]["text"]
+    assert "Second Giveaway" in bot.messages[2]["text"]
+    assert "Second Giveaway" in bot.messages[3]["text"]
+    assert "Second Candidate" not in bot.messages[1]["text"]
+    assert "First Candidate" not in bot.messages[3]["text"]

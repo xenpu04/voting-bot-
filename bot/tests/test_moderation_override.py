@@ -200,9 +200,10 @@ async def test_admin_can_override_an_auto_rejected_decision(records, audit):
         pass
     permissions = Permissions(SimpleNamespace(), records)
 
-    async def fake_is_review_admin(giveaway_id, user_id):
-        return user_id == HOST_ID
-    permissions.is_review_admin = fake_is_review_admin
+    permissions.is_owner = lambda user_id: user_id == 999
+    async def fake_is_giveaway_host(giveaway_id, user_id):
+        return giveaway_id == giveaway.id and user_id == HOST_ID
+    permissions.is_giveaway_host = fake_is_giveaway_host
 
     notifications = NotificationService(bot=FakeBot())
     gs = GiveawayService(records, audit)
@@ -324,3 +325,49 @@ async def test_exhausted_ai_retry_sends_final_review_to_host_and_owner(records, 
     updated = await records.get(participant.id)
     assert updated.status == "pending_review"
     assert updated.data["moderation_retry_pending"] is False
+
+
+@pytest.mark.asyncio
+async def test_only_main_owner_or_this_giveaway_host_can_approve_review(records, audit):
+    giveaway = await _make_giveaway(records, audit)
+    ps = ParticipantService(
+        records, audit,
+        FixedModeration(ModerationOutcome.MANUAL_REVIEW, reason="ambiguous"),
+    )
+    rec, status = await ps.register(giveaway.id, PARTICIPANT_TG_ID, "Candidate")
+    assert status == "pending_review"
+
+    permissions = Permissions(SimpleNamespace(), records)
+    permissions.is_owner = lambda user_id: user_id == 999
+    # Simulate another globally granted Bot Admin. They must not be allowed
+    # to decide a campaign's participant-name review.
+    permissions.grant_bot_admin(2)
+
+    notifications = NotificationService(bot=FakeBot())
+    gs = GiveawayService(records, audit)
+    bot = FakeBot()
+    context = FakeContext(
+        {
+            "participant_service": ps,
+            "giveaway_service": gs,
+            "permissions": permissions,
+            "notifications": notifications,
+            "contestant_service": ContestantService(records, gs, ps),
+        },
+        bot,
+        {},
+    )
+
+    # The other campaign host / global Bot Admin is denied.
+    denied_query = FakeQuery("review_ok:" + rec.id, 2, FakeMessage("review card", 2))
+    await moderation_handlers.review_callback(FakeUpdateCb(denied_query, 2), context)
+    unchanged = await records.get(rec.id)
+    assert unchanged.status == "pending_review"
+    assert any("Only authorized" in reply for reply in denied_query.message.replies)
+
+    # The Main Owner can approve the same pending entry.
+    owner_query = FakeQuery("review_ok:" + rec.id, 999, FakeMessage("review card", 999))
+    await moderation_handlers.review_callback(FakeUpdateCb(owner_query, 999), context)
+    approved = await records.get(rec.id)
+    assert approved.status == "approved"
+    assert approved.data["reviewed_by"] == 999

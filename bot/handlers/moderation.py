@@ -44,12 +44,13 @@ async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     giveaway_id = participant.data["giveaway_id"]
 
-    # CRITICAL: verify the clicker is currently an admin of the configured
-    # review chat — never trust that this button was only shown to admins.
-    # Global bot admins may action the owner's centralized moderation queue;
-    # giveaway-local review admins remain authorized as before.
-    is_reviewer = permissions.is_bot_admin(update.effective_user.id) or await permissions.is_review_admin(
-        giveaway_id, update.effective_user.id
+    # Only the Main Owner and this campaign's stored creator may resolve
+    # participant-name moderation. A global Bot Admin or another giveaway's
+    # host is not authorized to review this entry.
+    reviewer_id = int(update.effective_user.id)
+    is_reviewer = (
+        permissions.is_owner(reviewer_id)
+        or await permissions.is_giveaway_host(giveaway_id, reviewer_id)
     )
     if not is_reviewer:
         if query.message is not None and callable(getattr(query.message, "reply_text", None)):
