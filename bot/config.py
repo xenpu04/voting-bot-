@@ -126,6 +126,11 @@ def load_config() -> Config:
         key = _optional(f"GROQ_API_KEY_{i}")
         if key:
             groq_keys.append(key)
+    # Also accept the conventional single-key variable used by common hosts.
+    # Do not add the same credential twice if both names are configured.
+    single_groq_key = _optional("GROQ_API_KEY")
+    if single_groq_key and single_groq_key not in groq_keys:
+        groq_keys.insert(0, single_groq_key)
 
     # Single, pre-configured channel used for both the mandatory
     # subscription gate (spec: "MANDATORY CHANNEL SUBSCRIPTION") and, unless

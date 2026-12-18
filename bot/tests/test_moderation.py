@@ -21,13 +21,15 @@ class FakeAi:
 
 
 @pytest.mark.asyncio
-async def test_local_filter_rejects_before_ai_call(tmp_path):
+async def test_local_filter_remains_a_veto_but_ai_is_still_called(tmp_path):
     path = tmp_path / "blocked.txt"
     path.write_text("badname\n")
     nf = NameFilter(str(path))
-    pipeline = ModerationPipeline(nf, FakeAi(Classification.SAFE))
+    ai = FakeAi(Classification.SAFE)
+    pipeline = ModerationPipeline(nf, ai)
     outcome, _ = await pipeline.evaluate("BadName")
     assert outcome == ModerationOutcome.REJECT
+    assert len(ai.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -95,15 +97,14 @@ async def test_high_confidence_ai_safe_resolves_ambiguous_single_word_rule(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_clear_multiword_promotion_rule_still_rejects_before_ai(tmp_path):
+async def test_clear_local_severe_rule_overrides_ai_safe_but_still_calls_ai(tmp_path):
     path = tmp_path / "severe.txt"
-    path.write_text("drug dealer\n")
-    class NeverCalled:
-        async def classify_name(self, _name):
-            raise AssertionError("clear local severe phrase should short-circuit")
+    path.write_text("red badge service\n")
     nf = NameFilter(str(tmp_path / "blocked.txt"), str(path))
-    outcome, _ = await ModerationPipeline(nf, NeverCalled()).evaluate("drug.dealer")
+    ai = FakeAi(Classification.SAFE)
+    outcome, _ = await ModerationPipeline(nf, ai).evaluate("red.badge.service")
     assert outcome == ModerationOutcome.SEVERE_REJECT
+    assert len(ai.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -177,11 +178,53 @@ async def test_ai_receives_submitted_name_and_detection_context(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_unavailable_ai_uses_only_conservative_plain_name_fallback(tmp_path):
+async def test_unavailable_ai_never_auto_approves_even_plain_names(tmp_path):
     nf = NameFilter(str(tmp_path / "blocked.txt"), str(tmp_path / "severe.txt"))
     ai = FakeAi(Classification.UNCERTAIN, reason="AI moderation not configured")
     pipeline = ModerationPipeline(nf, ai)
-    safe_outcome, _ = await pipeline.evaluate("Rahul Kumar")
-    ambiguous_outcome, _ = await pipeline.evaluate("Some_Name")
-    assert safe_outcome == ModerationOutcome.APPROVE
-    assert ambiguous_outcome == ModerationOutcome.MANUAL_REVIEW
+    plain_outcome, _ = await pipeline.evaluate("Rahul Kumar")
+    unusual_outcome, _ = await pipeline.evaluate("Some_Name")
+    assert plain_outcome == ModerationOutcome.MANUAL_REVIEW
+    assert unusual_outcome == ModerationOutcome.MANUAL_REVIEW
+    assert len(ai.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_ai_is_called_even_for_url_and_high_risk_local_matches(tmp_path):
+    blocked = tmp_path / "blocked.txt"
+    severe = tmp_path / "severe.txt"
+    severe.write_text("red badge service\n", encoding="utf-8")
+    nf = NameFilter(str(blocked), str(severe))
+    ai = FakeAi(Classification.SAFE)
+    pipeline = ModerationPipeline(nf, ai)
+
+    url_outcome, _ = await pipeline.evaluate("example.com")
+    severe_outcome, _ = await pipeline.evaluate("red badge service")
+
+    assert url_outcome == ModerationOutcome.REJECT
+    assert severe_outcome == ModerationOutcome.SEVERE_REJECT
+    assert len(ai.calls) == 2
+
+
+def test_ai_detection_variants_include_spacing_confusables_and_unicode_styles(tmp_path):
+    import json
+    nf = NameFilter(str(tmp_path / "blocked.txt"), str(tmp_path / "severe.txt"))
+    context = json.loads(nf.moderation_context("𝖱𝖾𝖽 𝖡𝖺𝖽𝗀𝖾"))
+    field = context["identity_fields"][0]
+    assert field["original"] == "𝖱𝖾𝖽 𝖡𝖺𝖽𝗀𝖾"
+    assert field["normalized"] == "red badge"
+    spaced = nf._ai_detection_variants("a l p h a")
+    confusable = nf._ai_detection_variants("аlphа")
+    assert "alpha" in spaced
+    assert "alpha" in confusable
+
+
+@pytest.mark.asyncio
+async def test_ai_exception_never_offline_approves_a_plain_name(tmp_path):
+    class BrokenAi:
+        async def classify_name(self, _name):
+            raise RuntimeError("provider unavailable")
+
+    nf = NameFilter(str(tmp_path / "blocked.txt"), str(tmp_path / "severe.txt"))
+    outcome, _ = await ModerationPipeline(nf, BrokenAi()).evaluate("Rahul Kumar")
+    assert outcome == ModerationOutcome.MANUAL_REVIEW

@@ -116,6 +116,37 @@ def _normalize_rule_text(text: str) -> str:
     return unicodedata.normalize("NFC", text)
 
 
+def _join_spaced_letter_tokens(text: str) -> str:
+    """Join runs of one-character tokens for detection-only analysis."""
+    tokens = str(text or "").split()
+    output: list[str] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if len(token) == 1 and token.isalnum():
+            run = []
+            while index < len(tokens) and len(tokens[index]) == 1 and tokens[index].isalnum():
+                run.append(tokens[index])
+                index += 1
+            output.append("".join(run) if len(run) >= 2 else run[0])
+            continue
+        output.append(token)
+        index += 1
+    return " ".join(output)
+
+
+_AI_CONFUSABLES = str.maketrans({
+    # Common Cyrillic/Latin and Greek/Latin visual lookalikes. This is
+    # deliberately a detection-only map, never used for displayed names.
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y",
+    "х": "x", "і": "i", "ј": "j", "ѕ": "s", "ӏ": "l", "ԁ": "d",
+    "м": "m", "т": "t", "в": "b", "к": "k", "н": "h", "ԛ": "q",
+    "α": "a", "β": "b", "ε": "e", "ι": "i", "κ": "k", "μ": "m",
+    "ν": "v", "ο": "o", "ρ": "p", "τ": "t", "υ": "y", "χ": "x",
+    "ϲ": "c", "ϳ": "j", "ϵ": "e", "ϐ": "b",
+})
+
+
 def _url_probe(text: str) -> str:
     """Build normalized variants for ordinary, encoded and defanged links.
 
@@ -426,19 +457,64 @@ class NameFilter:
                         return term
         return None
 
+    @staticmethod
+    def _ai_detection_variants(text: str) -> list[str]:
+        """Build bounded adversarial-normalization clues without altering originals."""
+        raw = _strip_invisible(unicodedata.normalize("NFKC", str(text or "")))
+        base = _normalize_rule_text(raw)
+        if not base:
+            return []
+
+        punctuation_joined = re.sub(r"(?<=\\w)[^\\w\\s]+(?=\\w)", "", raw, flags=re.UNICODE)
+        confusable = raw.translate(_AI_CONFUSABLES)
+        leet = raw.translate(_LEET)
+        compact = _compact_alnum(base)
+        candidates: list[str] = []
+        # Keep transforms separate and combined so mixed-script + leetspeak
+        # forms are represented without replacing the authoritative text.
+        candidates.extend([
+            _normalize_rule_text(punctuation_joined),
+            _normalize_rule_text(confusable),
+            _normalize_rule_text(leet),
+            _normalize_rule_text(confusable.translate(_LEET)),
+            _normalize_rule_text(_join_spaced_letter_tokens(raw)),
+            re.sub(r"([a-z])\\1+", r"\\1", base),
+            re.sub(r"([a-z]{3,})\\d+$", r"\\1", base),
+            " ".join(token[::-1] for token in base.split()),
+            compact[::-1] if compact else "",
+            compact,
+        ])
+
+        result: list[str] = []
+        seen = {base}
+        for candidate in candidates:
+            value = _normalize_rule_text(candidate)
+            if value and value not in seen:
+                seen.add(value)
+                result.append(value)
+            if len(result) >= 16:
+                break
+        return result
+
     def moderation_context(self, text: str) -> str:
-        """Give AI the original identity and detection-only normalization hints."""
+        """Give AI original identity fields plus detection-only clues."""
         import json
 
         fields = []
         for original in self._identity_fields(text):
-            variants = self._variants(original)
+            variants = self._ai_detection_variants(original)
             fields.append({
                 "original": original,
-                "normalized": variants[0] if variants else "",
-                "detection_variants": variants[1:],
+                "normalized": _normalize_rule_text(original),
+                "detection_variants": variants,
             })
-        return json.dumps({"identity_fields": fields}, ensure_ascii=False)
+        return json.dumps({
+            "identity_fields": fields,
+            "analysis_guidance": (
+                "Original field values are authoritative. Variants are clues only; "
+                "infer meaning from the original language/script and full context."
+            ),
+        }, ensure_ascii=False)
 
     def severe_name_match(self, name: str) -> str | None:
         """Backward-compatible name for high-confidence entry rejection."""
