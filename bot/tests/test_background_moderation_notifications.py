@@ -29,7 +29,7 @@ class FakeNotifier:
         self.calls = []
 
     async def notify_name_manual_review(self, **kwargs):
-        self.calls.append(kwargs)
+        self.calls.append({**kwargs, "skip_chat_ids": set(kwargs.get("skip_chat_ids", set()))})
         return [100, 200]
 
 
