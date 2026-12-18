@@ -61,6 +61,7 @@ from services.export_service import ExportService
 from services.contestant_service import ContestantService
 from services.channel_moderation_service import ChannelModerationService
 from services.channel_service import ChannelService
+from services.giveaway_host_channel_service import GiveawayHostChannelService
 from services.cleanup_service import CleanupService
 from services.voter_lookup_service import VoterLookupService
 from services.background_tasks import register_jobs
@@ -90,6 +91,8 @@ from handlers.chat_tracking import track_my_chat_member, track_chat_member
 from handlers.giveaway import my_giveaways_cmd
 from handlers.giveaway_wizard import (
     start_wizard, host_channel_selected_callback,
+    start_giveaway_host_channel_input_callback, cancel_giveaway_host_channel_input_callback,
+    handle_giveaway_host_channel_input_text,
     join_channel_same_callback, join_channel_selected_callback,
     giveaway_setup_mode_callback, self_vote_setting_callback, giveaway_skip_callback,
     giveaway_back_callback, giveaway_back_join_channel_callback,
@@ -215,6 +218,7 @@ async def post_init(application: Application) -> None:
         image_moderation=image_moderation, premium_service=premium_service,
     )
     channel_service = ChannelService(bot, records, audit)
+    giveaway_host_channel_service = GiveawayHostChannelService(bot, records, audit)
     cleanup_service = CleanupService(records)
     voter_lookup_service = VoterLookupService(records)
     await creator_sync.start()
@@ -259,6 +263,7 @@ async def post_init(application: Application) -> None:
         "contestant_service": contestant_service,
         "channel_moderation": channel_moderation,
         "channel_service": channel_service,
+        "giveaway_host_channel_service": giveaway_host_channel_service,
         "cleanup_service": cleanup_service,
         "voter_lookup_service": voter_lookup_service,
         "backup_service": backup_service,
@@ -682,6 +687,9 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if context.user_data.get("owner_user_access_pending"):
         if await handle_owner_user_access_text(update, context):
             return
+    if context.user_data.get("awaiting_giveaway_host_channel_input"):
+        if await handle_giveaway_host_channel_input_text(update, context):
+            return
     if context.user_data.get("gw_pending_create"):
         if await handle_giveaway_details_text(update, context):
             return
@@ -816,7 +824,9 @@ def build_application() -> Application:
     app.add_handler(CallbackQueryHandler(remove_channel_start_callback, pattern=r"^ch_remove(:|$)"))
     app.add_handler(CallbackQueryHandler(remove_channel_confirm_callback, pattern=r"^ch_remove_confirm(:|$)"))
     app.add_handler(CallbackQueryHandler(host_channel_selected_callback, pattern=r"^gw_host_pick(:|$)"))
-    app.add_handler(CallbackQueryHandler(join_channel_same_callback, pattern=r"^gw_join_same(:|$)"))
+    app.add_handler(CallbackQueryHandler(start_giveaway_host_channel_input_callback, pattern=r"^gw_host_add(:|$)"))
+    app.add_handler(CallbackQueryHandler(cancel_giveaway_host_channel_input_callback, pattern=r"^gw_host_add_cancel(:|$)"))
+    app.add_handler(CallbackQueryHandler(join_channel_same_callback, pattern=r"^gw_join_default(:|$)"))
     app.add_handler(CallbackQueryHandler(join_channel_selected_callback, pattern=r"^gw_join_pick(:|$)"))
     app.add_handler(CallbackQueryHandler(giveaway_setup_mode_callback, pattern=r"^gw_setup_mode(:|$)"))
     app.add_handler(CallbackQueryHandler(self_vote_setting_callback, pattern=r"^gw_self_vote(:|$)"))
