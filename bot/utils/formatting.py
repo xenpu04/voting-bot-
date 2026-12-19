@@ -342,7 +342,7 @@ CHANNEL_ERROR_MESSAGES = {
     "requester_not_admin": "You must be an admin of that channel yourself to connect it here.",
     "bot_absent": "The bot isn't in that channel yet. Add it as a member first, then try again.",
     "bot_not_admin": "The bot is in the channel but isn't an admin. Promote it to admin, then try again.",
-    "missing_permissions": "The bot is admin but is missing required permissions (post &amp; edit messages). Grant them, then try again.",
+    "missing_permissions": "The bot is admin but is missing required permissions. Giveaway hosting requires Post, Edit and Delete Messages; Force Join only requires its own channel permissions. Grant the missing right(s), then try again.",
     "already_connected_self": "That channel is already connected to your account.",
     "already_connected_other": "That channel is already connected to a different account.",
 }
@@ -405,7 +405,8 @@ def giveaway_host_channel_empty_text() -> str:
     return (
         f"{heading('📢', 'CONNECT A GIVEAWAY CHANNEL')}\n\n"
         "Connect the channel where you want to publish this giveaway. "
-        "The bot and your Telegram account must both be administrators there.\n\n"
+        "The bot and your Telegram account must both be administrators there. "
+        "The bot needs Post, Edit and Delete Messages rights so the live leaderboard can stay at the bottom.\n\n"
         "<b>Force Join settings will remain separate and unchanged.</b>"
     )
 
@@ -414,8 +415,8 @@ def giveaway_host_channel_input_text() -> str:
     return (
         f"{heading('🔗', 'ADD HOSTING CHANNEL')}\n\n"
         "Send the channel's @username or public t.me link.\n\n"
-        "First add the bot to that channel as an administrator with posting "
-        "and editing permissions. Your Telegram account must also be an administrator."
+        "First add the bot to that channel as an administrator with Post, Edit and Delete Messages permissions. "
+        "Your Telegram account must also be an administrator."
     )
 
 
