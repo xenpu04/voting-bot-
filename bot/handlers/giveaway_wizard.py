@@ -23,7 +23,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from config import CONFIG
-from services.giveaway_service import GiveawayService
+from services.giveaway_service import GiveawayService, ActiveGiveawayConflict
 from services.channel_service import ChannelError
 from security.callbacks import decode
 from utils.formatting import (
@@ -37,7 +37,7 @@ from utils.keyboards import (
     giveaway_host_channel_picker_keyboard, giveaway_host_channel_input_keyboard,
     join_channel_picker_keyboard, multi_vote_mode_keyboard,
     giveaway_setup_mode_keyboard, giveaway_step_keyboard, back_home,
-    self_vote_mode_keyboard,
+    self_vote_mode_keyboard, giveaway_announcement_keyboard,
 )
 
 logger = logging.getLogger("giveaway_wizard")
@@ -656,6 +656,19 @@ async def _create_giveaway_from_pending(
                 "creation_key": pending["creation_key"],
             },
         )
+    except ActiveGiveawayConflict as exc:
+        # Storage performs this check and insert under one lock, so two
+        # near-simultaneous wizard submissions cannot both win.
+        pending["step"] = "self_voting" if pending.get("creation_mode") == "full" else "voting"
+        await query.answer("This channel already has an active giveaway.", show_alert=True)
+        await query.message.reply_text(
+            "⚠️ <b>CHANNEL ALREADY IN USE</b>\n\n"
+            f"An active giveaway (<code>{esc(exc.giveaway_id)}</code>) already exists in this channel. "
+            "End it from Manage Giveaways before creating another one. "
+            "Your current setup is preserved; you can retry after the existing giveaway ends.",
+            parse_mode="HTML",
+        )
+        return
     except Exception:
         # Keep the same creation key and filled-in values. A retry cannot
         # create a duplicate even when storage succeeded before an audit
@@ -695,6 +708,49 @@ async def _create_giveaway_from_pending(
             logger.warning("Creator projection queue unavailable; giveaway remains in bot storage")
 
     join_url = f"https://t.me/{bot_username}?start={rec.id}"
+
+    # Restore the historical public announcement in the selected hosting
+    # channel. Claim the delivery before sending so a repeated callback or
+    # a retry after a storage/audit error cannot post the same announcement
+    # twice under normal operation.
+    announcement_status = str(rec.data.get("announcement_status") or "pending").lower()
+    if announcement_status == "pending":
+        try:
+            await giveaway_service.mark_announcement_sending(rec.id)
+            announcement_lines = [
+                f"{heading('🎉', 'NEW GIVEAWAY STARTED')}",
+                f"<b>{esc(rec.data.get('title') or 'Giveaway')}</b>",
+            ]
+            description = str(rec.data.get("description") or "").strip()
+            if description:
+                announcement_lines.append(esc(description))
+            announcement_lines.extend([
+                f"🎁 Prize · <b>{esc(rec.data.get('prize') or 'Not specified')}</b>",
+                f"🏆 Winners · <b>{int(rec.data.get('max_winners', 1))}</b>",
+                f"⏳ Ends · <b>{esc(fmt_time(rec.data.get('end_time'))) if rec.data.get('end_time') else 'Manual · host ends from dashboard'}</b>",
+                "",
+                "Tap below to enter the giveaway.",
+            ])
+            announcement = await context.bot.send_message(
+                chat_id=pending["channel_id"],
+                text="\n\n".join(announcement_lines),
+                parse_mode="HTML",
+                reply_markup=giveaway_announcement_keyboard(join_url),
+            )
+            await giveaway_service.mark_announcement_sent(rec.id, announcement.message_id)
+            announcement_status = "sent"
+        except Exception as exc:
+            logger.exception("Could not publish announcement for giveaway %s", rec.id)
+            try:
+                await giveaway_service.mark_announcement_failed(rec.id, type(exc).__name__)
+            except Exception:
+                logger.exception("Could not persist failed announcement status for giveaway %s", rec.id)
+            announcement_status = "failed"
+    elif announcement_status == "sending":
+        # A prior process may have stopped between Telegram accepting the
+        # post and persisting its message id. Do not blindly duplicate it.
+        logger.warning("Giveaway %s has an uncertain in-flight announcement state", rec.id)
+
     end_time = rec.data.get("end_time")
     end_label = esc(fmt_time(end_time)) if end_time else "Manual · host ends from dashboard"
     mode_text = "ON · one vote per contestant" if multi_vote_enabled else "OFF · one total vote per giveaway"
@@ -709,6 +765,11 @@ async def _create_giveaway_from_pending(
         f"🔗 {join_url}</blockquote>\n\n"
         "Share this link with participants. Entries and voting are handled by the bot.\n"
         + ("You can end this giveaway manually from Manage Giveaways." if not end_time else "")
+        + (
+            "\n\n✅ Announcement posted in the hosting channel."
+            if announcement_status == "sent"
+            else "\n\n⚠️ The giveaway was saved, but its channel announcement was not confirmed. Share the entry link above manually and check the hosting channel before reposting."
+        )
     )
     await query.answer("Giveaway created.")
     await query.message.reply_text(

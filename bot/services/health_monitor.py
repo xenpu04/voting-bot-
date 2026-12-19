@@ -1,5 +1,6 @@
 """Dependency-light Linux/container health checks and deduplicated owner alerts."""
 from __future__ import annotations
+
 import os
 import shutil
 import time
@@ -8,16 +9,48 @@ from typing import Any
 
 
 def _memory_percent() -> float | None:
+    """Return this container's cgroup memory use, never host-wide /proc/meminfo."""
+    candidates = (
+        ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.max"),
+        (
+            "/sys/fs/cgroup/memory/memory.usage_in_bytes",
+            "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+        ),
+    )
+    for usage_path, limit_path in candidates:
+        try:
+            usage_raw = Path(usage_path).read_text(encoding="ascii").strip()
+            limit_raw = Path(limit_path).read_text(encoding="ascii").strip()
+            if limit_raw.lower() == "max":
+                continue
+            usage, limit = int(usage_raw), int(limit_raw)
+            # cgroup v1 uses a very large sentinel when no memory limit exists.
+            if usage < 0 or limit <= 0 or limit >= (1 << 60):
+                continue
+            return round(min(100.0, max(0.0, usage / limit * 100)), 1)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _cpu_pressure_percent() -> float | None:
+    """Read cgroup CPU PSI (avg10); /proc/loadavg is host-wide in containers."""
     try:
-        values: dict[str, int] = {}
-        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
-            key, value = line.split(":", 1)
-            if key in {"MemTotal", "MemAvailable"}:
-                values[key] = int(value.strip().split()[0])
-        total, available = values["MemTotal"], values["MemAvailable"]
-        return round((1 - available / total) * 100, 1) if total else None
-    except (OSError, ValueError, KeyError):
+        content = Path("/sys/fs/cgroup/cpu.pressure").read_text(encoding="ascii")
+    except OSError:
         return None
+
+    for line in content.splitlines():
+        parts = line.split()
+        if not parts or parts[0] != "some":
+            continue
+        for item in parts[1:]:
+            if item.startswith("avg10="):
+                try:
+                    return round(min(100.0, max(0.0, float(item.split("=", 1)[1]))), 2)
+                except ValueError:
+                    return None
+    return None
 
 
 def effective_cpu_capacity() -> float:
@@ -49,6 +82,8 @@ def effective_cpu_capacity() -> float:
 
 def collect_metrics(path: str = ".") -> dict[str, Any]:
     disk = shutil.disk_usage(path)
+    # Keep host load averages for diagnostic display only. They are NOT used
+    # for container alerts because /proc/loadavg is shared with the host.
     load_1m = load_5m = None
     try:
         averages = os.getloadavg()
@@ -58,11 +93,11 @@ def collect_metrics(path: str = ".") -> dict[str, Any]:
         pass
     cpu_count = os.cpu_count() or 1
     cpu_capacity = effective_cpu_capacity()
-    memory_pct = _memory_percent()
     load_1m_per_core = round(load_1m / cpu_capacity, 2) if load_1m is not None else None
     load_5m_per_core = round(load_5m / cpu_capacity, 2) if load_5m is not None else None
     return {
-        "memory_percent": memory_pct,
+        "memory_percent": _memory_percent(),
+        "cpu_pressure_percent": _cpu_pressure_percent(),
         "disk_percent": round(disk.used / disk.total * 100, 1) if disk.total else 0.0,
         "disk_free_bytes": disk.free,
         "load_1m": load_1m, "load_5m": load_5m,
@@ -76,14 +111,15 @@ def collect_metrics(path: str = ".") -> dict[str, Any]:
 class HealthMonitorService:
     def __init__(
         self, bot: Any, owner_id: int, *, memory_threshold: float = 90.0,
-        disk_threshold: float = 90.0, load_per_core_threshold: float = 1.5,
+        disk_threshold: float = 90.0, cpu_pressure_percent_threshold: float = 20.0,
+        load_per_core_threshold: float | None = None,
         alert_cooldown_seconds: int = 1800, path: str = ".",
     ):
         self.bot = bot
         self.owner_id = owner_id
         self.memory_threshold = memory_threshold
         self.disk_threshold = disk_threshold
-        self.load_threshold = load_per_core_threshold
+        self.cpu_pressure_threshold = cpu_pressure_percent_threshold
         self.cooldown = alert_cooldown_seconds
         self.path = path
         self._last_alert: dict[str, float] = {}
@@ -96,9 +132,9 @@ class HealthMonitorService:
             alerts.append("memory")
         if metrics["disk_percent"] >= self.disk_threshold:
             alerts.append("disk")
-        # Five-minute average prevents one transient load spike from paging Owner.
-        if metrics["load_per_core"] is not None and metrics["load_per_core"] >= self.load_threshold:
-            alerts.append("load")
+        pressure = metrics["cpu_pressure_percent"]
+        if pressure is not None and pressure >= self.cpu_pressure_threshold:
+            alerts.append("cpu_pressure")
         metrics["alerts"] = alerts
         return metrics
 
@@ -106,25 +142,36 @@ class HealthMonitorService:
         metrics = self.snapshot()
         now = time.time()
         active_alerts = set(metrics["alerts"])
-        for key in ("memory", "disk", "load"):
+        for key in ("memory", "disk", "cpu_pressure"):
             if key not in active_alerts:
                 self._high_samples[key] = 0
+        value_keys = {
+            "memory": "memory_percent",
+            "disk": "disk_percent",
+            "cpu_pressure": "cpu_pressure_percent",
+        }
+        thresholds = {
+            "memory": self.memory_threshold,
+            "disk": self.disk_threshold,
+            "cpu_pressure": self.cpu_pressure_threshold,
+        }
         for key in metrics["alerts"]:
-            if key == "load":
+            if key == "cpu_pressure":
                 self._high_samples[key] = self._high_samples.get(key, 0) + 1
                 if self._high_samples[key] < 2:
                     continue
             if now - self._last_alert.get(key, 0) < self.cooldown:
                 continue
             self._last_alert[key] = now
-            value = metrics.get({"memory": "memory_percent", "disk": "disk_percent", "load": "load_per_core"}[key])
-            threshold = {"memory": self.memory_threshold, "disk": self.disk_threshold, "load": self.load_threshold}[key]
-            measure = f"{value}%" if key in {"memory", "disk"} else str(value)
-            limit = f"{threshold}%" if key in {"memory", "disk"} else str(threshold)
+            value = metrics.get(value_keys[key])
+            threshold = thresholds[key]
+            measure = f"{value}%" if key in {"memory", "disk", "cpu_pressure"} else str(value)
+            limit = f"{threshold}%" if key in {"memory", "disk", "cpu_pressure"} else str(threshold)
+            label = "CPU PRESSURE" if key == "cpu_pressure" else key.upper()
             try:
                 await self.bot.send_message(
                     chat_id=self.owner_id,
-                    text=f"⚠️ ZEVIX VPS health warning: {key.upper()} metric is {measure} (configured threshold {limit}). Check /admin health and VPS metrics.",
+                    text=f"⚠️ ZEVIX VPS health warning: {label} metric is {measure} (configured threshold {limit}). Check /admin health and container metrics.",
                 )
             except Exception:
                 pass

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from config import CONFIG
-from services.giveaway_service import GiveawayService
+from services.giveaway_service import GiveawayService, ActiveGiveawayConflict
 from handlers import giveaway_wizard as wizard
 from security.callbacks import encode
 
@@ -55,8 +55,16 @@ class FakeCallbackUpdate:
 
 class FakeBot:
     username = "TestVoteBot"
+
+    def __init__(self):
+        self.sent = []
+
     async def get_chat(self, chat_id):
         raise RuntimeError("No Telegram API in unit test")
+
+    async def send_message(self, **kwargs):
+        self.sent.append(kwargs)
+        return SimpleNamespace(message_id=len(self.sent) + 500)
 
 
 class FakeHostChannelService:
@@ -296,6 +304,14 @@ async def test_quick_link_creates_manual_giveaway_without_details(records, audit
     reply_text = choose.callback_query.message.replies[-1][0]
     assert f"https://t.me/TestVoteBot?start={rec.id}" in reply_text
     assert "Manual" in reply_text
+    assert len(context.bot.sent) == 1
+    announcement = context.bot.sent[0]
+    assert announcement["chat_id"] == -100777
+    assert "Tap below to enter the giveaway." in announcement["text"]
+    assert f"https://t.me/TestVoteBot?start={rec.id}" in announcement["reply_markup"].inline_keyboard[0][0].url
+    stored = await service.get(rec.id)
+    assert stored.data["announcement_status"] == "sent"
+    assert stored.data["announcement_message_id"] == 501
 
 @pytest.mark.asyncio
 async def test_quick_link_can_choose_multi_voting_off_and_back(records, audit):
@@ -390,3 +406,66 @@ async def test_button_from_previous_setup_session_cannot_create_new_giveaway(rec
     assert user_data["gw_pending_create"]["creation_key"] == current["creation_key"]
     assert current["step"] == "setup_mode"
     assert any(alert for _, alert in stale.callback_query.answers)
+
+
+@pytest.mark.asyncio
+async def test_only_one_active_giveaway_per_channel_and_channel_can_be_reused_after_end(records, audit):
+    service = GiveawayService(records, audit)
+    first = await service.create_giveaway(
+        HOST_ID, -100777,
+        {"title": "First", "creation_key": "first-session"},
+    )
+
+    with pytest.raises(ActiveGiveawayConflict) as exc:
+        await service.create_giveaway(
+            HOST_ID, -100777,
+            {"title": "Second", "creation_key": "second-session"},
+        )
+    assert exc.value.giveaway_id == first.id
+    assert len(await service.list_active()) == 1
+
+    ended = await service.end_giveaway(first.id, HOST_ID, "host_ended")
+    assert ended is not None
+    second = await service.create_giveaway(
+        HOST_ID, -100777,
+        {"title": "Second", "creation_key": "second-session"},
+    )
+    assert second.id != first.id
+    assert len(await service.list_active()) == 1
+
+
+@pytest.mark.asyncio
+async def test_active_channel_guard_is_atomic_for_concurrent_creations(records, audit):
+    import asyncio
+
+    service = GiveawayService(records, audit)
+
+    async def create(index):
+        return await service.create_giveaway(
+            HOST_ID, -100777,
+            {"title": f"Concurrent {index}", "creation_key": f"concurrent-{index}"},
+        )
+
+    results = await asyncio.gather(*(create(i) for i in range(12)), return_exceptions=True)
+    created = [item for item in results if not isinstance(item, Exception)]
+    conflicts = [item for item in results if isinstance(item, ActiveGiveawayConflict)]
+    assert len(created) == 1
+    assert len(conflicts) == 11
+    assert len(await service.list_active()) == 1
+
+
+@pytest.mark.asyncio
+async def test_channel_guard_detects_legacy_active_giveaway_records(records, audit):
+    legacy = await records.save(
+        "GIVEAWAY",
+        {"host_id": HOST_ID, "channel_id": -100777, "state": "ACTIVE"},
+        status="active",
+    )
+    service = GiveawayService(records, audit)
+
+    with pytest.raises(ActiveGiveawayConflict) as exc:
+        await service.create_giveaway(
+            HOST_ID, -100777,
+            {"title": "Must not duplicate", "creation_key": "legacy-conflict"},
+        )
+    assert exc.value.giveaway_id == legacy.id

@@ -519,6 +519,56 @@ class TelegramStorage:
             self._queue_write(rec)
             return rec, True
 
+    async def save_giveaway_if_channel_available(
+        self, data: dict[str, Any], status: str = "ACTIVE",
+    ) -> tuple[Record, bool, bool]:
+        """
+        Atomically create a giveaway only when its destination has no active one.
+
+        The same creation_key always returns its original record (safe retry).
+        Otherwise, an active campaign on the same channel is returned as a
+        conflict. The scan intentionally checks legacy ACTIVE records too,
+        which may not have any newer index fields.
+        """
+        channel_id = data.get("channel_id")
+        creation_key = str(data.get("creation_key") or "").strip()
+        active_states = {"ACTIVE", "RUNNING", "OPEN"}
+
+        async with self._lock:
+            giveaway_ids = self._by_type.get("GIVEAWAY", set())
+
+            # Idempotency takes precedence over channel conflict. A retried
+            # wizard must receive the record it already committed.
+            if creation_key:
+                for rid in giveaway_ids:
+                    existing = self._by_id[rid]
+                    if str(existing.data.get("creation_key") or "") == creation_key:
+                        return existing, False, False
+
+            # Check both status and data state for old/new record formats.
+            for rid in giveaway_ids:
+                existing = self._by_id[rid]
+                record_status = str(existing.status or "").upper()
+                record_state = str(existing.data.get("state") or existing.status or "").upper()
+                if (
+                    existing.data.get("channel_id") == channel_id
+                    and record_status in active_states
+                    and record_state in active_states
+                ):
+                    return existing, False, True
+
+            rid = new_id("giveaway")
+            rec = Record(type="GIVEAWAY", id=rid, version=1, status=status, data=data)
+            self._index_record(rec)
+            try:
+                await asyncio.to_thread(self._persist_snapshot)
+            except Exception:
+                self._remove_record_indexes(rec)
+                self._by_id.pop(rid, None)
+                raise
+            self._queue_write(rec)
+            return rec, True, False
+
     async def list_records(self, type_: str, status: str | None = None) -> list[Record]:
         ids = self._by_type.get(type_, set())
         recs = [self._by_id[i] for i in ids]

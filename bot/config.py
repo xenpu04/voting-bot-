@@ -60,6 +60,7 @@ class Config:
     health_memory_percent_threshold: float
     health_disk_percent_threshold: float
     health_load_per_core_threshold: float
+    health_cpu_pressure_percent_threshold: float
     health_alert_cooldown_seconds: int
     payment_provider: str
     payment_api_key: str
@@ -224,6 +225,7 @@ def load_config() -> Config:
         health_memory_percent_threshold=_env_float("HEALTH_MEMORY_PERCENT_THRESHOLD", 90.0, minimum=0.0),
         health_disk_percent_threshold=_env_float("HEALTH_DISK_PERCENT_THRESHOLD", 90.0, minimum=0.0),
         health_load_per_core_threshold=_env_float("HEALTH_LOAD_PER_CORE_THRESHOLD", 1.5, minimum=0.0),
+        health_cpu_pressure_percent_threshold=_env_float("HEALTH_CPU_PRESSURE_PERCENT_THRESHOLD", 20.0, minimum=0.0),
         health_alert_cooldown_seconds=_env_int("HEALTH_ALERT_COOLDOWN_SECONDS", 1800, minimum=300),
         payment_provider=_optional("PAYMENT_PROVIDER", "MANUAL"),
         payment_api_key=_optional("PAYMENT_API_KEY"),
