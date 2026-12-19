@@ -20,9 +20,18 @@ from services.channel_service import (
 
 
 class GiveawayHostChannelService(ChannelService):
-    """Per-host giveaway destinations, isolated from Force Join channels."""
+    """Per-host giveaway destinations, isolated from Force Join channels.
+
+    The live leaderboard is moved to the bottom after a new approved entry.
+    That requires permission to delete the previous bot-authored board;
+    Force Join channels do not need this permission.
+    """
 
     RECORD_TYPE = "GIVEAWAY_HOST_CHANNEL"
+    required_bot_permissions = (
+        *ChannelService.required_bot_permissions,
+        "can_delete_messages",
+    )
 
     async def add_channel(self, owner_id: int, raw_ref: str):
         ref = _normalize_channel_ref(raw_ref)
