@@ -106,7 +106,7 @@ async def test_participant_can_view_standings_and_voters_privately(records, audi
     standings = _FakeQuery(encode("p_lb", own.id, "1"), 101)
     await participant_handlers.participant_leaderboard_callback(_FakeUpdate(standings, 101), context)
     assert "Test Cup" in standings.edited_text
-    assert "1 vote(s) behind #1" in standings.edited_text
+    assert "<b>1</b> vote(s) behind #1" in standings.edited_text
 
     voters = _FakeQuery(encode("p_voters", own.id, rival.id, "1"), 101)
     await participant_handlers.participant_voters_callback(_FakeUpdate(voters, 101), context)
