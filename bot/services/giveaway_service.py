@@ -18,6 +18,10 @@ class ActiveGiveawayConflict(Exception):
         super().__init__(f"Channel already has active giveaway {self.giveaway_id}")
 
 
+class HostChannelOwnershipConflict(Exception):
+    """The selected hosting-channel owner does not match the giveaway host."""
+
+
 class GiveawayService:
     def __init__(self, records: RecordManager, audit: AuditService):
         self.records = records
@@ -35,8 +39,15 @@ class GiveawayService:
         that was a participant-photo-submission feature, removed from the
         product entirely (see the deleted handlers/image_protection.py).
         """
+        channel_owner_id = int(config.get("hosting_channel_owner_id") or host_id)
+        if channel_owner_id != int(host_id):
+            raise HostChannelOwnershipConflict(
+                "The selected hosting channel belongs to a different host."
+            )
+
         data = {
-            "host_id": host_id,
+            "host_id": int(host_id),
+            "channel_owner_id": channel_owner_id,
             "channel_id": channel_id,
             "hosting_channel_record_id": config.get("hosting_channel_record_id"),
             "title": config.get("title", "Untitled Giveaway"),
@@ -149,6 +160,49 @@ class GiveawayService:
 
     async def list_by_host(self, host_id: int):
         return await self.records.find("GIVEAWAY", host_id=host_id)
+
+    async def active_host_channel_ownership_conflicts(self):
+        """Audit active campaigns against the owner of their saved host-channel record.
+
+        This is read-only. Missing or mismatched legacy links are reported so
+        the Owner can resolve them without silently moving campaigns or votes.
+        """
+        conflicts = []
+        for campaign in await self.list_active():
+            host_id = int(campaign.data.get("host_id") or 0)
+            channel_id = campaign.data.get("channel_id")
+            record_id = campaign.data.get("hosting_channel_record_id")
+            channel_record = await self.records.get(str(record_id)) if record_id else None
+            channel_owner_id = None
+            reason = None
+
+            if channel_record is None:
+                reason = "missing_hosting_channel_record"
+            elif channel_record.type != "GIVEAWAY_HOST_CHANNEL" or channel_record.status != "active":
+                reason = "invalid_hosting_channel_record"
+            else:
+                channel_owner_id = int(channel_record.data.get("owner_id") or 0)
+                record_chat_id = channel_record.data.get("chat_id")
+                if channel_owner_id != host_id:
+                    reason = "host_owner_mismatch"
+                elif str(record_chat_id).strip() != str(channel_id).strip():
+                    reason = "hosting_channel_mismatch"
+                else:
+                    saved_owner_id = campaign.data.get("channel_owner_id")
+                    if saved_owner_id not in (None, "") and int(saved_owner_id) != channel_owner_id:
+                        reason = "owner_snapshot_mismatch"
+
+            if reason:
+                conflicts.append({
+                    "giveaway_id": campaign.id,
+                    "host_id": host_id,
+                    "channel_id": channel_id,
+                    "channel_record_id": str(record_id) if record_id else None,
+                    "channel_owner_id": channel_owner_id,
+                    "reason": reason,
+                    "title": campaign.data.get("title") or "Giveaway",
+                })
+        return conflicts
 
     async def active_channel_conflicts(self):
         """Return channels with multiple active giveaways without mutating them.

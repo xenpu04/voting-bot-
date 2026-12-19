@@ -138,3 +138,33 @@ async def test_different_hosts_get_only_channels_they_administer(host_channels):
 
     assert [item.id for item in await host_channels.list_for_owner(OWNER)] == [alpha.id]
     assert [item.id for item in await host_channels.list_for_owner(OTHER)] == [beta.id]
+
+
+@pytest.mark.asyncio
+async def test_hosting_channel_cannot_be_shared_with_a_second_telegram_admin(host_channels, records):
+    first = await host_channels.add_channel(OWNER, "@alpha_hosting")
+    host_channels.bot.members[(-100111, OTHER)] = FakeMember("administrator")
+
+    with pytest.raises(ChannelError) as exc:
+        await host_channels.add_channel(OTHER, "@alpha_hosting")
+
+    assert exc.value.code == "already_connected_other"
+    saved = await records.get(first.id)
+    assert saved.data["owner_id"] == OWNER
+    assert OTHER not in (saved.data.get("admin_ids") or [])
+    assert await host_channels.get_owned(first.id, OTHER) is None
+    assert await host_channels.list_for_owner(OTHER) == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_admin_ids_do_not_grant_giveaway_hosting_ownership(host_channels, records):
+    record = await records.save(
+        "GIVEAWAY_HOST_CHANNEL",
+        {"owner_id": OWNER, "admin_ids": [OTHER], "chat_id": -100111, "title": "Alpha Hosting"},
+        status="active",
+    )
+    host_channels.bot.members[(-100111, OTHER)] = FakeMember("administrator")
+
+    assert await host_channels.get_owned(record.id, OTHER) is None
+    assert await host_channels.list_for_owner(OTHER) == []
+    assert [item.id for item in await host_channels.list_for_owner(OWNER)] == [record.id]
