@@ -268,6 +268,27 @@ async def test_new_participant_moves_leaderboard_to_bottom_and_deletes_old_post(
 
 
 @pytest.mark.asyncio
+async def test_message_not_modified_does_not_create_another_leaderboard_post(records, audit):
+    giveaway, ps, cs, participant = await _setup(records, audit)
+
+    class NotModifiedBot(FakeBot):
+        async def edit_message_text(self, chat_id, message_id, text, parse_mode=None):
+            raise TelegramError("Message is not modified")
+
+    bot = NotModifiedBot()
+    assert await cs.publish_if_needed(bot, giveaway.id, participant.id)
+    board_id = (await records.get(giveaway.id)).data["live_leaderboard_message_id"]
+    posts_before = len(_leaderboard_posts(bot))
+
+    assert await cs.refresh_live_leaderboard(bot, giveaway.id)
+
+    latest = await records.get(giveaway.id)
+    assert len(_leaderboard_posts(bot)) == posts_before
+    assert latest.data["live_leaderboard_message_id"] == board_id
+    assert latest.data["live_leaderboard_message_ids"] == [board_id]
+
+
+@pytest.mark.asyncio
 async def test_vote_refresh_retries_cleanup_of_older_tracked_leaderboards(records, audit):
     giveaway, ps, cs, participant = await _setup(records, audit)
     await records.update(
