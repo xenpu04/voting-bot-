@@ -30,10 +30,14 @@ class FakeChat:
 
 
 class FakeMember:
-    def __init__(self, status, can_post_messages=False, can_edit_messages=False):
+    def __init__(
+        self, status, can_post_messages=False, can_edit_messages=False,
+        can_delete_messages=True,
+    ):
         self.status = status
         self.can_post_messages = can_post_messages
         self.can_edit_messages = can_edit_messages
+        self.can_delete_messages = can_delete_messages
 
 
 class FakeChannelBot:
