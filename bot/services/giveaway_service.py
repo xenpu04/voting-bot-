@@ -149,3 +149,22 @@ class GiveawayService:
 
     async def list_by_host(self, host_id: int):
         return await self.records.find("GIVEAWAY", host_id=host_id)
+
+    async def active_channel_conflicts(self):
+        """Return channels with multiple active giveaways without mutating them.
+
+        Existing campaigns are never automatically ended; the Owner can
+        review the channel, hosts and giveaway IDs and decide what to keep.
+        """
+        by_channel: dict[str, list[Any]] = {}
+        for giveaway in await self.list_active():
+            raw_channel_id = giveaway.data.get("channel_id")
+            if raw_channel_id in (None, ""):
+                continue
+            key = str(raw_channel_id).strip()
+            by_channel.setdefault(key, []).append(giveaway)
+        return {
+            channel_id: sorted(items, key=lambda item: item.created_at)
+            for channel_id, items in by_channel.items()
+            if len(items) > 1
+        }

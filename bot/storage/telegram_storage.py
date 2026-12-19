@@ -550,8 +550,14 @@ class TelegramStorage:
                 existing = self._by_id[rid]
                 record_status = str(existing.status or "").upper()
                 record_state = str(existing.data.get("state") or existing.status or "").upper()
+                existing_channel_id = existing.data.get("channel_id")
+                same_channel = (
+                    existing_channel_id is not None
+                    and channel_id is not None
+                    and str(existing_channel_id).strip() == str(channel_id).strip()
+                )
                 if (
-                    existing.data.get("channel_id") == channel_id
+                    same_channel
                     and record_status in active_states
                     and record_state in active_states
                 ):

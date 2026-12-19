@@ -21,10 +21,14 @@ class FakeChat:
 
 
 class FakeMember:
-    def __init__(self, status, can_post_messages=False, can_edit_messages=False):
+    def __init__(
+        self, status, can_post_messages=False, can_edit_messages=False,
+        can_delete_messages=True,
+    ):
         self.status = status
         self.can_post_messages = can_post_messages
         self.can_edit_messages = can_edit_messages
+        self.can_delete_messages = can_delete_messages
 
 
 class FakeTelegramBot:
@@ -93,6 +97,19 @@ async def test_bot_must_be_admin_with_post_and_edit_permissions(host_channels):
     with pytest.raises(ChannelError) as exc:
         await host_channels.add_channel(OWNER, "@alpha_hosting")
     assert exc.value.code == "missing_permissions"
+
+
+@pytest.mark.asyncio
+async def test_giveaway_hosting_requires_delete_permission_for_leaderboard_reposition(host_channels):
+    host_channels.bot.members[(-100111, BOT)] = FakeMember(
+        "administrator", True, True, can_delete_messages=False
+    )
+
+    with pytest.raises(ChannelError) as exc:
+        await host_channels.add_channel(OWNER, "@alpha_hosting")
+
+    assert exc.value.code == "missing_permissions"
+    assert "can_delete_messages" in exc.value.detail
 
 
 @pytest.mark.asyncio

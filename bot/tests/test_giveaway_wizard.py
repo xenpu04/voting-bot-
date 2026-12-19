@@ -469,3 +469,93 @@ async def test_channel_guard_detects_legacy_active_giveaway_records(records, aud
             {"title": "Must not duplicate", "creation_key": "legacy-conflict"},
         )
     assert exc.value.giveaway_id == legacy.id
+
+
+@pytest.mark.asyncio
+async def test_active_channel_guard_normalizes_string_and_integer_chat_ids(records, audit):
+    await records.save(
+        "GIVEAWAY",
+        {"host_id": 900, "channel_id": "-100777", "state": "ACTIVE"},
+        status="active",
+    )
+    service = GiveawayService(records, audit)
+
+    with pytest.raises(ActiveGiveawayConflict):
+        await service.create_giveaway(
+            901, -100777,
+            {"title": "Must be blocked", "creation_key": "normalized-conflict"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_different_hosts_can_run_giveaways_in_different_channels(records, audit):
+    service = GiveawayService(records, audit)
+
+    first = await service.create_giveaway(
+        900, -100111,
+        {"title": "Alpha Giveaway", "creation_key": "alpha-channel"},
+    )
+    second = await service.create_giveaway(
+        901, -100222,
+        {"title": "Beta Giveaway", "creation_key": "beta-channel"},
+    )
+
+    assert first.id != second.id
+    assert first.data["channel_id"] == -100111
+    assert second.data["channel_id"] == -100222
+    assert len(await service.list_active()) == 2
+
+
+@pytest.mark.asyncio
+async def test_active_channel_conflicts_report_without_ending_campaigns(records, audit):
+    service = GiveawayService(records, audit)
+    first = await records.save(
+        "GIVEAWAY",
+        {"host_id": 900, "channel_id": "-100777", "state": "ACTIVE", "title": "Old Alpha"},
+        status="active",
+    )
+    second = await records.save(
+        "GIVEAWAY",
+        {"host_id": 901, "channel_id": -100777, "state": "ACTIVE", "title": "Old Beta"},
+        status="ACTIVE",
+    )
+
+    conflicts = await service.active_channel_conflicts()
+
+    assert list(conflicts) == ["-100777"]
+    assert {item.id for item in conflicts["-100777"]} == {first.id, second.id}
+    assert (await service.get(first.id)).data["state"] == "ACTIVE"
+    assert (await service.get(second.id)).data["state"] == "ACTIVE"
+
+
+@pytest.mark.asyncio
+async def test_force_join_channel_is_never_used_as_hosting_destination():
+    user_data = {}
+    context = FakeContext({"giveaway_service": SimpleNamespace()}, user_data)
+    context.bot_data["premium_service"] = SimpleNamespace(is_active=lambda _uid: _return_true())
+    context.bot_data["channel_service"] = SimpleNamespace(
+        get_owned=lambda _record_id, _uid: _return_record(
+            SimpleNamespace(data={"chat_id": -100888})
+        )
+    )
+    context.bot_data["giveaway_host_channel_service"] = FakeHostChannelService()
+    session_key = "forcejoin-isolated"
+    context.user_data["gw_channel_session"] = session_key
+    context.user_data["gw_channel_session_created_at"] = time.time()
+    context.user_data["gw_pending_host_channel_id"] = "test-host-channel"
+
+    update = FakeCallbackUpdate(encode("gw_join_pick", "force-join-record", session_key), HOST_ID)
+    await wizard.join_channel_selected_callback(update, context)
+
+    pending = context.user_data["gw_pending_create"]
+    assert pending["channel_id"] == -100777
+    assert pending["hosting_channel_record_id"] == "test-host-channel"
+    assert pending["required_channels"] == [-100888]
+
+
+async def _return_true():
+    return True
+
+
+async def _return_record(record):
+    return record

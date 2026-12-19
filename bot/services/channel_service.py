@@ -95,6 +95,10 @@ def _is_linked(rec, user_id: int) -> bool:
 
 
 class ChannelService:
+    # Force Join channels only need membership-gate maintenance. Giveaway
+    # hosting subclasses can require additional rights for their own UI.
+    required_bot_permissions = REQUIRED_BOT_PERMISSIONS
+
     def __init__(self, bot: Bot, records: RecordManager, audit: AuditService):
         self.bot = bot
         self.records = records
@@ -119,7 +123,7 @@ class ChannelService:
         is_admin = member.status in ("administrator", "creator")
         missing: list[str] = []
         if is_admin and member.status == "administrator":
-            for perm in REQUIRED_BOT_PERMISSIONS:
+            for perm in self.required_bot_permissions:
                 if not getattr(member, perm, False):
                     missing.append(perm)
         elif is_admin and member.status == "creator":
