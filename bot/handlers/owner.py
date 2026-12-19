@@ -66,6 +66,7 @@ HELP = (
     "<code>/admin moderation</code> — list channel post-scanning status\n"
     "<code>/admin moderation &lt;bootstrap|chat_id|@handle&gt; on|off</code>\n"
     "<code>/admin channels</code> — check live membership in all known chats (main Owner only)\n"
+    "<code>/admin giveaways</code> — read-only host/channel ownership audit (main Owner only)\n"
     "<code>/admin premiumemoji</code> — turn premium custom emoji on/off\n"
     "<code>/admin rewards</code> — view reward settings (main Owner only)\n"
     "<code>/admin rewards daily &lt;amount|on|off&gt;</code>\n"
@@ -812,6 +813,119 @@ async def handle_owner_user_access_text(update: Update, context: ContextTypes.DE
     return True
 
 
+
+async def _giveaway_inventory(update, context, rest):
+    """Read-only audit of active campaigns and their hosting-channel owners."""
+    message = getattr(update, "effective_message", None) or update.message
+    user = update.effective_user
+    chat = update.effective_chat
+    if user is None or chat is None or message is None:
+        return
+    if chat.type != "private" or int(user.id) != int(CONFIG.owner_id):
+        await message.reply_text("❌ Run the giveaway ownership audit in the main Owner's private chat.")
+        return
+    if rest and rest[0].lower() not in {"audit", "list"}:
+        await message.reply_text("Usage: <code>/admin giveaways</code> — this report is read-only.", parse_mode="HTML")
+        return
+
+    giveaway_service = context.bot_data.get("giveaway_service")
+    records = context.bot_data.get("records")
+    if giveaway_service is None or records is None:
+        await message.reply_text("❌ Giveaway storage is not ready.")
+        return
+
+    active = await giveaway_service.list_active()
+    if not active:
+        await message.reply_text("✅ No active giveaways are stored.")
+        return
+
+    ownership_conflicts = {
+        item["giveaway_id"]: item
+        for item in await giveaway_service.active_host_channel_ownership_conflicts()
+    }
+    channel_conflicts = await giveaway_service.active_channel_conflicts()
+    active.sort(key=lambda item: (str(item.data.get("channel_id") or ""), item.created_at))
+
+    lines = [
+        "🧾 <b>ACTIVE GIVEAWAY OWNERSHIP AUDIT</b>",
+        f"Active campaigns: <b>{len(active)}</b>",
+        "Read-only report: no campaign, participant or vote was changed.",
+        "",
+    ]
+    for campaign in active:
+        data = campaign.data
+        giveaway_id = str(campaign.id)
+        host_id = int(data.get("host_id") or 0)
+        channel_id = data.get("channel_id")
+        channel_record_id = data.get("hosting_channel_record_id")
+        channel_record = await records.get(str(channel_record_id)) if channel_record_id else None
+        channel_owner_id = (
+            int(channel_record.data.get("owner_id") or 0)
+            if channel_record is not None and channel_record.type == "GIVEAWAY_HOST_CHANNEL"
+            else None
+        )
+        participants = await records.find("PARTICIPANT", giveaway_id=giveaway_id)
+        mismatch = ownership_conflicts.get(giveaway_id)
+        ownership_label = (
+            f"⚠️ MISMATCH · record owner {channel_owner_id}"
+            if mismatch and channel_owner_id is not None
+            else "⚠️ UNVERIFIED · host-channel record missing"
+            if mismatch
+            else "✅ MATCH"
+        )
+        lines.extend([
+            f"<b>{esc(data.get('title') or 'Giveaway')}</b>",
+            f"ID: <code>{esc(giveaway_id)}</code>",
+            f"Host: <code>{host_id}</code>",
+            f"Hosting channel: <code>{esc(channel_id)}</code>",
+            f"Channel owner: <code>{esc(channel_owner_id if channel_owner_id is not None else 'not linked')}</code>",
+            f"Ownership: {ownership_label}",
+            f"Participants: <b>{len(participants)}</b>",
+            "",
+        ])
+
+    if channel_conflicts:
+        lines.extend([
+            "⚠️ <b>CHANNEL OVERLAPS</b>",
+            "More than one active campaign is saved for these same destinations:",
+        ])
+        for channel_id, campaigns in sorted(channel_conflicts.items()):
+            ids = ", ".join(str(item.id) for item in campaigns)
+            lines.append(f"• <code>{esc(channel_id)}</code> · {len(campaigns)} campaigns · <code>{esc(ids)}</code>")
+        lines.append("")
+
+    if ownership_conflicts:
+        lines.extend([
+            "⚠️ <b>HOST/OWNER MISMATCHES</b>",
+            "These legacy campaigns do not match the owner stored on their hosting-channel record:",
+        ])
+        for item in ownership_conflicts.values():
+            lines.append(
+                f"• <code>{esc(item['giveaway_id'])}</code> · host "
+                f"<code>{item['host_id']}</code> · channel owner "
+                f"<code>{esc(item['channel_owner_id'] if item['channel_owner_id'] is not None else 'missing')}</code>"
+            )
+        lines.append("")
+
+    lines.append(
+        "No legacy campaign was ended automatically. Ask the listed host to review its giveaway "
+        "and use their normal <code>/end</code> flow only for campaigns they no longer want."
+    )
+    chunk: list[str] = []
+    chunk_size = 0
+    for line in lines:
+        extra = len(line) + (1 if chunk else 0)
+        if chunk and chunk_size + extra > 3500:
+            await message.reply_text("\n".join(chunk), parse_mode="HTML")
+            chunk = [line]
+            chunk_size = len(line)
+        else:
+            chunk.append(line)
+            chunk_size += extra
+    if chunk:
+        await message.reply_text("\n".join(chunk), parse_mode="HTML")
+
+
 async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     permissions: Permissions = context.bot_data["permissions"]
     if not permissions.is_bot_admin(update.effective_user.id):
@@ -830,7 +944,7 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # User bans and Premium entitlements are main-Owner operations only.
     # Other delegated Bot Admins retain the operational tools, not account
     # punishment or entitlement authority.
-    if sub in {"user", "ban", "unban", "premium", "chats", "broadcast"} and not permissions.is_owner(update.effective_user.id):
+    if sub in {"user", "ban", "unban", "premium", "chats", "broadcast", "giveaways"} and not permissions.is_owner(update.effective_user.id):
         await update.message.reply_text("❌ Only the main Owner can use this operation.")
         return
 
@@ -853,6 +967,8 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("❌ Only the main Owner can view the full channel inventory.")
         else:
             await _channels(update, context)
+    elif sub == "giveaways":
+        await _giveaway_inventory(update, context, rest)
     elif sub == "premiumemoji":
         await _premiumemoji(update, context, rest)
     elif sub == "plan":

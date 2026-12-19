@@ -14,7 +14,6 @@ from telegram.error import TelegramError
 from services.channel_service import (
     ChannelError,
     ChannelService,
-    _is_linked,
     _normalize_channel_ref,
 )
 
@@ -74,10 +73,12 @@ class GiveawayHostChannelService(ChannelService):
         )
         if not created:
             if rec.status != "active":
+                # A deliberately disconnected channel may be claimed again.
+                # Reactivation clears stale delegated-admin links.
                 rec = await self.records.update(
                     rec.id,
                     data={
-                        "owner_id": owner_id,
+                        "owner_id": int(owner_id),
                         "admin_ids": [],
                         "title": chat.title or chat.username or str(chat.id),
                         "username": chat.username,
@@ -86,13 +87,13 @@ class GiveawayHostChannelService(ChannelService):
                     },
                     status="active",
                 ) or rec
-            elif _is_linked(rec, owner_id):
+            elif int(rec.data.get("owner_id") or 0) == int(owner_id):
                 raise ChannelError("already_connected_self")
             else:
-                admins = list(rec.data.get("admin_ids") or [])
-                if owner_id not in admins:
-                    admins.append(owner_id)
-                rec = await self.records.update(rec.id, data={"admin_ids": admins}) or rec
+                # A Telegram administrator is not automatically the owner of
+                # this Bot-side hosting destination. Do not share ownership:
+                # separate hosts need separate channel records and campaigns.
+                raise ChannelError("already_connected_other")
 
         await self.audit.log(
             "giveaway_host_channel_connected",
@@ -103,7 +104,13 @@ class GiveawayHostChannelService(ChannelService):
 
     async def list_for_owner(self, owner_id: int):
         channels = await self.records.list(self.RECORD_TYPE, status="active")
-        linked = [c for c in channels if _is_linked(c, owner_id)]
+        # Hosting destinations are private to their primary Bot-side owner.
+        # Historical admin_ids on shared records are deliberately not treated
+        # as ownership, otherwise two hosts can publish into one campaign feed.
+        linked = [
+            c for c in channels
+            if int(c.data.get("owner_id") or 0) == int(owner_id)
+        ]
         # Always check the real Telegram admin status, including for the
         # primary owner, so a demoted host cannot pick a stale channel.
         result = []
@@ -120,7 +127,7 @@ class GiveawayHostChannelService(ChannelService):
 
     async def get_owned(self, channel_record_id: str, owner_id: int):
         rec = await self.get(channel_record_id)
-        if rec is None or not _is_linked(rec, owner_id):
+        if rec is None or int(rec.data.get("owner_id") or 0) != int(owner_id):
             return None
         if not await self._requester_is_channel_admin(rec.data["chat_id"], owner_id):
             return None

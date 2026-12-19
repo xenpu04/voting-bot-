@@ -559,3 +559,66 @@ async def _return_true():
 
 async def _return_record(record):
     return record
+
+
+
+@pytest.mark.asyncio
+async def test_giveaway_records_its_host_channel_owner(records, audit):
+    service = GiveawayService(records, audit)
+    rec = await service.create_giveaway(
+        HOST_ID, -100777,
+        {
+            "title": "Owned channel",
+            "creation_key": "owner-snapshot",
+            "hosting_channel_owner_id": HOST_ID,
+        },
+    )
+    assert rec.data["host_id"] == HOST_ID
+    assert rec.data["channel_owner_id"] == HOST_ID
+
+
+@pytest.mark.asyncio
+async def test_giveaway_creation_rejects_a_different_host_channel_owner(records, audit):
+    from services.giveaway_service import HostChannelOwnershipConflict
+
+    service = GiveawayService(records, audit)
+    with pytest.raises(HostChannelOwnershipConflict):
+        await service.create_giveaway(
+            HOST_ID, -100777,
+            {
+                "title": "Wrong owner",
+                "creation_key": "owner-mismatch",
+                "hosting_channel_owner_id": HOST_ID + 1,
+            },
+        )
+    assert await service.list_active() == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_host_channel_owner_mismatch_is_reported_without_mutation(records, audit):
+    host_channel = await records.save(
+        "GIVEAWAY_HOST_CHANNEL",
+        {"owner_id": 8899096580, "chat_id": -100777, "title": "Shared channel"},
+        status="active",
+    )
+    legacy = await records.save(
+        "GIVEAWAY",
+        {
+            "host_id": 8157414847,
+            "channel_id": -100777,
+            "hosting_channel_record_id": host_channel.id,
+            "state": "ACTIVE",
+            "title": "Legacy mismatch",
+        },
+        status="ACTIVE",
+    )
+    service = GiveawayService(records, audit)
+
+    conflicts = await service.active_host_channel_ownership_conflicts()
+
+    assert len(conflicts) == 1
+    assert conflicts[0]["giveaway_id"] == legacy.id
+    assert conflicts[0]["host_id"] == 8157414847
+    assert conflicts[0]["channel_owner_id"] == 8899096580
+    assert conflicts[0]["reason"] == "host_owner_mismatch"
+    assert (await service.get(legacy.id)).data["state"] == "ACTIVE"

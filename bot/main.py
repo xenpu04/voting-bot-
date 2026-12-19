@@ -308,6 +308,28 @@ async def post_init(application: Application) -> None:
             )
     except Exception:
         logger.exception("Could not check for overlapping active giveaway destinations.")
+    try:
+        ownership_conflicts = await giveaway_service.active_host_channel_ownership_conflicts()
+        if ownership_conflicts:
+            ownership_lines = [
+                "⚠️ <b>GIVEAWAY HOST/CHANNEL OWNER MISMATCH</b>",
+                "",
+            ]
+            for item in ownership_conflicts:
+                ownership_lines.append(
+                    f"• <code>{esc(item['giveaway_id'])}</code> · channel "
+                    f"<code>{esc(item['channel_id'])}</code> · host "
+                    f"<code>{item['host_id']}</code> · channel owner "
+                    f"<code>{esc(item['channel_owner_id'] if item['channel_owner_id'] is not None else 'missing')}</code>"
+                )
+            ownership_lines.extend([
+                "",
+                "No campaigns were changed. Use <code>/admin giveaways</code> for the complete read-only audit.",
+            ])
+            await notify_owner("\n".join(ownership_lines))
+    except Exception:
+        logger.exception("Could not audit active giveaway host/channel ownership.")
+
     # Reconcile already-running Bot giveaways after a Creator deployment.
     # Telegram storage remains authoritative; this only rebuilds the public
     # Mini App projection and the durable outbox retries any API outage.

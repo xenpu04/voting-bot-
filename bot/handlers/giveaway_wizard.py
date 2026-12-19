@@ -23,7 +23,9 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from config import CONFIG
-from services.giveaway_service import GiveawayService, ActiveGiveawayConflict
+from services.giveaway_service import (
+    GiveawayService, ActiveGiveawayConflict, HostChannelOwnershipConflict,
+)
 from services.channel_service import ChannelError
 from security.callbacks import decode
 from utils.formatting import (
@@ -653,9 +655,25 @@ async def _create_giveaway_from_pending(
                 "allow_self_vote": bool(pending.get("allow_self_vote", False)),
                 "review_chat_id": user.id,
                 "hosting_channel_record_id": pending.get("hosting_channel_record_id"),
+                "hosting_channel_owner_id": int(
+                    verified_channel.data.get("owner_id") or user.id
+                ),
                 "creation_key": pending["creation_key"],
             },
         )
+    except HostChannelOwnershipConflict:
+        pending["step"] = "self_voting" if pending.get("creation_mode") == "full" else "voting"
+        await query.answer(
+            "This hosting channel belongs to a different host. No giveaway was created.",
+            show_alert=True,
+        )
+        await query.message.reply_text(
+            "❌ <b>HOSTING CHANNEL OWNERSHIP MISMATCH</b>\n\n"
+            "Reconnect a channel that is linked to your own host account, then retry. "
+            "No giveaway or vote data was changed.",
+            parse_mode="HTML",
+        )
+        return
     except ActiveGiveawayConflict as exc:
         # Storage performs this check and insert under one lock, so two
         # near-simultaneous wizard submissions cannot both win.

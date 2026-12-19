@@ -476,7 +476,9 @@ def giveaway_membership_gate_text() -> str:
     return (
         f"{heading('🔒', 'JOIN REQUIRED')}\n\n"
         f"You need to join the channel(s) below before entering this giveaway.\n\n"
-        f"Once you've joined all of them, tap ✅ Check Membership again."
+        f"These are membership requirements only. Your entry, contestant card and leaderboard "
+        f"stay in the giveaway's selected hosting channel.\n\n"
+        f"Once you've joined all required channels, tap ✅ Check Membership again."
     )
 
 
