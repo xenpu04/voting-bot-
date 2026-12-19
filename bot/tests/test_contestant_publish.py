@@ -268,6 +268,66 @@ async def test_new_participant_moves_leaderboard_to_bottom_and_deletes_old_post(
 
 
 @pytest.mark.asyncio
+async def test_vote_refresh_retries_cleanup_of_older_tracked_leaderboards(records, audit):
+    giveaway, ps, cs, participant = await _setup(records, audit)
+    await records.update(
+        giveaway.id,
+        data={
+            "live_leaderboard_message_id": 200,
+            "live_leaderboard_channel_id": CHANNEL_ID,
+            "live_leaderboard_message_ids": [100, 200],
+        },
+    )
+
+    class EditAndCleanupBot(FakeBot):
+        async def delete_message(self, chat_id, message_id):
+            self.deleted.append((chat_id, message_id))
+
+    bot = EditAndCleanupBot()
+    assert await cs.refresh_live_leaderboard(bot, giveaway.id)
+
+    latest = await records.get(giveaway.id)
+    assert bot.deleted == [(CHANNEL_ID, 100)]
+    assert latest.data["live_leaderboard_message_ids"] == [200]
+
+
+@pytest.mark.asyncio
+async def test_failed_leaderboard_delete_is_retained_and_retried(records, audit):
+    giveaway, ps, cs, first = await _setup(records, audit)
+
+    class FailOnceDeleteBot(FakeBot):
+        def __init__(self):
+            super().__init__()
+            self.fail_once = True
+
+        async def delete_message(self, chat_id, message_id):
+            if message_id == 2 and self.fail_once:
+                self.fail_once = False
+                raise TelegramError("not enough rights to delete messages")
+            await super().delete_message(chat_id, message_id)
+
+    bot = FailOnceDeleteBot()
+    assert await cs.publish_if_needed(bot, giveaway.id, first.id)
+    first_board = (await records.get(giveaway.id)).data["live_leaderboard_message_id"]
+    assert first_board == 2
+
+    second, status = await ps.register(giveaway.id, 43, "Bob")
+    assert status == "approved"
+    assert await cs.publish_if_needed(bot, giveaway.id, second.id)
+
+    after_reposition = await records.get(giveaway.id)
+    new_board = after_reposition.data["live_leaderboard_message_id"]
+    assert after_reposition.data["live_leaderboard_message_ids"] == [new_board, first_board]
+
+    # An ordinary vote refresh edits the current board and retries deletion
+    # of every stale board that was retained after the earlier permission error.
+    assert await cs.refresh_live_leaderboard(bot, giveaway.id)
+    latest = await records.get(giveaway.id)
+    assert bot.deleted == [(CHANNEL_ID, first_board)]
+    assert latest.data["live_leaderboard_message_ids"] == [new_board]
+
+
+@pytest.mark.asyncio
 async def test_vote_refresh_edits_contestant_card_before_live_board(records, audit):
     giveaway, ps, cs, participant = await _setup(records, audit)
 
