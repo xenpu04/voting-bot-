@@ -310,58 +310,43 @@ class ContestantService:
     # Live vote-count refresh
     # ------------------------------------------------------------------
     async def refresh_card(self, bot: Bot, participant_id: str) -> bool:
-        """Re-syncs the Vote button on a published contestant's channel
-        card with their current vote count.
+        """Refresh the contestant's vote count first, then the aggregate board.
 
-        Bug fixed: cast_vote (the public Vote button) always kept its own
-        card in sync because it edits the exact message the tapped
-        callback_query came from — but every OTHER path that changes a
-        participant's vote count (host /addvote, /removevote, /undo, and
-        the membership-leave/rejoin deduction+restoration in
-        services/background_tasks.job_membership_monitor) only ever wrote
-        the new total to storage. None of them touched the channel
-        message, so the "Vote - N" button shown to everyone silently went
-        stale the moment a host adjusted votes manually or a voter left
-        the required channel. Every one of those call sites should call
-        this right after mutating votes.
-
-        No-op (never raises) if the participant was never published, or
-        if the channel post is gone/uneditable (e.g. deleted, or the bot
-        lost Post/Edit rights) — vote totals themselves are already
-        correct in storage regardless of whether the card can be
-        refreshed, so a display-refresh failure must never surface as an
-        error to the caller.
+        The per-contestant CTA is the immediate feedback voters see in the
+        channel. Do not make it wait for the heavier leaderboard aggregation
+        and a separate Telegram message edit.
         """
         participant = await self.records.get(participant_id)
         if participant is None or participant.type != "PARTICIPANT":
             return False
 
-        # The aggregate board must refresh even when this entry has no
-        # individual channel card (for example, a host manually adds votes).
         giveaway_id = str(participant.data.get("giveaway_id") or "")
-        if giveaway_id:
-            await self.refresh_live_leaderboard(bot, giveaway_id)
-
         channel_id = participant.data.get("channel_id")
         message_id = participant.data.get("message_id")
-        if not channel_id or not message_id:
-            return False  # no individual contestant card to refresh
+        card_refreshed = False
 
-        votes = await self.leaderboard.vote_count(giveaway_id, participant_id) if giveaway_id else 0
-        try:
-            await bot.edit_message_reply_markup(
-                chat_id=channel_id,
-                message_id=message_id,
-                reply_markup=vote_button(giveaway_id, participant_id, votes, getattr(bot, "username", None)),
-            )
-        except TelegramError as e:
-            logger.warning(
-                "Could not refresh vote card for participant %s in channel %s: %s",
-                participant_id, channel_id, e,
-            )
-            return False
-        return True
+        if channel_id and message_id:
+            votes = await self.leaderboard.vote_count(giveaway_id, participant_id) if giveaway_id else 0
+            try:
+                await bot.edit_message_reply_markup(
+                    chat_id=channel_id,
+                    message_id=message_id,
+                    reply_markup=vote_button(
+                        giveaway_id, participant_id, votes, getattr(bot, "username", None)
+                    ),
+                )
+                card_refreshed = True
+            except TelegramError as exc:
+                logger.warning(
+                    "Could not refresh vote card for participant %s in channel %s: %s",
+                    participant_id, channel_id, exc,
+                )
 
+        # The live leaderboard is a projection. It updates after the CTA, so
+        # a slow board edit cannot delay the participant's visible vote count.
+        if giveaway_id:
+            await self.refresh_live_leaderboard(bot, giveaway_id)
+        return card_refreshed
     async def refresh_live_leaderboard(
         self, bot: Bot, giveaway_id: str, *, reposition: bool = False
     ) -> bool:
