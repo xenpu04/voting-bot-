@@ -233,8 +233,22 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
         )
     except VoteError as exc:
         code = str(exc)
+        if code == "already_voted":
+            # A rapid repeat tap is expected to hit the atomic duplicate
+            # guard. Replace the old confirmation instead of sending another
+            # chat message, and remove the now-stale Confirm button.
+            try:
+                await query.message.edit_text(
+                    "✅ Your vote has already been recorded for this giveaway.",
+                    reply_markup=None,
+                )
+            except TelegramError:
+                try:
+                    await query.message.edit_reply_markup(reply_markup=None)
+                except TelegramError:
+                    pass
+            return
         messages = {
-            "already_voted": "You have already voted according to this giveaway's voting rule.",
             "self_vote": "You cannot vote for your own entry.",
             "invalid_participant": "This entry is not part of this giveaway.",
             "not_approved": "This entry is not approved for voting.",
@@ -245,6 +259,20 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
     except Exception:
         await query.message.reply_text("We could not complete your vote right now. Please try again.")
         raise
+
+    # The vote is now durably recorded. Update the confirmation card
+    # immediately and remove its keyboard before slower channel/Creator
+    # projections run, so the user never needs to tap Confirm repeatedly.
+    try:
+        await query.message.edit_text(
+            "✅ Your vote has been recorded successfully.",
+            reply_markup=None,
+        )
+    except TelegramError:
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except TelegramError:
+            pass
 
     community = context.bot_data.get("community_service")
     if community is not None:
@@ -276,7 +304,6 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
             # accepted Telegram vote because the optional projection is down.
             pass
 
-    await query.message.reply_text("✅ Your vote has been recorded successfully.")
 
 
 async def vote_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
