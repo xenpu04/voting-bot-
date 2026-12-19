@@ -247,7 +247,47 @@ async def test_dashboard_end_confirmed_announces_winner(bot_data):
 
     assert len(fake_bot.sent_messages) == 1
     assert fake_bot.sent_messages[0][0] == CHANNEL_ID
-    assert "Alice" in fake_bot.sent_messages[0][1]
+    announcement = fake_bot.sent_messages[0][1]
+    assert "Alice" in announcement
+    assert "WINNERS SELECTED · 1" in announcement
+    assert "FINAL LEADERBOARD · TOP 10" in announcement
+    assert "Total counted votes:" in announcement
+
+
+@pytest.mark.asyncio
+async def test_final_results_card_lists_all_selected_winners_and_final_ranking(bot_data):
+    HOST_ID = 555
+    CHANNEL_ID = -100112
+    giveaway = await bot_data["giveaway_service"].create_giveaway(
+        HOST_ID, CHANNEL_ID,
+        {"title": "Multi Winner Cup", "min_votes": 1, "max_winners": 2},
+    )
+    alice, _ = await bot_data["participant_service"].register(giveaway.id, 901, "Alice")
+    bob, _ = await bot_data["participant_service"].register(giveaway.id, 902, "Bob")
+    cara, _ = await bot_data["participant_service"].register(giveaway.id, 903, "Cara")
+    vote_service = bot_data["vote_service"]
+    await vote_service.cast_vote(giveaway.id, alice.id, 1001)
+    await vote_service.cast_vote(giveaway.id, alice.id, 1002)
+    await vote_service.cast_vote(giveaway.id, bob.id, 1003)
+    await vote_service.cast_vote(giveaway.id, cara.id, 1004)
+
+    fake_bot = FakeBot()
+    context = FakeContext(bot_data, fake_bot)
+    await host_handlers.dashboard_action_callback(
+        FakeUpdate(FakeQuery(f"h_end:{giveaway.id}", HOST_ID), HOST_ID), context
+    )
+    await host_handlers.dashboard_action_callback(
+        FakeUpdate(FakeQuery(f"h_endconfirm:{giveaway.id}", HOST_ID), HOST_ID), context
+    )
+
+    assert len(fake_bot.sent_messages) == 1
+    announcement = fake_bot.sent_messages[0][1]
+    assert "WINNERS SELECTED · 2" in announcement
+    assert "Alice" in announcement and "Bob" in announcement
+    assert "Cara" in announcement  # included in the final leaderboard
+    assert "FINAL LEADERBOARD · TOP 10" in announcement
+    assert "Alice" in announcement.split("FINAL LEADERBOARD", 1)[1]
+    assert "Bob" in announcement.split("FINAL LEADERBOARD", 1)[1]
 
 
 @pytest.mark.asyncio

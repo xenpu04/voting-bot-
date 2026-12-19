@@ -125,6 +125,7 @@ class FakeLeaderboardBot:
         self.sent = []
         self.text_edits = []
         self.markup_edits = []
+        self.deleted = []
 
     async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None):
         message = SimpleNamespace(message_id=self.next_message_id)
@@ -140,9 +141,13 @@ class FakeLeaderboardBot:
         self.markup_edits.append((chat_id, message_id, reply_markup))
         return SimpleNamespace(message_id=message_id)
 
+    async def delete_message(self, chat_id, message_id):
+        self.deleted.append((chat_id, message_id))
+        return True
+
 
 @pytest.mark.asyncio
-async def test_live_leaderboard_is_one_post_and_refreshes_after_manual_votes(records, audit):
+async def test_vote_refresh_updates_only_the_contestant_card(records, audit):
     await records.save(
         "GIVEAWAY",
         {"title": "Live Giveaway", "channel_id": -100555, "state": "ACTIVE"},
@@ -161,20 +166,18 @@ async def test_live_leaderboard_is_one_post_and_refreshes_after_manual_votes(rec
         status="approved",
     )
     giveaway_service = GiveawayService(records, audit)
-    participant_service = SimpleNamespace(records=records)
-    contestant_service = ContestantService(records, giveaway_service, participant_service)
+    contestant_service = ContestantService(
+        records, giveaway_service, SimpleNamespace(records=records)
+    )
     bot = FakeLeaderboardBot()
 
-    assert await contestant_service.refresh_live_leaderboard(bot, "live-giveaway")
-    first_board_message_id = 100
     await VoteService(records, audit).add_manual_vote(
         "live-giveaway", participant.id, host_id=1, amount=100
     )
     assert await contestant_service.refresh_card(bot, participant.id)
 
-    assert len(bot.sent) == 1
-    assert bot.text_edits[-1][1] == first_board_message_id
-    assert "100</b> votes" in bot.text_edits[-1][2]
+    assert bot.sent == []
+    assert bot.text_edits == []
     assert bot.markup_edits[-1][1] == 77
 
 
@@ -194,7 +197,7 @@ async def test_participant_vote_adjustments_are_atomic_under_concurrency(records
 
 
 @pytest.mark.asyncio
-async def test_manual_vote_refreshes_live_board_even_without_contestant_card(records, audit):
+async def test_manual_vote_without_contestant_card_does_not_post_a_board(records, audit):
     await records.save(
         "GIVEAWAY",
         {"title": "Unpublished Entry", "channel_id": -100777, "state": "ACTIVE"},
@@ -221,6 +224,33 @@ async def test_manual_vote_refreshes_live_board_even_without_contestant_card(rec
 
     refreshed = await contestant_service.refresh_card(bot, participant.id)
 
-    assert refreshed is False  # no individual channel card exists yet
-    assert len(bot.sent) == 1
-    assert "37</b> votes" in bot.sent[0][1]
+    assert refreshed is False
+    assert bot.sent == []
+    assert bot.text_edits == []
+
+
+@pytest.mark.asyncio
+async def test_startup_cleanup_deletes_only_tracked_board_posts(records, audit):
+    giveaway = await records.save(
+        "GIVEAWAY",
+        {
+            "title": "Cleanup Giveaway",
+            "channel_id": -100888,
+            "live_leaderboard_channel_id": -100888,
+            "live_leaderboard_message_id": 501,
+            "live_leaderboard_message_ids": [501, 502],
+            "state": "ACTIVE",
+        },
+        record_id="cleanup-giveaway",
+    )
+    giveaway_service = GiveawayService(records, audit)
+    contestant_service = ContestantService(
+        records, giveaway_service, SimpleNamespace(records=records)
+    )
+    bot = FakeLeaderboardBot()
+
+    assert await contestant_service.remove_live_leaderboard(bot, giveaway.id)
+    assert bot.deleted == [(-100888, 501), (-100888, 502)]
+    updated = await records.get(giveaway.id)
+    assert updated.data["live_leaderboard_message_ids"] == []
+    assert updated.data["live_leaderboard_message_id"] is None
