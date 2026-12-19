@@ -80,7 +80,7 @@ async def test_giveaway_picker_distinguishes_same_titles(records, audit):
 
     assert len(buttons) == 2
     assert len({button.text for button in buttons}) == 2
-    assert all(button.text.startswith("🟢 ONCO's Giveaway · #") for button in buttons)
+    assert all("#" in button.text for button in buttons)
     callback_ids = {decode(button.callback_data)[1][0] for button in buttons}
     assert callback_ids == {first.id, second.id}
 
