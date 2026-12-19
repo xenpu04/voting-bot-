@@ -262,7 +262,10 @@ class ContestantService:
                 "publish_error_type": None,
             },
         )
-        await self.refresh_live_leaderboard(bot, giveaway_id)
+        # A newly published contestant must be followed by the current
+        # leaderboard at the bottom of the channel. Telegram cannot move an
+        # existing message, so publish a fresh board and retire the old one.
+        await self.refresh_live_leaderboard(bot, giveaway_id, reposition=True)
         return True
 
     async def retry_failed_publications(
@@ -359,8 +362,17 @@ class ContestantService:
             return False
         return True
 
-    async def refresh_live_leaderboard(self, bot: Bot, giveaway_id: str) -> bool:
-        """Create or edit the one persistent Top 3 post for this giveaway."""
+    async def refresh_live_leaderboard(
+        self, bot: Bot, giveaway_id: str, *, reposition: bool = False
+    ) -> bool:
+        """Refresh the current Top 3 post, optionally moving it to channel bottom.
+
+        Vote changes edit the existing message in place. A newly approved and
+        published contestant calls this with reposition=True: a new board is
+        posted after the contestant card, persisted, then the previous board
+        is deleted. Sending first keeps a visible board if Telegram rejects
+        the new post; deletion is best-effort if permissions/network fail.
+        """
         if not giveaway_id:
             return False
         lock = self._leaderboard_locks.setdefault(str(giveaway_id), asyncio.Lock())
@@ -373,7 +385,7 @@ class ContestantService:
                 return False
 
             message_id = giveaway.data.get("live_leaderboard_message_id")
-            saved_channel_id = giveaway.data.get("live_leaderboard_channel_id")
+            saved_channel_id = giveaway.data.get("live_leaderboard_channel_id") or channel_id
             ranked = await self.leaderboard.top(giveaway_id, limit=1)
             if not ranked and not message_id:
                 return False
@@ -381,7 +393,11 @@ class ContestantService:
             text = await self.leaderboard.live_text(
                 giveaway_id, str(giveaway.data.get("title") or "Giveaway")
             )
-            if message_id and str(saved_channel_id or channel_id) == str(channel_id):
+            same_channel = str(saved_channel_id) == str(channel_id)
+
+            # Ordinary vote refreshes edit in place and do not reorder the
+            # channel. New-participant publication intentionally skips this.
+            if message_id and same_channel and not reposition:
                 try:
                     await bot.edit_message_text(
                         chat_id=channel_id,
@@ -403,8 +419,7 @@ class ContestantService:
                             giveaway_id, exc,
                         )
                         return False
-                    # Only a confirmed missing message is replaced. Permission,
-                    # network and rate-limit failures must not create duplicates.
+                    # A confirmed missing post is replaced below.
 
             try:
                 message = await bot.send_message(
@@ -419,6 +434,8 @@ class ContestantService:
                 )
                 return False
 
+            # Persist the replacement before retiring the previous post.
+            # A failed delete must never make the current board untracked.
             await self.records.update(
                 giveaway_id,
                 data={
@@ -426,71 +443,21 @@ class ContestantService:
                     "live_leaderboard_channel_id": channel_id,
                 },
             )
+
+            if message_id:
+                try:
+                    await bot.delete_message(
+                        chat_id=saved_channel_id,
+                        message_id=int(message_id),
+                    )
+                except TelegramError as exc:
+                    error_text = str(exc).casefold()
+                    if not any(
+                        marker in error_text
+                        for marker in ("message to delete not found", "message_id_invalid")
+                    ):
+                        logger.warning(
+                            "New leaderboard %s is live but old post %s could not be deleted: %s",
+                            message.message_id, message_id, exc,
+                        )
             return True
-
-    # ------------------------------------------------------------------
-    # Disqualify / Undisqualify — live channel card update
-    # ------------------------------------------------------------------
-    async def _set_disqualified_card(self, bot: Bot, participant_id: str, disqualified: bool) -> bool:
-        """Shared implementation for mark_disqualified/mark_requalified.
-        Edits BOTH the card text (struck-through name when disqualified)
-        and the button (swapped to an inert 'Voting Closed' button, or
-        back to the live Vote button) on the participant's published
-        channel post. No-op (never raises) if they were never published —
-        the disqualified flag on the PARTICIPANT record itself is still
-        the real enforcement point (see VoteService.cast_vote); this is
-        only the visible channel reflection of it."""
-        participant = await self.records.get(participant_id)
-        if participant is None or participant.type != "PARTICIPANT":
-            return False
-
-        # Keep the aggregate ranking current even if no contestant card exists.
-        giveaway_id = str(participant.data.get("giveaway_id") or "")
-        if giveaway_id:
-            await self.refresh_live_leaderboard(bot, giveaway_id)
-
-        channel_id = participant.data.get("channel_id")
-        message_id = participant.data.get("message_id")
-        if not channel_id or not message_id:
-            return False  # no individual contestant card to update
-
-        votes = await self.leaderboard.vote_count(giveaway_id, participant_id) if giveaway_id else 0
-        name = participant.data.get("name", "")
-        telegram_id = participant.data.get("telegram_id")
-
-        text = participant_card(
-            name,
-            telegram_id,
-            votes,
-            disqualified=disqualified,
-            channel_url=participant.data.get("channel_url") or None,
-            channel_title=participant.data.get("channel_title") or None,
-        )
-        markup = (
-            disqualified_vote_button(giveaway_id, participant_id)
-            if disqualified
-            else vote_button(giveaway_id, participant_id, votes, getattr(bot, "username", None))
-        )
-        try:
-            await bot.edit_message_text(
-                chat_id=channel_id, message_id=message_id,
-                text=text, parse_mode="HTML", reply_markup=markup,
-            )
-        except TelegramError as e:
-            logger.warning(
-                "Could not update disqualification card for participant %s in channel %s: %s",
-                participant_id, channel_id, e,
-            )
-            return False
-        return True
-
-    async def mark_disqualified(self, bot: Bot, participant_id: str) -> bool:
-        """Shows the participant's channel card struck through and swaps
-        their Vote button for an inert 'Disqualified' one — called right
-        after ParticipantService.disqualify()."""
-        return await self._set_disqualified_card(bot, participant_id, disqualified=True)
-
-    async def mark_requalified(self, bot: Bot, participant_id: str) -> bool:
-        """Restores the normal (non-struck-through) card and live Vote
-        button — called right after ParticipantService.undisqualify()."""
-        return await self._set_disqualified_card(bot, participant_id, disqualified=False)
