@@ -844,7 +844,6 @@ async def _giveaway_inventory(update, context, rest):
         for item in await giveaway_service.active_host_channel_ownership_conflicts()
     }
     channel_conflicts = await giveaway_service.active_channel_conflicts()
-    conflict_channels = set(channel_conflicts)
     active.sort(key=lambda item: (str(item.data.get("channel_id") or ""), item.created_at))
 
     lines = [
@@ -912,9 +911,19 @@ async def _giveaway_inventory(update, context, rest):
         "No legacy campaign was ended automatically. Ask the listed host to review its giveaway "
         "and use their normal <code>/end</code> flow only for campaigns they no longer want."
     )
-    rendered = "\\n".join(lines)
-    for start in range(0, len(rendered), 3800):
-        await message.reply_text(rendered[start:start + 3800], parse_mode="HTML")
+    chunk: list[str] = []
+    chunk_size = 0
+    for line in lines:
+        extra = len(line) + (1 if chunk else 0)
+        if chunk and chunk_size + extra > 3500:
+            await message.reply_text("\n".join(chunk), parse_mode="HTML")
+            chunk = [line]
+            chunk_size = len(line)
+        else:
+            chunk.append(line)
+            chunk_size += extra
+    if chunk:
+        await message.reply_text("\n".join(chunk), parse_mode="HTML")
 
 
 async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):

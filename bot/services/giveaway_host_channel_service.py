@@ -14,7 +14,6 @@ from telegram.error import TelegramError
 from services.channel_service import (
     ChannelError,
     ChannelService,
-    _is_linked,
     _normalize_channel_ref,
 )
 

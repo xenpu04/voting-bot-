@@ -326,7 +326,7 @@ async def post_init(application: Application) -> None:
                 "",
                 "No campaigns were changed. Use <code>/admin giveaways</code> for the complete read-only audit.",
             ])
-            await notify_owner("\\n".join(ownership_lines))
+            await notify_owner("\n".join(ownership_lines))
     except Exception:
         logger.exception("Could not audit active giveaway host/channel ownership.")
 
