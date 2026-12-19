@@ -531,8 +531,7 @@ async def test_active_channel_conflicts_report_without_ending_campaigns(records,
 @pytest.mark.asyncio
 async def test_force_join_channel_is_never_used_as_hosting_destination():
     user_data = {}
-    service = GiveawayServiceStub = SimpleNamespace()
-    context = FakeContext({"giveaway_service": service}, user_data)
+    context = FakeContext({"giveaway_service": SimpleNamespace()}, user_data)
     context.bot_data["premium_service"] = SimpleNamespace(is_active=lambda _uid: _return_true())
     context.bot_data["channel_service"] = SimpleNamespace(
         get_owned=lambda _record_id, _uid: _return_record(
