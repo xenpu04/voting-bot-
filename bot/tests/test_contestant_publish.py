@@ -318,7 +318,7 @@ async def test_failed_legacy_leaderboard_delete_is_retained_and_retried(records,
             await super().delete_message(chat_id, message_id)
 
     bot = FailOnceDeleteBot()
-    assert await cs.remove_live_leaderboard(bot, giveaway.id)
+    assert not await cs.remove_live_leaderboard(bot, giveaway.id)
     latest = await records.get(giveaway.id)
     assert latest.data["live_leaderboard_message_ids"] == [2]
     assert bot.deleted == [(CHANNEL_ID, 3)]
