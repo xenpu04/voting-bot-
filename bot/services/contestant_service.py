@@ -350,13 +350,12 @@ class ContestantService:
     async def refresh_live_leaderboard(
         self, bot: Bot, giveaway_id: str, *, reposition: bool = False
     ) -> bool:
-        """Refresh the current Top 3 post, optionally moving it to channel bottom.
+        """Maintain exactly one tracked live board and optionally move it last.
 
-        Vote changes edit the existing message in place. A newly approved and
-        published contestant calls this with reposition=True: a new board is
-        posted after the contestant card, persisted, then the previous board
-        is deleted. Sending first keeps a visible board if Telegram rejects
-        the new post; deletion is best-effort if permissions/network fail.
+        Every replacement board is saved before older board IDs are deleted.
+        Failed deletes remain in live_leaderboard_message_ids and are retried
+        on later refreshes. This also repairs duplicates created during a
+        previous period when delete permission was missing.
         """
         if not giveaway_id:
             return False
@@ -369,10 +368,20 @@ class ContestantService:
             if not channel_id:
                 return False
 
-            message_id = giveaway.data.get("live_leaderboard_message_id")
+            current_id = giveaway.data.get("live_leaderboard_message_id")
             saved_channel_id = giveaway.data.get("live_leaderboard_channel_id") or channel_id
+            raw_ids = giveaway.data.get("live_leaderboard_message_ids") or []
+            known_ids: list[int] = []
+            for raw_id in [*raw_ids, current_id]:
+                try:
+                    parsed = int(raw_id)
+                except (TypeError, ValueError):
+                    continue
+                if parsed > 0 and parsed not in known_ids:
+                    known_ids.append(parsed)
+
             ranked = await self.leaderboard.top(giveaway_id, limit=1)
-            if not ranked and not message_id:
+            if not ranked and not current_id and not known_ids:
                 return False
 
             text = await self.leaderboard.live_text(
@@ -380,22 +389,17 @@ class ContestantService:
             )
             same_channel = str(saved_channel_id) == str(channel_id)
 
-            # Ordinary vote refreshes edit in place and do not reorder the
-            # channel. New-participant publication intentionally skips this.
-            if message_id and same_channel and not reposition:
+            if current_id and same_channel and not reposition:
                 try:
                     await bot.edit_message_text(
                         chat_id=channel_id,
-                        message_id=int(message_id),
+                        message_id=int(current_id),
                         text=text,
                         parse_mode="HTML",
                     )
-                    return True
                 except TelegramError as exc:
                     error_text = str(exc).casefold()
-                    if "message is not modified" in error_text:
-                        return True
-                    if not any(
+                    if "message is not modified" not in error_text and not any(
                         marker in error_text
                         for marker in ("message to edit not found", "message_id_invalid", "message to be edited not found")
                     ):
@@ -404,8 +408,43 @@ class ContestantService:
                             giveaway_id, exc,
                         )
                         return False
-                    # A confirmed missing post is replaced below.
+                    if "message is not modified" not in error_text:
+                        # A confirmed missing post is replaced below.
+                        current_id = None
+                else:
+                    # Edit in place for vote changes, then retry deletion of
+                    # any older tracked boards left by earlier permission loss.
+                    stale_ids = [item for item in known_ids if item != int(current_id)]
+                    remaining: list[int] = []
+                    for old_id in stale_ids:
+                        try:
+                            await bot.delete_message(
+                                chat_id=saved_channel_id,
+                                message_id=old_id,
+                            )
+                        except TelegramError as delete_exc:
+                            error_text = str(delete_exc).casefold()
+                            if not any(
+                                marker in error_text
+                                for marker in ("message to delete not found", "message_id_invalid")
+                            ):
+                                remaining.append(old_id)
+                                logger.warning(
+                                    "Could not remove stale leaderboard %s for giveaway %s: %s",
+                                    old_id, giveaway_id, delete_exc,
+                                )
+                    await self.records.update(
+                        giveaway_id,
+                        data={
+                            "live_leaderboard_message_ids": [int(current_id), *remaining],
+                            "live_leaderboard_message_id": int(current_id),
+                            "live_leaderboard_channel_id": channel_id,
+                        },
+                    )
+                    return True
 
+            # A new approved contestant means the new board must appear after
+            # their card. A missing/moved old board is also recreated safely.
             try:
                 message = await bot.send_message(
                     chat_id=channel_id,
@@ -419,30 +458,43 @@ class ContestantService:
                 )
                 return False
 
-            # Persist the replacement before retiring the previous post.
-            # A failed delete must never make the current board untracked.
+            new_id = int(message.message_id)
             await self.records.update(
                 giveaway_id,
                 data={
-                    "live_leaderboard_message_id": int(message.message_id),
+                    "live_leaderboard_message_id": new_id,
                     "live_leaderboard_channel_id": channel_id,
+                    "live_leaderboard_message_ids": [new_id, *known_ids],
                 },
             )
 
-            if message_id:
+            # Remove every older board we know about (not only the most
+            # recent pointer); failed IDs stay recorded for a later retry.
+            remaining: list[int] = []
+            old_channel = saved_channel_id if same_channel else saved_channel_id
+            for old_id in known_ids:
+                if old_id == new_id:
+                    continue
                 try:
-                    await bot.delete_message(
-                        chat_id=saved_channel_id,
-                        message_id=int(message_id),
-                    )
+                    await bot.delete_message(chat_id=old_channel, message_id=old_id)
                 except TelegramError as exc:
                     error_text = str(exc).casefold()
                     if not any(
                         marker in error_text
                         for marker in ("message to delete not found", "message_id_invalid")
                     ):
+                        remaining.append(old_id)
                         logger.warning(
                             "New leaderboard %s is live but old post %s could not be deleted: %s",
-                            message.message_id, message_id, exc,
+                            new_id, old_id, exc,
                         )
+
+            await self.records.update(
+                giveaway_id,
+                data={
+                    "live_leaderboard_message_id": new_id,
+                    "live_leaderboard_channel_id": channel_id,
+                    "live_leaderboard_message_ids": [new_id, *remaining],
+                },
+            )
             return True
