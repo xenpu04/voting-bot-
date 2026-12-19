@@ -37,6 +37,8 @@ class FakeBot:
     def __init__(self):
         self.sent = []
         self.markups = []
+        self.deleted = []
+        self.edited = []
         self._next_id = 1
 
     async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None):
@@ -45,6 +47,12 @@ class FakeBot:
         msg = FakeSentMessage(self._next_id)
         self._next_id += 1
         return msg
+
+    async def edit_message_text(self, chat_id, message_id, text, parse_mode=None):
+        self.edited.append((chat_id, message_id, text))
+
+    async def delete_message(self, chat_id, message_id):
+        self.deleted.append((chat_id, message_id))
 
 
 HOST_ID = 1
@@ -234,3 +242,48 @@ async def test_failed_channel_post_is_alerted_and_automatically_retryable(record
     assert len(_leaderboard_posts(bot)) == 1
     stored = await records.get(rec.id)
     assert stored.data["published"] is True
+
+
+@pytest.mark.asyncio
+async def test_new_participant_moves_leaderboard_to_bottom_and_deletes_old_post(records, audit):
+    giveaway, ps, cs, first = await _setup(records, audit)
+    bot = FakeBot()
+
+    assert await cs.publish_if_needed(bot, giveaway.id, first.id)
+    first_board = (await records.get(giveaway.id)).data["live_leaderboard_message_id"]
+
+    second, status = await ps.register(giveaway.id, 43, "Bob")
+    assert status == "approved"
+    assert await cs.publish_if_needed(bot, giveaway.id, second.id)
+
+    latest = await records.get(giveaway.id)
+    second_board = latest.data["live_leaderboard_message_id"]
+    board_posts = _leaderboard_posts(bot)
+
+    assert len(board_posts) == 2
+    assert second_board != first_board
+    assert bot.deleted == [(CHANNEL_ID, first_board)]
+    assert bot.sent[-1][1].startswith("🏆 <b>LIVE TOP 3 LEADERBOARD</b>")
+    assert latest.data["live_leaderboard_channel_id"] == CHANNEL_ID
+
+
+@pytest.mark.asyncio
+async def test_vote_refresh_edits_contestant_card_before_live_board(records, audit):
+    giveaway, ps, cs, participant = await _setup(records, audit)
+
+    class OrderingBot(FakeBot):
+        async def edit_message_reply_markup(self, chat_id, message_id, reply_markup=None):
+            self.edited.append(("card", chat_id, message_id))
+
+        async def edit_message_text(self, chat_id, message_id, text, parse_mode=None):
+            self.edited.append(("leaderboard", chat_id, message_id))
+
+    bot = OrderingBot()
+    assert await cs.publish_if_needed(bot, giveaway.id, participant.id)
+    board_id = (await records.get(giveaway.id)).data["live_leaderboard_message_id"]
+
+    await records.update(participant.id, data={"channel_id": CHANNEL_ID, "message_id": 900})
+    await cs.refresh_card(bot, participant.id)
+
+    assert bot.edited[-2][0] == "card"
+    assert bot.edited[-1] == ("leaderboard", CHANNEL_ID, board_id)
