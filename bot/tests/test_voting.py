@@ -332,3 +332,171 @@ async def test_deducted_votes_keep_their_multi_vote_slot_reserved(records, audit
     assert await vs.has_voted("deduct-on", on_p1.id, 502)
     assert not await vs.has_voted("deduct-on", on_p2.id, 502)
     await vs.cast_vote("deduct-on", on_p2.id, voter_id=502)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_confirm_edits_old_prompt_without_sending_another_chat_message():
+    from handlers.voting import vote_confirm_callback
+    from security.callbacks import encode
+
+    events = []
+    participant = SimpleNamespace(
+        type="PARTICIPANT",
+        status="approved",
+        data={"giveaway_id": "g1", "telegram_id": 900, "name": "Alice"},
+    )
+    giveaway = SimpleNamespace(data={"state": "ACTIVE", "title": "Test giveaway"})
+
+    class Message:
+        def __init__(self):
+            self.chat = SimpleNamespace(type="private")
+            self.replies = []
+            self.edits = []
+
+        async def edit_text(self, text, reply_markup=None):
+            self.edits.append((text, reply_markup))
+            events.append("confirmation_edited")
+
+        async def edit_reply_markup(self, reply_markup=None):
+            self.edits.append((None, reply_markup))
+
+        async def reply_text(self, text, **kwargs):
+            self.replies.append(text)
+
+    class Query:
+        id = "callback-duplicate"
+        data = encode("vote_confirm", "participant-1")
+
+        def __init__(self):
+            self.message = Message()
+            self.answers = []
+
+        async def answer(self, text=None, show_alert=False):
+            self.answers.append((text, show_alert))
+
+    class VoteServiceFake:
+        records = SimpleNamespace(get=lambda _pid: _return(participant))
+
+        async def self_voting_enabled(self, _gid):
+            return True
+
+        async def cast_vote(self, *_args, **_kwargs):
+            raise VoteError("already_voted")
+
+    class AntiAbuse:
+        def is_replay(self, _query_id):
+            return False
+
+        def allow_vote(self, _user_id):
+            return True
+
+    query = Query()
+    update = SimpleNamespace(
+        callback_query=query,
+        effective_user=SimpleNamespace(id=111, full_name="Voter", username="voter"),
+    )
+    context = SimpleNamespace(
+        bot=SimpleNamespace(),
+        bot_data={
+            "anti_abuse": AntiAbuse(),
+            "vote_service": VoteServiceFake(),
+            "giveaway_service": SimpleNamespace(get=lambda _gid: _return(giveaway)),
+            "membership_service": SimpleNamespace(
+                check_membership_of_all=lambda _uid, _channels: _return(("member", []))
+            ),
+        },
+    )
+
+    await vote_confirm_callback(update, context)
+
+    assert len(query.message.edits) == 1
+    assert "already been recorded" in query.message.edits[0][0]
+    assert query.message.edits[0][1] is None
+    assert query.message.replies == []
+
+
+@pytest.mark.asyncio
+async def test_successful_vote_acknowledges_before_slow_projection_refresh():
+    from handlers.voting import vote_confirm_callback
+    from security.callbacks import encode
+
+    events = []
+    participant = SimpleNamespace(
+        type="PARTICIPANT",
+        status="approved",
+        data={"giveaway_id": "g2", "telegram_id": 900, "name": "Bob"},
+    )
+    giveaway = SimpleNamespace(data={"state": "ACTIVE", "title": "Test giveaway"})
+
+    class Message:
+        def __init__(self):
+            self.chat = SimpleNamespace(type="private")
+            self.replies = []
+            self.edits = []
+
+        async def edit_text(self, text, reply_markup=None):
+            self.edits.append((text, reply_markup))
+            events.append("confirmation_edited")
+
+        async def edit_reply_markup(self, reply_markup=None):
+            self.edits.append((None, reply_markup))
+
+        async def reply_text(self, text, **kwargs):
+            self.replies.append(text)
+
+    class Query:
+        id = "callback-success"
+        data = encode("vote_confirm", "participant-2")
+
+        def __init__(self):
+            self.message = Message()
+
+        async def answer(self, text=None, show_alert=False):
+            pass
+
+    class VoteServiceFake:
+        records = SimpleNamespace(get=lambda _pid: _return(participant))
+
+        async def self_voting_enabled(self, _gid):
+            return True
+
+        async def cast_vote(self, *_args, **_kwargs):
+            events.append("vote_saved")
+            return SimpleNamespace(id="vote-1")
+
+    class AntiAbuse:
+        def is_replay(self, _query_id):
+            return False
+
+        def allow_vote(self, _user_id):
+            return True
+
+    class ContestantService:
+        async def refresh_card(self, _bot, _participant_id):
+            events.append("projection_refresh")
+
+    query = Query()
+    update = SimpleNamespace(
+        callback_query=query,
+        effective_user=SimpleNamespace(id=112, full_name="Voter", username="voter"),
+    )
+    context = SimpleNamespace(
+        bot=SimpleNamespace(),
+        bot_data={
+            "anti_abuse": AntiAbuse(),
+            "vote_service": VoteServiceFake(),
+            "giveaway_service": SimpleNamespace(get=lambda _gid: _return(giveaway)),
+            "membership_service": SimpleNamespace(
+                check_membership_of_all=lambda _uid, _channels: _return(("member", []))
+            ),
+            "contestant_service": ContestantService(),
+        },
+    )
+
+    await vote_confirm_callback(update, context)
+
+    assert events.index("vote_saved") < events.index("confirmation_edited")
+    assert events.index("confirmation_edited") < events.index("projection_refresh")
+    assert "recorded successfully" in query.message.edits[0][0]
+    assert query.message.edits[0][1] is None
+    assert query.message.replies == []
