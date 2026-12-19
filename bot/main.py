@@ -188,6 +188,18 @@ async def post_init(application: Application) -> None:
         format_check=is_valid_groq_key_format,
         format_hint="'gsk_...'",
     )
+    if not pool.has_keys():
+        logger.error(
+            "Automatic participant-name moderation is disabled: no non-empty GROQ_API_KEY value was loaded."
+        )
+        await notify_owner(
+            "⚠️ <b>AUTOMATIC NAME APPROVAL IS DISABLED</b>\n\n"
+            "This Bot deployment has no usable Groq API key loaded. New entries will remain in "
+            "manual review or the retry queue instead of receiving an automatic AI verdict. "
+            "Add a valid, non-empty <code>GROQ_API_KEY_1</code> value in Railway Variables "
+            "for this environment, then restart the Bot. Queued capacity/configuration entries "
+            "will be checked again automatically."
+        )
     ai = AiModerationService(pool)
     image_moderation = ImageModerationService(bot, pool, client_factory=ai.client_for_key)
     pipeline = ModerationPipeline(name_filter, ai)
