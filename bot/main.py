@@ -285,6 +285,29 @@ async def post_init(application: Application) -> None:
     })
 
     active_giveaways = await giveaway_service.list_active()
+    # Older releases could create multiple active campaigns in one channel
+    # when numeric/string chat IDs did not compare equally. Never end any of
+    # those campaigns automatically; make the overlap visible to the Owner.
+    try:
+        channel_conflicts = await giveaway_service.active_channel_conflicts()
+        if channel_conflicts:
+            conflict_lines = []
+            for channel_id, campaigns in sorted(channel_conflicts.items()):
+                conflict_lines.append(f"Channel <code>{esc(channel_id)}</code>:")
+                for campaign in campaigns:
+                    conflict_lines.append(
+                        f"• {esc(campaign.data.get('title') or 'Giveaway')} · "
+                        f"host <code>{esc(campaign.data.get('host_id'))}</code> · "
+                        f"giveaway <code>{esc(campaign.id)}</code>"
+                    )
+            await notify_owner(
+                "⚠️ <b>MULTIPLE ACTIVE GIVEAWAYS SHARE A HOSTING CHANNEL</b>\n\n"
+                + "\n".join(conflict_lines)
+                + "\n\nNo campaigns were ended automatically. Review the host/channel assignments "
+                "and end only the campaign(s) you no longer want running."
+            )
+    except Exception:
+        logger.exception("Could not check for overlapping active giveaway destinations.")
     # Reconcile already-running Bot giveaways after a Creator deployment.
     # Telegram storage remains authoritative; this only rebuilds the public
     # Mini App projection and the durable outbox retries any API outage.
