@@ -411,9 +411,12 @@ class ContestantService:
                     if "message is not modified" not in error_text:
                         # A confirmed missing post is replaced below.
                         current_id = None
-                else:
-                    # Edit in place for vote changes, then retry deletion of
-                    # any older tracked boards left by earlier permission loss.
+
+                if current_id is not None:
+                    # The current board is already correct (edited or
+                    # Telegram reported "message is not modified"). Retry
+                    # deletion of every older tracked board without creating
+                    # another message.
                     stale_ids = [item for item in known_ids if item != int(current_id)]
                     remaining: list[int] = []
                     for old_id in stale_ids:
