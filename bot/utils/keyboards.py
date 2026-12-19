@@ -504,11 +504,12 @@ def confirm_cancel(action: str, *args) -> InlineKeyboardMarkup:
 
 
 def giveaway_picker(giveaways, action_prefix: str) -> InlineKeyboardMarkup:
-    """Pick a giveaway by tapping instead of typing/copy-pasting its ID."""
+    """Pick a running giveaway; short ID suffixes distinguish repeated titles."""
     rows = []
     for g in giveaways:
-        state_icon = "🟢" if g.data.get("state") == "ACTIVE" else "🔴"
-        label = f"{state_icon} {g.data.get('title', 'Untitled')}"
+        title = str(g.data.get("title") or "Untitled").strip()
+        short_id = str(g.id).rsplit("_", 1)[-1][-6:]
+        label = f"🟢 {title[:34]} · #{short_id}"
         rows.append([_btn(label, encode(action_prefix, g.id), PRIMARY)])
     rows.append([_btn("🏠 Back to Menu", encode("home"))])
     return InlineKeyboardMarkup(rows)

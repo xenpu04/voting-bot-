@@ -161,6 +161,16 @@ class GiveawayService:
     async def list_by_host(self, host_id: int):
         return await self.records.find("GIVEAWAY", host_id=host_id)
 
+    async def list_active_by_host(self, host_id: int):
+        """Return only campaigns that are still running for this host."""
+        campaigns = await self.records.find("GIVEAWAY", host_id=int(host_id))
+        active_states = {"ACTIVE", "RUNNING", "OPEN"}
+        return [
+            campaign for campaign in campaigns
+            if str(campaign.status or "").upper() in active_states
+            and str(campaign.data.get("state") or campaign.status or "").upper() in active_states
+        ]
+
     async def active_host_channel_ownership_conflicts(self):
         """Audit active campaigns against the owner of their saved host-channel record.
 
