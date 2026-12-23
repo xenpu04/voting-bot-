@@ -278,6 +278,43 @@ async def test_chat_member_join_event_triggers_private_welcome_once(
     assert record.status == "sent"
 
 @pytest.mark.asyncio
+async def test_chat_join_request_handler_uses_temporary_private_chat_id(
+    welcome_service, welcome_bot, monkeypatch
+):
+    from handlers import chat_tracking
+
+    monkeypatch.setattr(
+        chat_tracking,
+        "CONFIG",
+        SimpleNamespace(required_channel="@welcome_channel"),
+    )
+
+    class FakeGiveawayService:
+        async def list_active(self):
+            return []
+
+    user = SimpleNamespace(id=12352, first_name="Request Member", is_bot=False)
+    event = SimpleNamespace(
+        chat=welcome_bot.chats["@welcome_channel"],
+        from_user=user,
+        user_chat_id=1234567890123,
+    )
+    update = SimpleNamespace(chat_join_request=event, update_id=9001)
+    context = SimpleNamespace(bot_data={
+        "join_welcome_service": welcome_service,
+        "giveaway_service": FakeGiveawayService(),
+    })
+
+    await chat_tracking.track_chat_join_request(update, context)
+
+    assert len(welcome_bot.sent) == 1
+    assert welcome_bot.sent[0]["chat_id"] == event.user_chat_id
+    assert welcome_bot.sent[0]["api_kwargs"] == {}
+    assert "request to join" in welcome_bot.sent[0]["text"]
+    assert await welcome_service.records.find("BOT_USER", user_id=user.id) == []
+
+
+@pytest.mark.asyncio
 async def test_vote_destination_is_not_a_welcome_target_by_itself(
     welcome_service, welcome_bot, monkeypatch
 ):
