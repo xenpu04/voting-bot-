@@ -913,6 +913,12 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
         )
     elif action == "giveaway_channels":
         await _giveaway_channels_panel(panel_update, context)
+    elif action == "join_welcome_dm":
+        await _welcome_dm_admin(panel_update, context, [])
+    elif action == "join_welcome_dm_on":
+        await _welcome_dm_admin(panel_update, context, ["on"])
+    elif action == "join_welcome_dm_off":
+        await _welcome_dm_admin(panel_update, context, ["off"])
     elif action == "operations":
         await panel_update.message.reply_text(
             "🧰 <b>OPERATIONS</b>\\n\\nChoose one system operation.",
@@ -1233,7 +1239,7 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # User bans and Premium entitlements are main-Owner operations only.
     # Other delegated Bot Admins retain the operational tools, not account
     # punishment or entitlement authority.
-    if sub in {"user", "ban", "unban", "premium", "chats", "broadcast", "giveaways"} and not permissions.is_owner(update.effective_user.id):
+    if sub in {"user", "ban", "unban", "premium", "chats", "broadcast", "giveaways", "welcomedm"} and not permissions.is_owner(update.effective_user.id):
         await update.message.reply_text("❌ Only the main Owner can use this operation.")
         return
 
@@ -1258,6 +1264,8 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _channels(update, context)
     elif sub == "giveaways":
         await _giveaway_inventory(update, context, rest)
+    elif sub == "welcomedm":
+        await _welcome_dm_admin(update, context, rest)
     elif sub == "premiumemoji":
         await _premiumemoji(update, context, rest)
     elif sub == "plan":
