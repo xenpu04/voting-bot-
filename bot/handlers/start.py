@@ -159,6 +159,16 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.args = []
             launch_channels = True
 
+    # Deliver a saved join greeting as soon as the user opens the Bot in private.
+    # Telegram requires this private /start before a Bot can initiate a DM.
+    # This runs before Force-Join gating, so it also works while the gate screen is shown.
+    welcome_service = context.bot_data.get("join_welcome_service")
+    if welcome_service is not None and getattr(getattr(update, "effective_chat", None), "type", "") == "private":
+        try:
+            await welcome_service.deliver_pending(int(user.id))
+        except Exception:
+            log.exception("Could not deliver pending Force-Join welcome for user %s", user.id)
+
     # Real, live Telegram verification — never assume a click means the
     # user actually joined.
     membership_status = "member" if user.id == CONFIG.owner_id else await _membership_status(context, user.id)
@@ -172,15 +182,6 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML", reply_markup=membership_gate_keyboard(_join_url())
         )
         return
-
-    # A member who could not be DM'd at join time receives their saved
-    # one-time greeting after they open the Bot in a private chat.
-    welcome_service = context.bot_data.get("join_welcome_service")
-    if welcome_service is not None and getattr(getattr(update, "effective_chat", None), "type", "") == "private":
-        try:
-            await welcome_service.deliver_pending(int(user.id))
-        except Exception:
-            log.exception("Could not deliver pending Force-Join welcome for user %s", user.id)
 
     if launch_new_giveaway:
         from handlers.giveaway_wizard import start_wizard
