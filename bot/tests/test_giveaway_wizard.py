@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from telegram.error import BadRequest
+
 from config import CONFIG
 from services.giveaway_service import GiveawayService, ActiveGiveawayConflict
 from handlers import giveaway_wizard as wizard
@@ -622,3 +624,48 @@ async def test_legacy_host_channel_owner_mismatch_is_reported_without_mutation(r
     assert conflicts[0]["channel_owner_id"] == 8899096580
     assert conflicts[0]["reason"] == "host_owner_mismatch"
     assert (await service.get(legacy.id)).data["state"] == "ACTIVE"
+
+
+
+class ExpiredCallbackAckQuery(FakeQuery):
+    async def answer(self, text=None, show_alert=False):
+        raise BadRequest(
+            "Query is too old and response timeout expired or query id is invalid"
+        )
+
+
+@pytest.mark.asyncio
+async def test_expired_channel_input_callback_ack_does_not_abort_prompt():
+    user_data = {
+        "gw_channel_session": "session-expired-ack",
+        "gw_channel_session_created_at": time.time(),
+    }
+    context = FakeContext({}, user_data)
+    query = ExpiredCallbackAckQuery(encode("gw_host_input", "session-expired-ack"), HOST_ID)
+    update = SimpleNamespace(callback_query=query, effective_user=FakeUser(HOST_ID))
+
+    await wizard.start_giveaway_host_channel_input_callback(update, context)
+
+    assert user_data["awaiting_giveaway_host_channel_input"] is True
+    assert len(query.message.replies) == 1
+    assert "channel" in query.message.replies[0][0].casefold()
+
+
+@pytest.mark.asyncio
+async def test_expired_cancel_callback_ack_still_returns_to_channel_picker():
+    user_data = {
+        "gw_channel_session": "session-cancel-expired-ack",
+        "gw_channel_session_created_at": time.time(),
+        "awaiting_giveaway_host_channel_input": True,
+    }
+    context = FakeContext({}, user_data)
+    query = ExpiredCallbackAckQuery(
+        encode("gw_host_input_cancel", "session-cancel-expired-ack"), HOST_ID
+    )
+    update = SimpleNamespace(callback_query=query, effective_user=FakeUser(HOST_ID))
+
+    await wizard.cancel_giveaway_host_channel_input_callback(update, context)
+
+    assert "awaiting_giveaway_host_channel_input" not in user_data
+    assert len(query.message.replies) == 1
+    assert query.message.replies[0][1] is not None
