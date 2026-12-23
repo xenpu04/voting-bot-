@@ -67,7 +67,7 @@ HELP = (
     "<code>/admin moderation &lt;bootstrap|chat_id|@handle&gt; on|off</code>\n"
     "<code>/admin channels</code> — check live membership in all known chats (main Owner only)\n"
     "<code>/admin giveaways</code> — read-only host/channel ownership audit (main Owner only)\n"
-    "<code>/admin welcomedm [on|off]</code> — toggle Force-Join welcome DMs (main Owner only)\n"
+    "<code>/admin welcomedm [on|off]</code> — toggle private Force-Join welcomes (main Owner only)\n"
     "<code>/admin welcomedm add &lt;@username|chat_id&gt;</code> — attach a channel/group\n"
     "<code>/admin welcomedm remove &lt;@username|chat_id&gt;</code> — detach a welcome target\n"
     "<code>/admin premiumemoji</code> — turn premium custom emoji on/off\n"
@@ -789,7 +789,8 @@ async def _welcome_dm_admin(update, context, rest):
         await message.reply_text(
             f"✅ <b>{'Attached' if created else 'Re-activated'}</b>: {esc(record.data.get('title') or rest[1])}\n"
             f"Chat ID: <code>{esc(record.data.get('chat_id'))}</code>\n"
-            "New member joins in this chat can now trigger one welcome DM.",
+            "New group members receive a private-to-them welcome without starting the Bot. "
+            "Channel links can send a real DM only when the invite link requires an admin-approved join request.",
             parse_mode="HTML",
         )
         rest = []
@@ -836,10 +837,11 @@ async def _welcome_dm_admin(update, context, rest):
         "",
         "Add: <code>/admin welcomedm add @username_or_chat_id</code>",
         "Remove: <code>/admin welcomedm remove @username_or_chat_id</code>",
-        "The Bot must be an administrator in an attached chat.",
-        "A private DM is possible only after the member has started the Bot.",
-        "Users who have not started it receive the saved welcome after their next /start.",
-        "One welcome is sent per member per target chat.",
+        "Groups/supergroups: the Bot needs administrator permission 'Send Welcome Messages'.",
+        "Their welcome is private to the joining member in the group timeline; it is not a normal one-to-one bot chat.",
+        "Channels: the invite link must require admin approval (Join Request), and the Bot needs 'Invite Users'.",
+        "Join-request links can receive a real private DM for five minutes while the request is pending.",
+        "Each genuine join event gets one welcome; replayed Telegram updates are deduplicated.",
     ])
     toggle_label = "Turn OFF" if service.enabled else "Turn ON"
     toggle_action = "off" if service.enabled else "on"
