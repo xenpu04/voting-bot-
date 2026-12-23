@@ -812,7 +812,7 @@ def build_application() -> Application:
         .concurrent_updates(UserKeyedUpdateProcessor(CONFIG.update_concurrency, queue_size=CONFIG.update_queue_size))
         .request(HTTPXRequest(**request_kwargs))
         .get_updates_request(HTTPXRequest(**get_updates_kwargs))
-        .rate_limiter(AIORateLimiter(overall_max_rate=25, group_max_rate=0, max_retries=3))
+        .rate_limiter(AIORateLimiter(overall_max_rate=25, group_max_rate=18, group_time_period=60, max_retries=3))
         .post_init(post_init)
         .post_shutdown(post_shutdown)
         .build()
