@@ -170,6 +170,90 @@ async def _queue_creator_results(context: ContextTypes.DEFAULT_TYPE, giveaway_id
         logger.warning("Creator winner-result projection could not be queued", exc_info=True)
 
 
+async def _cleanup_ended_live_leaderboard(context: ContextTypes.DEFAULT_TYPE, giveaway_id: str) -> None:
+    """Remove only the tracked legacy live-board post(s), never contestant cards."""
+    contestant_service = context.bot_data.get("contestant_service")
+    if contestant_service is None:
+        return
+    try:
+        await contestant_service.remove_live_leaderboard(context.bot, giveaway_id)
+    except Exception:
+        logger.warning("Could not remove the ended giveaway's old live leaderboard.", exc_info=True)
+
+
+async def _final_results_announcement(
+    context: ContextTypes.DEFAULT_TYPE, giveaway_id: str, winner_ids: set[str]
+) -> tuple[object | None, str]:
+    """Build one end-of-campaign card: every winner first, final top-10 below."""
+    giveaway_service = context.bot_data["giveaway_service"]
+    giveaway = await giveaway_service.get(giveaway_id)
+    if giveaway is None:
+        return None, "🏁 <b>GIVEAWAY ENDED</b>"
+
+    leaderboard = context.bot_data["leaderboard"]
+    ranked = await leaderboard.ranked_all(giveaway_id)
+    winner_ids = {str(item) for item in winner_ids}
+    ranked_by_id = {str(item.id): item for item in ranked}
+    winners = [item for item in ranked if str(item.id) in winner_ids]
+
+    # Preserve selected winners in the announcement if an entry's status
+    # changed between selection and rendering; prefer reconciled leaderboard
+    # totals whenever that participant is still ranked.
+    records = context.bot_data.get("records")
+    missing_winners = []
+    for participant_id in winner_ids:
+        if participant_id not in ranked_by_id and records is not None:
+            participant = await records.get(participant_id)
+            if participant is not None and participant.type == "PARTICIPANT":
+                missing_winners.append(participant)
+    winners.extend(missing_winners)
+    winners.sort(key=lambda item: (
+        -max(0, int(item.data.get("votes", 0) or 0)),
+        str(item.data.get("name") or "").casefold(),
+    ))
+
+    title = esc(giveaway.data.get("title") or "Giveaway")
+    lines = [
+        "🏁 <b>GIVEAWAY ENDED</b>",
+        f"<b>{title}</b>",
+        "━━━━━━━━━━━━━━━━",
+        "",
+    ]
+    if winners:
+        lines.append(f"🏆 <b>WINNERS SELECTED · {len(winners)}</b>")
+        winner_medals = ("🥇", "🥈", "🥉")
+        for index, participant in enumerate(winners):
+            medal = winner_medals[index] if index < len(winner_medals) else f"{index + 1}."
+            lines.append(
+                "<blockquote>"
+                f"{medal} <b>{esc(participant.data.get('name') or 'Winner')}</b>\n"
+                f"🆔 <code>{esc(participant.data.get('telegram_id') or '—')}</code>\n"
+                f"🗳 <b>{max(0, int(participant.data.get('votes', 0) or 0))}</b> votes"
+                "</blockquote>"
+            )
+    else:
+        lines.append(
+            "ℹ️ <b>No eligible winners</b>\n"
+            f"No participant reached the minimum of {max(0, int(giveaway.data.get('min_votes', 0) or 0))} votes."
+        )
+
+    lines.extend(["", "📊 <b>FINAL LEADERBOARD · TOP 10</b>", "━━━━━━━━━━━━━━━━"])
+    if not ranked:
+        lines.append("No approved participants to rank.")
+    else:
+        medals = ("🥇", "🥈", "🥉")
+        for index, participant in enumerate(ranked[:10]):
+            marker = medals[index] if index < len(medals) else f"{index + 1}."
+            winner_tag = " · 🏆 WINNER" if str(participant.id) in winner_ids else ""
+            lines.append(
+                f"{marker} <b>{esc(participant.data.get('name') or 'Participant')}</b> · "
+                f"<b>{max(0, int(participant.data.get('votes', 0) or 0))}</b> votes{winner_tag}"
+            )
+    total_votes = sum(max(0, int(item.data.get("votes", 0) or 0)) for item in ranked)
+    lines.extend(["", f"📈 Total counted votes: <b>{total_votes}</b>"])
+    return giveaway, "\n".join(lines)
+
+
 async def end_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not context.args:
         await update.message.reply_text("Usage: /end <giveaway_id>")
@@ -191,6 +275,7 @@ async def end_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if ended is None:
         await update.message.reply_text("ℹ️ This giveaway has already been ended.")
         return
+    await _cleanup_ended_live_leaderboard(context, giveaway_id)
     winners = await winner_service.select_winners(giveaway_id, update.effective_user.id)
 
     if isinstance(winners, dict) and winners.get("needs_host_selection"):
@@ -203,20 +288,17 @@ async def end_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    if not winners:
-        await _queue_creator_results(context, giveaway_id, set())
-        await update.message.reply_text("🏁 Giveaway ended. No participant met the minimum vote requirement.")
-        return
-
-    await _queue_creator_results(context, giveaway_id, {str(w.id) for w in winners})
-    lines = ["🏆 <b>GIVEAWAY ENDED</b>\n▰▰▰▰▰▰▱▱▱▱▱▱\n<i>Congratulations to our winners!</i>\n"]
-    for w in winners:
-        lines.append(f"<blockquote>🥇 <b>{esc(w.data['name'])}</b>\n🆔 <code>{w.data['telegram_id']}</code>\n🗳 {w.data.get('votes', 0)} votes</blockquote>")
-    text = "\n\n".join(lines)
-
-    giveaway = await giveaway_service.get(giveaway_id)
-    await context.bot.send_message(chat_id=giveaway.data["channel_id"], text=text, parse_mode="HTML")
-    await update.message.reply_text("✅ Winners announced in the channel.")
+    winner_ids = {str(w.id) for w in winners} if winners else set()
+    await _queue_creator_results(context, giveaway_id, winner_ids)
+    giveaway, text = await _final_results_announcement(context, giveaway_id, winner_ids)
+    if giveaway is not None:
+        await context.bot.send_message(
+            chat_id=giveaway.data["channel_id"], text=text, parse_mode="HTML"
+        )
+    if winners:
+        await update.message.reply_text("✅ Winners and final leaderboard announced in the channel.")
+    else:
+        await update.message.reply_text("🏁 No eligible winners. Final leaderboard announced in the channel.")
 
 
 async def votingdetails_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -369,7 +451,6 @@ async def tie_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     audit_service = context.bot_data["audit_service"]
     giveaway = await giveaway_service.get(giveaway_id)
 
-    lines = ["🏆 <b>GIVEAWAY ENDED</b>\n▰▰▰▰▰▰▱▱▱▱▱▱\n<i>Congratulations to our winners!</i>\n"]
     for pid in selected:
         participant = await vote_service.records.get(pid)
         if participant is None:
@@ -378,16 +459,15 @@ async def tie_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             "winner_selected", update.effective_user.id, giveaway_id=giveaway_id,
             details={"participant_id": pid, "votes": participant.data.get("votes", 0), "via": "host_tiebreak"},
         )
-        lines.append(
-            f"<blockquote>🥇 <b>{esc(participant.data['name'])}</b>\n🆔 <code>{participant.data['telegram_id']}</code>\n"
-            f"🗳 {participant.data.get('votes', 0)} votes</blockquote>"
-        )
 
-    await _queue_creator_results(context, giveaway_id, {str(pid) for pid in selected})
-    text = "\n\n".join(lines)
+    winner_ids = {str(pid) for pid in selected}
+    await _queue_creator_results(context, giveaway_id, winner_ids)
+    giveaway, text = await _final_results_announcement(context, giveaway_id, winner_ids)
     if giveaway:
-        await context.bot.send_message(chat_id=giveaway.data["channel_id"], text=text, parse_mode="HTML")
-    await safe_edit(query, "✅ Winners confirmed and announced in the channel.")
+        await context.bot.send_message(
+            chat_id=giveaway.data["channel_id"], text=text, parse_mode="HTML"
+        )
+    await safe_edit(query, "✅ Winners and final leaderboard announced in the channel.")
     await query.answer()
 
 
@@ -754,34 +834,33 @@ async def _dash_end_confirmed(update, context, giveaway_id):
     if ended is None:
         await query.answer("ℹ️ This giveaway has already been ended.", show_alert=True)
         return
+    await _cleanup_ended_live_leaderboard(context, giveaway_id)
     winners = await winner_service.select_winners(giveaway_id, update.effective_user.id)
 
     if isinstance(winners, dict) and winners.get("needs_host_selection"):
         candidates = winners["candidates"]
-        await safe_edit(query, 
+        await safe_edit(
+            query,
             f"🏁 There's a {len(candidates)}-way tie at the top. Pick the winner(s):",
-            reply_markup=tie_break_picker(giveaway_id, [c.id for c in candidates],
-                                           {c.id: c.data["name"] for c in candidates}),
+            reply_markup=tie_break_picker(
+                giveaway_id, [candidate.id for candidate in candidates],
+                {candidate.id: candidate.data["name"] for candidate in candidates},
+            ),
         )
         await query.answer()
         return
 
-    if not winners:
-        await _queue_creator_results(context, giveaway_id, set())
-        await safe_edit(query, "🏁 Giveaway ended. No participant met the minimum vote requirement.")
-        await query.answer()
-        return
-
-    await _queue_creator_results(context, giveaway_id, {str(w.id) for w in winners})
-    lines = ["🏆 <b>GIVEAWAY ENDED</b>\n▰▰▰▰▰▰▱▱▱▱▱▱\n<i>Congratulations to our winners!</i>\n"]
-    for w in winners:
-        lines.append(f"<blockquote>🥇 <b>{esc(w.data['name'])}</b>\n🆔 <code>{w.data['telegram_id']}</code>\n🗳 {w.data.get('votes', 0)} votes</blockquote>")
-    text = "\n\n".join(lines)
-
-    giveaway = await giveaway_service.get(giveaway_id)
+    winner_ids = {str(w.id) for w in winners} if winners else set()
+    await _queue_creator_results(context, giveaway_id, winner_ids)
+    giveaway, text = await _final_results_announcement(context, giveaway_id, winner_ids)
     if giveaway:
-        await context.bot.send_message(chat_id=giveaway.data["channel_id"], text=text, parse_mode="HTML")
-    await safe_edit(query, "✅ Giveaway ended. Winners announced in the channel.")
+        await context.bot.send_message(
+            chat_id=giveaway.data["channel_id"], text=text, parse_mode="HTML"
+        )
+    if winners:
+        await safe_edit(query, "✅ Giveaway ended. Winners and final leaderboard announced in the channel.")
+    else:
+        await safe_edit(query, "🏁 Giveaway ended with no eligible winners. Final leaderboard announced in the channel.")
     await query.answer()
 
 
