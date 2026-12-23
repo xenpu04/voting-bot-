@@ -129,9 +129,9 @@ async def test_auto_approved_does_not_send_a_moderation_review(records, audit):
     # An automatically approved entry is published, but no review DM/button
     # is sent to either the host or the Main Owner.
     channel_posts = [row for row in fake_bot.sent if row[0] == giveaway.data["channel_id"]]
-    assert len(channel_posts) == 2
+    assert len(channel_posts) == 1
     assert any("Nᴀᴍᴇ:" in row[1] for row in channel_posts)
-    assert any("LIVE TOP 3 LEADERBOARD" in row[1] for row in channel_posts)
+    assert not any("LIVE TOP 3 LEADERBOARD" in row[1] for row in channel_posts)
     assert not any(row[0] in {HOST_ID, REVIEW_CHAT_ID} for row in fake_bot.sent)
     assert any("approved" in reply.casefold() for reply in message.replies)
 

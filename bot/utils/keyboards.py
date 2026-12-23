@@ -205,8 +205,78 @@ def giveaways_submenu() -> InlineKeyboardMarkup:
     rows = [
         [_btn("🎁 New Giveaway", encode("gw_create"), SUCCESS)],
         [_btn("🗂 My Giveaways", encode("gw_manage"), PRIMARY)],
+        [_btn("👤 My Participation", encode("my_participation"), PRIMARY)],
         [_btn("🏠 Back to Menu", encode("home"))],
     ]
+    return InlineKeyboardMarkup(rows)
+
+
+def participant_entries_keyboard(entries, page: int, total_pages: int) -> InlineKeyboardMarkup:
+    rows = []
+    for entry in entries:
+        title = str(entry.get("giveaway_title") or "Giveaway")[:32]
+        name = str(entry.get("participant_name") or "Your entry")[:20]
+        rows.append([_btn(
+            f"🎁 {title} · {name}",
+            encode("p_lb", entry["participant_id"], "1"),
+            PRIMARY,
+        )])
+    nav = []
+    if page > 1:
+        nav.append(_btn("← Previous", encode("p_entries", str(page - 1)), PRIMARY))
+    if page < total_pages:
+        nav.append(_btn("Next →", encode("p_entries", str(page + 1)), PRIMARY))
+    if nav:
+        rows.append(nav)
+    rows.append([_btn("🏠 Back to Menu", encode("home"), PRIMARY)])
+    return InlineKeyboardMarkup(rows)
+
+
+def participant_leaderboard_keyboard(
+    own_participant_id: str, ranked, page: int, total_pages: int
+) -> InlineKeyboardMarkup:
+    rows = []
+    page_size = 10
+    start = (page - 1) * page_size
+    for participant in ranked[start:start + page_size]:
+        name = str(participant.data.get("name") or "Contestant")[:36]
+        rows.append([_btn(
+            f"👥 Voters · {name}",
+            encode("p_voters", own_participant_id, participant.id, "1"),
+            PRIMARY,
+        )])
+    nav = []
+    if page > 1:
+        nav.append(_btn("← Previous", encode("p_lb", own_participant_id, str(page - 1)), PRIMARY))
+    if page < total_pages:
+        nav.append(_btn("Next →", encode("p_lb", own_participant_id, str(page + 1)), PRIMARY))
+    if nav:
+        rows.append(nav)
+    rows.append([_btn("↩️ My Participation", encode("p_entries", "1"), PRIMARY)])
+    return InlineKeyboardMarkup(rows)
+
+
+def participant_voters_keyboard(
+    own_participant_id: str, target_participant_id: str, page: int, total_pages: int
+) -> InlineKeyboardMarkup:
+    rows = []
+    nav = []
+    if page > 1:
+        nav.append(_btn(
+            "← Previous",
+            encode("p_voters", own_participant_id, target_participant_id, str(page - 1)),
+            PRIMARY,
+        ))
+    if page < total_pages:
+        nav.append(_btn(
+            "Next →",
+            encode("p_voters", own_participant_id, target_participant_id, str(page + 1)),
+            PRIMARY,
+        ))
+    if nav:
+        rows.append(nav)
+    rows.append([_btn("↩️ Back to Leaderboard", encode("p_lb", own_participant_id, "1"), PRIMARY)])
+    rows.append([_btn("🏠 Back to Menu", encode("home"), PRIMARY)])
     return InlineKeyboardMarkup(rows)
 
 
@@ -434,11 +504,12 @@ def confirm_cancel(action: str, *args) -> InlineKeyboardMarkup:
 
 
 def giveaway_picker(giveaways, action_prefix: str) -> InlineKeyboardMarkup:
-    """Pick a giveaway by tapping instead of typing/copy-pasting its ID."""
+    """Pick a running giveaway; short ID suffixes distinguish repeated titles."""
     rows = []
     for g in giveaways:
-        state_icon = "🟢" if g.data.get("state") == "ACTIVE" else "🔴"
-        label = f"{state_icon} {g.data.get('title', 'Untitled')}"
+        title = str(g.data.get("title") or "Untitled").strip()
+        short_id = str(g.id).rsplit("_", 1)[-1][-6:]
+        label = f"🟢 {title[:34]} · #{short_id}"
         rows.append([_btn(label, encode(action_prefix, g.id), PRIMARY)])
     rows.append([_btn("🏠 Back to Menu", encode("home"))])
     return InlineKeyboardMarkup(rows)

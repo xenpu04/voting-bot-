@@ -117,6 +117,10 @@ from handlers.pickers import (
     handle_custom_vote_amount_text,
 )
 from handlers.leaderboard import leaderboard_cmd
+from handlers.participant_leaderboard import (
+    my_participation_callback, participant_entries_page_callback,
+    participant_leaderboard_callback, participant_voters_callback,
+)
 from handlers.premium import (
     premium_menu_cmd, premium_menu_callback, plans_cmd, plan_selected_callback, payment_done_callback,
 )
@@ -355,13 +359,13 @@ async def post_init(application: Application) -> None:
         raise
 
     register_jobs(application)
-    # Only touch live channel posts after the stored active-giveaway set has
-    # passed its startup/restore verification above.
+    # Retire old tracked leaderboard posts after restore verification.
+    # Hosting channels now contain contestant cards only; standings are private/on-demand.
     for active_giveaway in active_giveaways:
         try:
-            await contestant_service.refresh_live_leaderboard(bot, active_giveaway.id)
+            await contestant_service.remove_live_leaderboard(bot, active_giveaway.id)
         except Exception:
-            logger.warning("Could not refresh live leaderboard for an active giveaway.", exc_info=True)
+            logger.warning("Could not remove an old live leaderboard post.", exc_info=True)
     if release_checkpoint is not None:
         # Consume the one-shot manifest only after the snapshot and active
         # giveaway set have been verified and background jobs are registered.
@@ -853,6 +857,10 @@ def build_application() -> Application:
     app.add_handler(CallbackQueryHandler(community_credit_request_callback, pattern=r"^community_req:"))
     app.add_handler(CallbackQueryHandler(home_callback, pattern=r"^home(:|$)"))
     app.add_handler(CallbackQueryHandler(giveaways_menu_callback, pattern=r"^giveaways(:|$)"))
+    app.add_handler(CallbackQueryHandler(my_participation_callback, pattern=r"^my_participation$"))
+    app.add_handler(CallbackQueryHandler(participant_entries_page_callback, pattern=r"^p_entries(:|$)"))
+    app.add_handler(CallbackQueryHandler(participant_leaderboard_callback, pattern=r"^p_lb:"))
+    app.add_handler(CallbackQueryHandler(participant_voters_callback, pattern=r"^p_voters:"))
     app.add_handler(CallbackQueryHandler(profile_menu_callback, pattern=r"^profile(:|$)"))
     app.add_handler(CallbackQueryHandler(channels_menu_callback, pattern=r"^channels(:|$)"))
     app.add_handler(CallbackQueryHandler(add_channel_start_callback, pattern=r"^ch_add(:|$)"))
