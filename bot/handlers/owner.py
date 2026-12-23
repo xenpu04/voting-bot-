@@ -67,6 +67,9 @@ HELP = (
     "<code>/admin moderation &lt;bootstrap|chat_id|@handle&gt; on|off</code>\n"
     "<code>/admin channels</code> — check live membership in all known chats (main Owner only)\n"
     "<code>/admin giveaways</code> — read-only host/channel ownership audit (main Owner only)\n"
+    "<code>/admin welcomedm [on|off]</code> — toggle Force-Join welcome DMs (main Owner only)\n"
+    "<code>/admin welcomedm add &lt;@username|chat_id&gt;</code> — attach a channel/group\n"
+    "<code>/admin welcomedm remove &lt;@username|chat_id&gt;</code> — detach a welcome target\n"
     "<code>/admin premiumemoji</code> — turn premium custom emoji on/off\n"
     "<code>/admin rewards</code> — view reward settings (main Owner only)\n"
     "<code>/admin rewards daily &lt;amount|on|off&gt;</code>\n"
@@ -747,6 +750,104 @@ class _OwnerPanelReply:
             rows.append([back])
             kwargs["reply_markup"] = InlineKeyboardMarkup(rows)
         return await self.query.edit_message_text(text=text, *args, **kwargs)
+
+
+async def _welcome_dm_admin(update, context, rest):
+    """Main-Owner control screen for one-time Force-Join welcome DMs."""
+    message = getattr(update, "effective_message", None) or getattr(update, "message", None)
+    user = getattr(update, "effective_user", None)
+    chat = getattr(update, "effective_chat", None)
+    if message is None or user is None or chat is None:
+        return
+    if chat.type != "private" or int(user.id) != int(CONFIG.owner_id):
+        await message.reply_text("❌ Run Force-Join Welcome DM controls in the private Bot chat as the main Owner.")
+        return
+
+    service = context.bot_data.get("join_welcome_service")
+    if service is None:
+        await message.reply_text("❌ Join Welcome DM service is not ready.")
+        return
+
+    action = str(rest[0]).strip().lower() if rest else "status"
+    audit = context.bot_data.get("audit_service")
+
+    if action in {"on", "off"}:
+        enabled = await service.set_enabled(action == "on")
+        if audit is not None:
+            await audit.log("join_welcome_dm_enabled" if enabled else "join_welcome_dm_disabled", user.id)
+    elif action == "add":
+        if len(rest) < 2:
+            await message.reply_text("Usage: <code>/admin welcomedm add @username_or_chat_id</code>", parse_mode="HTML")
+            return
+        try:
+            record, created = await service.add_target(rest[1], added_by=user.id)
+        except ValueError as exc:
+            await message.reply_text(f"❌ {esc(str(exc))}")
+            return
+        if audit is not None:
+            await audit.log("join_welcome_target_added", user.id, details={"chat_id": record.data.get("chat_id")})
+        await message.reply_text(
+            f"✅ <b>{'Attached' if created else 'Re-activated'}</b>: {esc(record.data.get('title') or rest[1])}\n"
+            f"Chat ID: <code>{esc(record.data.get('chat_id'))}</code>\n"
+            "New member joins in this chat can now trigger one welcome DM.",
+            parse_mode="HTML",
+        )
+        rest = []
+    elif action == "remove":
+        if len(rest) < 2:
+            await message.reply_text("Usage: <code>/admin welcomedm remove @username_or_chat_id</code>", parse_mode="HTML")
+            return
+        removed = await service.remove_target(rest[1])
+        if removed is None:
+            await message.reply_text("No active welcome target matched that username/chat ID.")
+            return
+        if audit is not None:
+            await audit.log("join_welcome_target_removed", user.id, details={"chat_id": removed.data.get("chat_id")})
+    elif action != "status":
+        await message.reply_text(
+            "Usage: <code>/admin welcomedm</code> · <code>on</code> · <code>off</code> · "
+            "<code>add @username_or_chat_id</code> · <code>remove @username_or_chat_id</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    targets = await service.list_targets()
+    lines = [
+        "👋 <b>FORCE-JOIN WELCOME DM</b>",
+        "",
+        f"Status: <b>{'ON' if service.enabled else 'OFF'}</b>",
+        f"Attached chats: <b>{len(targets)}</b>",
+        "",
+        "<b>Attached channels/groups:</b>",
+    ]
+    if targets:
+        for target in targets[:25]:
+            username = target.data.get("username")
+            suffix = f" · @{esc(username)}" if username else ""
+            lines.append(
+                f"• {esc(target.data.get('title') or 'Chat')}{suffix} "
+                f"(<code>{esc(target.data.get('chat_id'))}</code>)"
+            )
+        if len(targets) > 25:
+            lines.append(f"…and {len(targets) - 25} more. Use /admin welcomedm to refresh.")
+    else:
+        lines.append("No extra chats attached. The global and active-giveaway Force-Join channels are also detected automatically.")
+    lines.extend([
+        "",
+        "Add: <code>/admin welcomedm add @username_or_chat_id</code>",
+        "Remove: <code>/admin welcomedm remove @username_or_chat_id</code>",
+        "The Bot must be an administrator in an attached chat.",
+        "A private DM is possible only after the member has started the Bot.",
+        "Users who have not started it receive the saved welcome after their next /start.",
+        "One welcome is sent per member per target chat.",
+    ])
+    toggle_label = "Turn OFF" if service.enabled else "Turn ON"
+    toggle_action = "off" if service.enabled else "on"
+    keyboard = InlineKeyboardMarkup([
+        [_owner_button(toggle_label, f"owner_panel:join_welcome_dm_{toggle_action}")],
+        [_owner_button("↩ OWNER PANEL", "owner_panel")],
+    ])
+    await message.reply_text("\n".join(lines), parse_mode="HTML", reply_markup=keyboard)
 
 
 async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
