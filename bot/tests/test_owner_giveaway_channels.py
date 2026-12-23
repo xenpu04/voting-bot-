@@ -77,7 +77,7 @@ async def test_owner_panel_lists_every_active_giveaway_channel_and_campaign(monk
     )
 
     await _giveaway_channels_panel(update, context)
-    rendered = "\\n".join(reply[0] for reply in message.replies)
+    rendered = "\n".join(reply[0] for reply in message.replies)
 
     assert "Active giveaways: <b>3</b> · Active channels: <b>2</b>" in rendered
     assert "Alpha Giveaway Channel" in rendered
@@ -90,7 +90,7 @@ async def test_owner_panel_lists_every_active_giveaway_channel_and_campaign(monk
 
 @pytest.mark.asyncio
 async def test_owner_panel_channel_inventory_requires_private_main_owner(monkeypatch):
-    monkeypatch.setattr("handlers.owner.CONFIG.owner_id", 777)
+    monkeypatch.setattr("handlers.owner.CONFIG", SimpleNamespace(owner_id=777))
     message = FakeOwnerMessage()
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=888),
