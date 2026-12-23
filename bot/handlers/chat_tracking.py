@@ -28,6 +28,7 @@ PERMISSION_FIELDS = (
     "can_edit_messages",
     "can_delete_messages",
     "can_invite_users",
+    "can_send_welcome_messages",
     "can_restrict_members",
     "can_pin_messages",
     "can_manage_topics",
@@ -300,7 +301,9 @@ async def track_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                     logger.exception("Could not load campaign Force-Join targets for welcome DM")
             try:
                 if await welcome_service.is_target_chat(event.chat, force_join_refs):
-                    await welcome_service.send_for_join(voter, event.chat)
+                    await welcome_service.send_for_join(
+                        voter, event.chat, event_id=str(getattr(update, "update_id", ""))
+                    )
             except Exception:
                 # A welcome-DM failure must never stop vote membership reconciliation.
                 logger.exception("Could not process Force-Join welcome for user %s", voter_id)
