@@ -281,6 +281,30 @@ async def track_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     membership_service = context.bot_data.get("membership_service")
     notifications = context.bot_data.get("notifications")
     contestant_service = context.bot_data.get("contestant_service")
+
+    # Welcome DMs are only for actual Force-Join channels/groups. The
+    # giveaway destination channel is deliberately excluded: joining a
+    # voting channel alone must not trigger a Force-Join welcome.
+    if not old_is_member and new_is_member:
+        welcome_service = context.bot_data.get("join_welcome_service")
+        if welcome_service is not None:
+            force_join_refs = [CONFIG.required_channel]
+            if giveaway_service is not None:
+                try:
+                    for active_campaign in await giveaway_service.list_active():
+                        required = active_campaign.data.get("required_channels") or []
+                        if isinstance(required, (str, int)):
+                            required = [required]
+                        force_join_refs.extend(required)
+                except Exception:
+                    logger.exception("Could not load campaign Force-Join targets for welcome DM")
+            try:
+                if await welcome_service.is_target_chat(event.chat, force_join_refs):
+                    await welcome_service.send_for_join(voter, event.chat)
+            except Exception:
+                # A welcome-DM failure must never stop vote membership reconciliation.
+                logger.exception("Could not process Force-Join welcome for user %s", voter_id)
+
     if not all((vote_service, giveaway_service, membership_service)):
         return
 
