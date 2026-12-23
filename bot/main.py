@@ -81,6 +81,7 @@ from security.ban_guard import persistent_user_ban_guard
 from security.permissions import Permissions
 from services.bot_settings import BotSettingsService
 from services.community_service import CommunityService
+from services.join_welcome_service import JoinWelcomeService
 
 from handlers.start import (
     start_cmd, home_callback, giveaways_menu_callback, profile_menu_callback,
@@ -170,6 +171,8 @@ async def post_init(application: Application) -> None:
     restored_user_bans = await user_ban_service.load()
     bot_settings = BotSettingsService(records)
     await bot_settings.load()  # restore the persisted Premium Emoji ON/OFF preference
+    join_welcome_service = JoinWelcomeService(bot, records)
+    await join_welcome_service.load()
     audit = AuditService(records)
     if recovery_result.get("backup_restored"):
         await audit.log(
@@ -256,6 +259,7 @@ async def post_init(application: Application) -> None:
         "records": records,
         "user_ban_service": user_ban_service,
         "bot_settings": bot_settings,
+        "join_welcome_service": join_welcome_service,
         "audit_service": audit,
         "permissions": permissions,
         "community_service": community_service,
