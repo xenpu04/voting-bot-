@@ -188,17 +188,18 @@ async def post_init(application: Application) -> None:
         format_check=is_valid_groq_key_format,
         format_hint="'gsk_...'",
     )
+    groq_health = pool.health_report()
     if not pool.has_keys():
         logger.error(
-            "Automatic participant-name moderation is disabled: no non-empty GROQ_API_KEY value was loaded."
+            "Automatic participant-name moderation is disabled: no non-empty GROQ_API_KEY value was loaded. "
+            "Check /admin ai after updating the Testing environment variable."
         )
-        await notify_owner(
-            "⚠️ <b>AUTOMATIC NAME APPROVAL IS DISABLED</b>\n\n"
-            "This Bot deployment has no usable Groq API key loaded. New entries will remain in "
-            "manual review or the retry queue instead of receiving an automatic AI verdict. "
-            "Add a valid, non-empty <code>GROQ_API_KEY_1</code> value in Railway Variables "
-            "for this environment, then restart the Bot. Queued capacity/configuration entries "
-            "will be checked again automatically."
+    elif groq_health["wrong_format"]:
+        logger.error(
+            "Automatic participant-name moderation is disabled: %d/%d Groq API key(s) have an invalid format. "
+            "Check /admin ai; startup diagnostics are kept in Railway logs to avoid repeat Telegram alerts.",
+            groq_health["wrong_format"],
+            groq_health["configured_keys"],
         )
     ai = AiModerationService(pool)
     image_moderation = ImageModerationService(bot, pool, client_factory=ai.client_for_key)
@@ -285,48 +286,35 @@ async def post_init(application: Application) -> None:
     })
 
     active_giveaways = await giveaway_service.list_active()
-    # Older releases could create multiple active campaigns in one channel
-    # when numeric/string chat IDs did not compare equally. Never end any of
-    # those campaigns automatically; make the overlap visible to the Owner.
+    # Legacy duplicate/ownership conflicts are intentionally NOT sent as
+    # Telegram DMs on every process start. Railway deployments/restarts can
+    # happen for normal configuration updates, and repeating the same owner
+    # alert on every boot creates notification spam. The full read-only report
+    # remains available through /admin giveaways; keep a concise diagnostic
+    # in Railway logs until the conflicts are resolved.
     try:
         channel_conflicts = await giveaway_service.active_channel_conflicts()
         if channel_conflicts:
-            conflict_lines = []
-            for channel_id, campaigns in sorted(channel_conflicts.items()):
-                conflict_lines.append(f"Channel <code>{esc(channel_id)}</code>:")
-                for campaign in campaigns:
-                    conflict_lines.append(
-                        f"• {esc(campaign.data.get('title') or 'Giveaway')} · "
-                        f"host <code>{esc(campaign.data.get('host_id'))}</code> · "
-                        f"giveaway <code>{esc(campaign.id)}</code>"
-                    )
-            await notify_owner(
-                "⚠️ <b>MULTIPLE ACTIVE GIVEAWAYS SHARE A HOSTING CHANNEL</b>\n\n"
-                + "\n".join(conflict_lines)
-                + "\n\nNo campaigns were ended automatically. Review the host/channel assignments "
-                "and end only the campaign(s) you no longer want running."
+            summary = {
+                channel_id: [campaign.id for campaign in campaigns]
+                for channel_id, campaigns in sorted(channel_conflicts.items())
+            }
+            logger.warning(
+                "Active giveaway hosting-channel overlaps remain (no campaigns were changed): %s. "
+                "Run /admin giveaways for the read-only ownership report.",
+                summary,
             )
     except Exception:
         logger.exception("Could not check for overlapping active giveaway destinations.")
+
     try:
         ownership_conflicts = await giveaway_service.active_host_channel_ownership_conflicts()
         if ownership_conflicts:
-            ownership_lines = [
-                "⚠️ <b>GIVEAWAY HOST/CHANNEL OWNER MISMATCH</b>",
-                "",
-            ]
-            for item in ownership_conflicts:
-                ownership_lines.append(
-                    f"• <code>{esc(item['giveaway_id'])}</code> · channel "
-                    f"<code>{esc(item['channel_id'])}</code> · host "
-                    f"<code>{item['host_id']}</code> · channel owner "
-                    f"<code>{esc(item['channel_owner_id'] if item['channel_owner_id'] is not None else 'missing')}</code>"
-                )
-            ownership_lines.extend([
-                "",
-                "No campaigns were changed. Use <code>/admin giveaways</code> for the complete read-only audit.",
-            ])
-            await notify_owner("\n".join(ownership_lines))
+            logger.warning(
+                "Active giveaway host/channel ownership mismatches remain (no campaigns were changed): %s. "
+                "Run /admin giveaways for the read-only ownership report.",
+                ownership_conflicts,
+            )
     except Exception:
         logger.exception("Could not audit active giveaway host/channel ownership.")
 
@@ -395,18 +383,9 @@ async def post_init(application: Application) -> None:
         "ON" if bot_settings.premium_emoji_enabled else "OFF",
     )
 
-    try:
-        recovery_note = "Encrypted backup restored. " if recovery_result.get("backup_restored") else ""
-        await bot.send_message(
-            chat_id=CONFIG.owner_id,
-            text=(
-                f"✅ Bot started. {recovery_note}Restored {recovery_result.get('loaded', 0)} records; "
-                f"{len(active_giveaways)} active giveaway(s) resumed. Auto-end and background monitoring restarted. "
-                f"Payments are {'ON' if CONFIG.payments_enabled else 'OFF'}."
-            ),
-        )
-    except Exception:
-        pass
+    # Normal startup/redeploy status is recorded in Railway logs above.
+    # Avoid an unsolicited Telegram DM on every config-triggered redeploy;
+    # critical restore failures still use notify_owner earlier in this flow.
 
 
 async def post_shutdown(application: Application) -> None:
