@@ -141,6 +141,48 @@ async def track_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 
+async def track_chat_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """DM users privately while a Telegram join request is still pending.
+
+    Telegram exposes a temporary user_chat_id for five minutes. This route
+    can send a real private message without requiring the user to /start.
+    """
+    event = getattr(update, "chat_join_request", None)
+    if event is None:
+        return
+
+    welcome_service = context.bot_data.get("join_welcome_service")
+    user = getattr(event, "from_user", None)
+    user_chat_id = getattr(event, "user_chat_id", None)
+    if welcome_service is None or user is None or user_chat_id is None:
+        return
+
+    force_join_refs = [CONFIG.required_channel]
+    giveaway_service = context.bot_data.get("giveaway_service")
+    if giveaway_service is not None:
+        try:
+            for campaign in await giveaway_service.list_active():
+                required = campaign.data.get("required_channels") or []
+                if isinstance(required, (str, int)):
+                    required = [required]
+                force_join_refs.extend(required)
+        except Exception:
+            logger.exception("Could not load campaign Force-Join targets for join-request welcome")
+
+    try:
+        if await welcome_service.is_target_chat(event.chat, force_join_refs):
+            await welcome_service.send_for_join_request(
+                user, event.chat, int(user_chat_id),
+                event_id=str(getattr(update, "update_id", "")),
+            )
+    except Exception:
+        logger.exception(
+            "Could not process join-request welcome for user %s",
+            getattr(user, "id", "unknown"),
+        )
+
+
+
 async def refresh_known_chat_inventory(bot, records) -> list[dict]:
     """Re-check chat IDs already known from tracked chats, channels and giveaways.
 
