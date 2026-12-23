@@ -99,6 +99,76 @@ class LeaderboardService:
         counts = await self._effective_vote_counts(giveaway_id, [participant])
         return counts.get(participant_id, max(0, _safe_int(participant.data.get("votes"))))
 
+    async def entries_for_user(self, user_id: int) -> list[dict]:
+        """Return this Telegram user's approved/pending entries, one per giveaway."""
+        owned = await self.records.find("PARTICIPANT", telegram_id=int(user_id))
+        selected: dict[str, tuple[tuple[int, float], object, object]] = {}
+        for participant in owned:
+            if participant.status not in {"approved", "pending_review"}:
+                continue
+            giveaway_id = str(participant.data.get("giveaway_id") or "")
+            if not giveaway_id:
+                continue
+            giveaway = await self.records.get(giveaway_id)
+            if giveaway is None or giveaway.type != "GIVEAWAY":
+                continue
+            priority = (
+                1 if participant.status == "approved" else 0,
+                float(participant.created_at or 0),
+            )
+            previous = selected.get(giveaway_id)
+            if previous is None or priority > previous[0]:
+                selected[giveaway_id] = (priority, participant, giveaway)
+
+        result = []
+        for giveaway_id, (_priority, participant, giveaway) in selected.items():
+            result.append({
+                "giveaway_id": giveaway_id,
+                "giveaway_title": str(giveaway.data.get("title") or "Giveaway"),
+                "giveaway_state": str(giveaway.data.get("state") or giveaway.status or "UNKNOWN").upper(),
+                "participant_id": participant.id,
+                "participant_name": str(participant.data.get("name") or "Your entry"),
+                "entry_status": participant.status,
+                "created_at": participant.created_at or 0,
+            })
+        return sorted(result, key=lambda item: item["created_at"], reverse=True)
+
+    async def voters_page(
+        self,
+        giveaway_id: str,
+        participant_id: str,
+        *,
+        page: int = 1,
+        page_size: int = 15,
+    ) -> dict:
+        """Return paginated valid ballots; host vote adjustments have no voter identity."""
+        safe_page_size = max(1, min(25, int(page_size)))
+        votes = await self.records.find(
+            "VOTE", giveaway_id=str(giveaway_id), participant_id=str(participant_id)
+        )
+        valid_votes = [vote for vote in votes if vote.status == "valid"]
+        valid_votes.sort(key=lambda vote: vote.created_at or 0, reverse=True)
+        total = len(valid_votes)
+        total_pages = max(1, (total + safe_page_size - 1) // safe_page_size)
+        safe_page = max(1, min(int(page), total_pages))
+        start = (safe_page - 1) * safe_page_size
+        selected = valid_votes[start:start + safe_page_size]
+        voters = [
+            {
+                "name": str(vote.data.get("voter_name") or "").strip(),
+                "username": str(vote.data.get("voter_username") or "").strip().lstrip("@"),
+                "created_at": vote.created_at or 0,
+            }
+            for vote in selected
+        ]
+        return {
+            "voters": voters,
+            "total": total,
+            "page": safe_page,
+            "page_size": safe_page_size,
+            "total_pages": total_pages,
+        }
+
     def format_free(self, ranked) -> str:
         lines = [leaderboard_header(premium=False), ""]
         for i, p in enumerate(ranked):
