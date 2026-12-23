@@ -546,7 +546,7 @@ async def _giveaway_channels_panel(update, context):
     active = await giveaway_service.list_active()
     if not active:
         await message.reply_text(
-            "📡 <b>LIVE GIVEAWAY CHANNELS</b>\\n\\n"
+            "📡 <b>LIVE GIVEAWAY CHANNELS</b>\n\n"
             "There are no active giveaways, so no live giveaway destinations are currently in use.",
             parse_mode="HTML",
         )
@@ -565,7 +565,7 @@ async def _giveaway_channels_panel(update, context):
 
     if not references:
         await message.reply_text(
-            "⚠️ <b>ACTIVE GIVEAWAYS FOUND, BUT NONE HAS A SAVED CHANNEL ID.</b>\\n"
+            "⚠️ <b>ACTIVE GIVEAWAYS FOUND, BUT NONE HAS A SAVED CHANNEL ID.</b>\n"
             "Use <code>/admin giveaways</code> to inspect the affected records.",
             parse_mode="HTML",
         )
@@ -580,6 +580,7 @@ async def _giveaway_channels_panel(update, context):
                 "key": str(channel.id),
                 "chat": channel,
                 "campaigns": item["campaigns"],
+                "ref": ref,
                 "lookup_error": None,
             }
         except TelegramError as exc:
@@ -587,6 +588,7 @@ async def _giveaway_channels_panel(update, context):
                 "key": ref.casefold() if ref.startswith("@") else ref,
                 "chat": None,
                 "campaigns": item["campaigns"],
+                "ref": ref,
                 "lookup_error": type(exc).__name__,
             }
         except Exception as exc:
@@ -594,6 +596,7 @@ async def _giveaway_channels_panel(update, context):
                 "key": ref.casefold() if ref.startswith("@") else ref,
                 "chat": None,
                 "campaigns": item["campaigns"],
+                "ref": ref,
                 "lookup_error": type(exc).__name__,
             }
 
@@ -607,10 +610,7 @@ async def _giveaway_channels_panel(update, context):
             "refs": set(),
         })
         group["campaigns"].extend(item["campaigns"])
-        group["refs"].add(
-            str(item["chat"].id) if item["chat"] is not None
-            else next((row["ref"] for row in references.values() if row["campaigns"] is item["campaigns"]), item["key"])
-        )
+        group["refs"].add(item["ref"])
         if group["chat"] is None and item["chat"] is not None:
             group["chat"] = item["chat"]
             group["lookup_error"] = None
@@ -696,14 +696,14 @@ async def _giveaway_channels_panel(update, context):
     for line in lines:
         addition = len(line) + (1 if current else 0)
         if current and current_size + addition > 3400:
-            chunks.append("\\n".join(current))
+            chunks.append("\n".join(current))
             current = [line]
             current_size = len(line)
         else:
             current.append(line)
             current_size += addition
     if current:
-        chunks.append("\\n".join(current))
+        chunks.append("\n".join(current))
     for chunk in chunks:
         await message.reply_text(chunk, parse_mode="HTML")
 
