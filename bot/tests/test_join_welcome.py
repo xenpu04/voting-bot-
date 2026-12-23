@@ -151,3 +151,86 @@ async def test_respects_user_opt_out_and_global_toggle(welcome_service, welcome_
     assert await welcome_service.send_for_join(
         SimpleNamespace(id=12348, first_name="Disabled", is_bot=False), chat
     ) is False
+
+
+
+@pytest.mark.asyncio
+async def test_chat_member_join_event_triggers_force_join_welcome_once(
+    welcome_service, welcome_bot, monkeypatch
+):
+    from handlers import chat_tracking
+
+    monkeypatch.setattr(
+        chat_tracking,
+        "CONFIG",
+        SimpleNamespace(required_channel="@welcome_group"),
+    )
+
+    class FakeGiveawayService:
+        async def list_active(self):
+            return []
+
+    user = SimpleNamespace(id=12349, first_name="Joiner", is_bot=False)
+    chat = welcome_bot.chats["@welcome_group"]
+
+    def make_update(old_status, new_status):
+        event = SimpleNamespace(
+            chat=chat,
+            old_chat_member=SimpleNamespace(status=old_status),
+            new_chat_member=SimpleNamespace(status=new_status, user=user),
+        )
+        return SimpleNamespace(chat_member=event)
+
+    context = SimpleNamespace(
+        bot_data={
+            "join_welcome_service": welcome_service,
+            "giveaway_service": FakeGiveawayService(),
+        }
+    )
+
+    await chat_tracking.track_chat_member(make_update("left", "member"), context)
+    await chat_tracking.track_chat_member(make_update("member", "administrator"), context)
+
+    assert len(welcome_bot.sent) == 1
+    record = (await welcome_service.records.find("JOIN_WELCOME_DM", user_id=user.id))[0]
+    assert record.status == "sent"
+
+
+@pytest.mark.asyncio
+async def test_vote_destination_is_not_a_welcome_target_by_itself(
+    welcome_service, welcome_bot, monkeypatch
+):
+    from handlers import chat_tracking
+
+    monkeypatch.setattr(
+        chat_tracking,
+        "CONFIG",
+        SimpleNamespace(required_channel="@different_force_join"),
+    )
+
+    class FakeGiveawayService:
+        async def list_active(self):
+            return [
+                SimpleNamespace(data={
+                    "required_channels": [],
+                    "channel_id": -100501,
+                })
+            ]
+
+    user = SimpleNamespace(id=12350, first_name="Voter", is_bot=False)
+    event = SimpleNamespace(
+        chat=welcome_bot.chats["@welcome_group"],
+        old_chat_member=SimpleNamespace(status="left"),
+        new_chat_member=SimpleNamespace(status="member", user=user),
+    )
+    context = SimpleNamespace(
+        bot_data={
+            "join_welcome_service": welcome_service,
+            "giveaway_service": FakeGiveawayService(),
+        }
+    )
+
+    await chat_tracking.track_chat_member(SimpleNamespace(chat_member=event), context)
+
+    assert welcome_bot.sent == []
+    assert await welcome_service.records.find("JOIN_WELCOME_DM", user_id=user.id) == []
