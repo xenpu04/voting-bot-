@@ -173,6 +173,15 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    # A member who could not be DM'd at join time receives their saved
+    # one-time greeting after they open the Bot in a private chat.
+    welcome_service = context.bot_data.get("join_welcome_service")
+    if welcome_service is not None and getattr(getattr(update, "effective_chat", None), "type", "") == "private":
+        try:
+            await welcome_service.deliver_pending(int(user.id))
+        except Exception:
+            log.exception("Could not deliver pending Force-Join welcome for user %s", user.id)
+
     if launch_new_giveaway:
         from handlers.giveaway_wizard import start_wizard
         await start_wizard(update, context)
