@@ -20,6 +20,7 @@ import time
 import uuid
 
 from telegram import Update
+from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from config import CONFIG
@@ -43,6 +44,28 @@ from utils.keyboards import (
 )
 
 logger = logging.getLogger("giveaway_wizard")
+
+async def _answer_callback_safely(query, text: str | None = None, show_alert: bool = False) -> bool:
+    """Acknowledge a callback without failing the wizard when Telegram has expired it."""
+    kwargs = {}
+    if text is not None:
+        kwargs["text"] = text
+    if show_alert:
+        kwargs["show_alert"] = True
+    try:
+        await query.answer(**kwargs)
+        return True
+    except BadRequest as exc:
+        message = str(exc).casefold()
+        if (
+            "query is too old" in message
+            or "response timeout expired" in message
+            or "query id is invalid" in message
+        ):
+            logger.debug("Skipped an expired Telegram callback acknowledgement in the giveaway wizard.")
+            return False
+        raise
+
 
 _OPTIONAL_STEPS = {"description", "prize", "duration", "min_votes", "max_winners"}
 _PREVIOUS_STEP = {
@@ -901,12 +924,14 @@ async def start_giveaway_host_channel_input_callback(update: Update, context: Co
         or update.effective_user is None
         or not _channel_session_is_current(context, session_key)
     ):
-        await query.answer("This channel setup has expired. Tap Create Giveaway again.", show_alert=True)
+        await _answer_callback_safely(
+            query, "This channel setup has expired. Tap Create Giveaway again.", show_alert=True
+        )
         return
 
     clear_awaiting_states(context.user_data)
     context.user_data["awaiting_giveaway_host_channel_input"] = True
-    await query.answer()
+    await _answer_callback_safely(query)
     await query.message.reply_text(
         giveaway_host_channel_input_text(),
         parse_mode="HTML",
@@ -925,13 +950,18 @@ async def cancel_giveaway_host_channel_input_callback(update: Update, context: C
         or update.effective_user is None
         or not _channel_session_is_current(context, session_key)
     ):
-        await query.answer("This channel setup has expired. Tap Create Giveaway again.", show_alert=True)
+        await _answer_callback_safely(
+            query, "This channel setup has expired. Tap Create Giveaway again.", show_alert=True
+        )
         return
 
     context.user_data.pop("awaiting_giveaway_host_channel_input", None)
+    # Acknowledge before the channel lookup so Telegram's callback deadline
+    # is not consumed by storage/network work. Expired acknowledgements are
+    # harmless: the picker can still be sent as a normal chat message.
+    await _answer_callback_safely(query)
     host_channels = context.bot_data.get("giveaway_host_channel_service")
     channels = await host_channels.list_for_owner(update.effective_user.id)
-    await query.answer()
     await query.message.reply_text(
         host_pick_channel_text() if channels else giveaway_host_channel_empty_text(),
         parse_mode="HTML",
