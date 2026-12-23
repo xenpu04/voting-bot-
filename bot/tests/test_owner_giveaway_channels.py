@@ -46,7 +46,7 @@ class FakeGiveaways:
 
 @pytest.mark.asyncio
 async def test_owner_panel_lists_every_active_giveaway_channel_and_campaign(monkeypatch):
-    monkeypatch.setattr("handlers.owner.CONFIG.owner_id", 777)
+    monkeypatch.setattr("handlers.owner.CONFIG", SimpleNamespace(owner_id=777))
     active = [
         SimpleNamespace(
             id="giveaway_alpha_001",
