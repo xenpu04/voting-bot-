@@ -522,6 +522,192 @@ async def restore_backup_document(update: Update, context: ContextTypes.DEFAULT_
 
 
 
+
+
+async def _giveaway_channels_panel(update, context):
+    """Show every distinct destination currently used by an active giveaway."""
+    user = getattr(update, "effective_user", None)
+    chat = getattr(update, "effective_chat", None)
+    message = getattr(update, "effective_message", None) or getattr(update, "message", None)
+    if (
+        user is None or chat is None or message is None
+        or chat.type != "private"
+        or int(user.id) != int(CONFIG.owner_id)
+    ):
+        if message is not None:
+            await message.reply_text("❌ Main Owner access only. Open this report in the private Bot chat.")
+        return
+
+    giveaway_service = context.bot_data.get("giveaway_service")
+    if giveaway_service is None:
+        await message.reply_text("❌ Giveaway service is not ready.")
+        return
+
+    active = await giveaway_service.list_active()
+    if not active:
+        await message.reply_text(
+            "📡 <b>LIVE GIVEAWAY CHANNELS</b>\\n\\n"
+            "There are no active giveaways, so no live giveaway destinations are currently in use.",
+            parse_mode="HTML",
+        )
+        return
+
+    # Resolve every stored reference through Telegram first. That lets a
+    # legacy @username and a newer numeric chat ID collapse into one channel.
+    references = {}
+    for campaign in active:
+        raw = campaign.data.get("channel_id")
+        if raw in (None, ""):
+            continue
+        ref = str(raw).strip()
+        key = ref.casefold() if ref.startswith("@") else ref
+        references.setdefault(key, {"ref": ref, "campaigns": []})["campaigns"].append(campaign)
+
+    if not references:
+        await message.reply_text(
+            "⚠️ <b>ACTIVE GIVEAWAYS FOUND, BUT NONE HAS A SAVED CHANNEL ID.</b>\\n"
+            "Use <code>/admin giveaways</code> to inspect the affected records.",
+            parse_mode="HTML",
+        )
+        return
+
+    async def resolve_reference(item):
+        ref = item["ref"]
+        api_ref = int(ref) if ref.lstrip("-").isdigit() else ref
+        try:
+            channel = await context.bot.get_chat(api_ref)
+            return {
+                "key": str(channel.id),
+                "chat": channel,
+                "campaigns": item["campaigns"],
+                "lookup_error": None,
+            }
+        except TelegramError as exc:
+            return {
+                "key": ref.casefold() if ref.startswith("@") else ref,
+                "chat": None,
+                "campaigns": item["campaigns"],
+                "lookup_error": type(exc).__name__,
+            }
+        except Exception as exc:
+            return {
+                "key": ref.casefold() if ref.startswith("@") else ref,
+                "chat": None,
+                "campaigns": item["campaigns"],
+                "lookup_error": type(exc).__name__,
+            }
+
+    resolved = await asyncio.gather(*(resolve_reference(item) for item in references.values()))
+    grouped = {}
+    for item in resolved:
+        group = grouped.setdefault(item["key"], {
+            "chat": item["chat"],
+            "campaigns": [],
+            "lookup_error": item["lookup_error"],
+            "refs": set(),
+        })
+        group["campaigns"].extend(item["campaigns"])
+        group["refs"].add(
+            str(item["chat"].id) if item["chat"] is not None
+            else next((row["ref"] for row in references.values() if row["campaigns"] is item["campaigns"]), item["key"])
+        )
+        if group["chat"] is None and item["chat"] is not None:
+            group["chat"] = item["chat"]
+            group["lookup_error"] = None
+
+    bot_id = getattr(context.bot, "id", None)
+    if bot_id is None:
+        try:
+            bot_id = (await context.bot.get_me()).id
+        except Exception:
+            bot_id = None
+
+    async def inspect_group(group):
+        if group["chat"] is None:
+            group["bot_status"] = "UNKNOWN"
+            return
+        if bot_id is None:
+            group["bot_status"] = "UNKNOWN"
+            return
+        try:
+            member = await context.bot.get_chat_member(
+                chat_id=group["chat"].id,
+                user_id=int(bot_id),
+            )
+            raw_status = getattr(member, "status", "unknown")
+            status = str(getattr(raw_status, "value", raw_status)).lower().split(".")[-1]
+            if status in {"administrator", "creator"}:
+                group["bot_status"] = "ADMIN"
+            elif status in {"left", "kicked"}:
+                group["bot_status"] = "NOT IN CHANNEL"
+            else:
+                group["bot_status"] = "NOT ADMIN"
+        except Exception as exc:
+            group["bot_status"] = f"UNKNOWN ({type(exc).__name__})"
+
+    await asyncio.gather(*(inspect_group(group) for group in grouped.values()))
+
+    lines = [
+        "📡 <b>LIVE GIVEAWAY CHANNELS</b>",
+        f"Active giveaways: <b>{len(active)}</b> · Active channels: <b>{len(grouped)}</b>",
+        "<i>Built from active giveaway records, including older campaigns without a connected-channel link.</i>",
+        "",
+    ]
+    groups_sorted = sorted(
+        grouped.values(),
+        key=lambda group: str(
+            getattr(group["chat"], "title", None)
+            or getattr(group["chat"], "username", None)
+            or next(iter(group["refs"]), "Unknown")
+        ).casefold(),
+    )
+    for group in groups_sorted:
+        channel = group["chat"]
+        title = (
+            getattr(channel, "title", None)
+            or (f"@{channel.username}" if getattr(channel, "username", None) else None)
+            or next(iter(group["refs"]), "Unknown channel")
+        )
+        channel_id = str(getattr(channel, "id", None) or next(iter(group["refs"]), "Unknown"))
+        username = getattr(channel, "username", None) if channel is not None else None
+        status = group["bot_status"]
+        status_icon = "👑" if status == "ADMIN" else ("⛔" if status == "NOT IN CHANNEL" else ("⚠️" if status.startswith("UNKNOWN") else "🔸"))
+        lines.extend([
+            f"<b>{esc(str(title)[:100])}</b>",
+            f"Channel ID: <code>{esc(channel_id)}</code>"
+            + (f" · @{esc(username)}" if username else ""),
+            f"Bot access: {status_icon} <b>{esc(status)}</b>",
+            f"Running giveaways: <b>{len(group['campaigns'])}</b>",
+        ])
+        for campaign in sorted(group["campaigns"], key=lambda row: row.created_at):
+            data = campaign.data or {}
+            title_text = esc(str(data.get("title") or "Giveaway")[:90])
+            giveaway_id = esc(str(campaign.id))
+            host_id = esc(str(data.get("host_id") or "unknown"))
+            lines.append(f"• {title_text} · <code>{giveaway_id}</code> · host <code>{host_id}</code>")
+        lines.append("")
+
+    # Stay comfortably below Telegram's message limit, even with many
+    # active campaigns on one destination. The Owner Panel adapter adds
+    # its Back button to the first page automatically.
+    chunks = []
+    current = []
+    current_size = 0
+    for line in lines:
+        addition = len(line) + (1 if current else 0)
+        if current and current_size + addition > 3400:
+            chunks.append("\\n".join(current))
+            current = [line]
+            current_size = len(line)
+        else:
+            current.append(line)
+            current_size += addition
+    if current:
+        chunks.append("\\n".join(current))
+    for chunk in chunks:
+        await message.reply_text(chunk, parse_mode="HTML")
+
+
 async def owner_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Show the private control panel to the configured main Owner only."""
     query = update.callback_query
@@ -624,6 +810,8 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
             parse_mode="HTML",
             reply_markup=user_tools,
         )
+    elif action == "giveaway_channels":
+        await _giveaway_channels_panel(panel_update, context)
     elif action == "operations":
         await panel_update.message.reply_text(
             "🧰 <b>OPERATIONS</b>\\n\\nChoose one system operation.",
