@@ -163,8 +163,8 @@ def _voting_prompt() -> str:
         "Set the voting limit for each Telegram account in this giveaway.\n\n"
         "<b>Multi ON</b> — one vote for each contestant. An account may vote "
         "for A, B and C once each, but cannot vote for A twice.\n\n"
-        "<b>Multi OFF</b> — one vote total. An account may choose A or B or C; "
-        "after voting once, it cannot vote for another contestant in this giveaway.\n\n"
+        "<b>Multi OFF</b> — one vote total, with one active vote at a time. An account may move its vote "
+        "from A to B or C at any time; the previous entry's count is reduced automatically.\n\n"
         "This rule applies only to this giveaway. Self-voting is a separate setting."
     )
 
@@ -801,7 +801,7 @@ async def _create_giveaway_from_pending(
 
     end_time = rec.data.get("end_time")
     end_label = esc(fmt_time(end_time)) if end_time else "Manual · host ends from dashboard"
-    mode_text = "ON · one vote per contestant" if multi_vote_enabled else "OFF · one total vote per giveaway"
+    mode_text = "ON · one vote per contestant" if multi_vote_enabled else "OFF · one switchable active vote"
     text = (
         f"{heading('🎉', 'GIVEAWAY CREATED')}\n\n"
         f"<b>{esc(rec.data.get('title') or 'Giveaway')}</b> is ready.\n\n"
