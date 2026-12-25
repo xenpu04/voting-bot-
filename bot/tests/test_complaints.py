@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from handlers import complaints
+from utils.small_caps import sc
 
 
 class FakeMessage:
@@ -44,7 +45,7 @@ async def test_complaint_button_opens_private_composer(monkeypatch):
     assert context.user_data == {"awaiting_complaint": True}
     assert query.answers == [(None, False)]
     assert query.message.replies
-    assert "COMPLAINT BOX" in query.message.replies[0][0]
+    assert sc("COMPLAINT BOX") in query.message.replies[0][0]
 
 
 @pytest.mark.asyncio
@@ -87,7 +88,7 @@ async def test_complaint_submission_persists_and_notifies_owner(fake_bot, record
     assert saved[0].data["text"] == "The giveaway link does not open."
     assert saved[0].data["owner_notified"] is True
     assert fake_bot.sent and fake_bot.sent[0][0] == 777
-    assert "NEW USER COMPLAINT" in fake_bot.sent[0][1]
+    assert sc("NEW USER COMPLAINT") in fake_bot.sent[0][1]
     assert context.user_data == {}
     assert "submitted" in message.replies[-1][0].lower()
 
