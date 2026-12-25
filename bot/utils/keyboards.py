@@ -155,6 +155,7 @@ def home_menu(webapp_url: str | None = None, *, is_owner: bool = False) -> Inlin
         [_btn("💎 PREMIUM CREDIT REQUEST", encode("community", "request"), PRIMARY)],
         [_url_btn("📢 OFFICIAL CHANNEL", "https://t.me/growxchannel", SUCCESS),
          _btn("👑 OWNER INFO", encode("community", "owner_info"), PRIMARY)],
+        [_btn("📝 COMPLAINT BOX", encode("complaint", "start"), PRIMARY)],
     ]
 
     # One clean entry point opens Creator Studio. Events, Plans, Profile,

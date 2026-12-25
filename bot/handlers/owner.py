@@ -42,6 +42,7 @@ from utils.helpers import clear_awaiting_states
 from utils import premium_emoji
 from utils.small_caps import sc
 from handlers.community import owner_credit_requests_panel
+from handlers.complaints import complaints_admin_cmd
 
 
 def _owner_button(label: str, callback_data: str) -> InlineKeyboardButton:
@@ -67,6 +68,8 @@ HELP = (
     "<code>/admin moderation &lt;bootstrap|chat_id|@handle&gt; on|off</code>\n"
     "<code>/admin channels</code> — check live membership in all known chats (main Owner only)\n"
     "<code>/admin giveaways</code> — read-only host/channel ownership audit (main Owner only)\n"
+    "<code>/admin giveaways repair</code> — repair only unique exact legacy host/channel links\n"
+    "<code>/admin complaints [view|close &lt;id&gt;]</code> — review user complaints (main Owner only)\n"
     "<code>/admin welcomedm [on|off]</code> — toggle private Force-Join welcomes (main Owner only)\n"
     "<code>/admin welcomedm add &lt;@username|chat_id&gt;</code> — attach a channel/group\n"
     "<code>/admin welcomedm remove &lt;@username|chat_id&gt;</code> — detach a welcome target\n"
@@ -1121,14 +1124,48 @@ async def _giveaway_inventory(update, context, rest):
     if chat.type != "private" or int(user.id) != int(CONFIG.owner_id):
         await message.reply_text("❌ Run the giveaway ownership audit in the main Owner's private chat.")
         return
-    if rest and rest[0].lower() not in {"audit", "list"}:
-        await message.reply_text("Usage: <code>/admin giveaways</code> — this report is read-only.", parse_mode="HTML")
+    if rest and (rest[0].lower() not in {"audit", "list", "repair"} or len(rest) > 1):
+        await message.reply_text(
+            "Usage: <code>/admin giveaways</code> (read-only) or "
+            "<code>/admin giveaways repair</code> (unique exact matches only).",
+            parse_mode="HTML",
+        )
         return
 
     giveaway_service = context.bot_data.get("giveaway_service")
     records = context.bot_data.get("records")
     if giveaway_service is None or records is None:
         await message.reply_text("❌ Giveaway storage is not ready.")
+        return
+
+    if rest and rest[0].lower() == "repair":
+        result = await giveaway_service.repair_missing_host_channel_links(actor_id=int(user.id))
+        repaired = result["repaired"]
+        unresolved = result["unresolved"]
+        lines = [
+            "🛠 <b>SAFE LEGACY LINK REPAIR</b>",
+            f"Repaired: <b>{len(repaired)}</b>",
+            f"Left unresolved: <b>{len(unresolved)}</b>",
+            "Only unique saved records with the exact same channel ID and host ID were linked.",
+            "No giveaway was ended; no participant, vote or destination was changed.",
+            "",
+        ]
+        for item in repaired:
+            lines.append(
+                f"✅ <code>{esc(item['giveaway_id'])}</code> → "
+                f"record <code>{esc(item['channel_record_id'])}</code>"
+            )
+        for item in unresolved:
+            lines.append(
+                f"⚠️ <code>{esc(item['giveaway_id'])}</code> — "
+                f"{esc(item['reason'])} ({item['matches']} matching records)"
+            )
+        lines.extend([
+            "",
+            "For unresolved channels, the actual channel owner must reconnect the hosting channel "
+            "through the normal host setup. Do not assign @username channels by guesswork.",
+        ])
+        await message.reply_text("\n".join(lines), parse_mode="HTML")
         return
 
     active = await giveaway_service.list_active()
@@ -1241,7 +1278,7 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # User bans and Premium entitlements are main-Owner operations only.
     # Other delegated Bot Admins retain the operational tools, not account
     # punishment or entitlement authority.
-    if sub in {"user", "ban", "unban", "premium", "chats", "broadcast", "giveaways", "welcomedm"} and not permissions.is_owner(update.effective_user.id):
+    if sub in {"user", "ban", "unban", "premium", "chats", "broadcast", "giveaways", "welcomedm", "complaints"} and not permissions.is_owner(update.effective_user.id):
         await update.message.reply_text("❌ Only the main Owner can use this operation.")
         return
 
@@ -1266,6 +1303,8 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _channels(update, context)
     elif sub == "giveaways":
         await _giveaway_inventory(update, context, rest)
+    elif sub == "complaints":
+        await complaints_admin_cmd(update, context, rest)
     elif sub == "welcomedm":
         await _welcome_dm_admin(update, context, rest)
     elif sub == "premiumemoji":

@@ -214,6 +214,84 @@ class GiveawayService:
                 })
         return conflicts
 
+    async def repair_missing_host_channel_links(self, actor_id: int) -> dict[str, list[dict]]:
+        """Repair only missing legacy links with one exact saved owner/channel match.
+
+        This never changes campaign state, destination channel, participants or
+        votes. It deliberately skips a campaign when the channel record is
+        absent, ambiguous, already linked, or owned by a different host.
+        """
+        host_channels = await self.records.list("GIVEAWAY_HOST_CHANNEL", status="active")
+        repaired: list[dict] = []
+        unresolved: list[dict] = []
+
+        for campaign in await self.list_active():
+            if campaign.data.get("hosting_channel_record_id"):
+                continue
+
+            host_id = int(campaign.data.get("host_id") or 0)
+            channel_id = str(campaign.data.get("channel_id") or "").strip()
+            if not host_id or not channel_id:
+                unresolved.append({
+                    "giveaway_id": campaign.id,
+                    "reason": "missing_host_or_channel",
+                    "matches": 0,
+                })
+                continue
+
+            matches = []
+            for record in host_channels:
+                try:
+                    record_owner = int(record.data.get("owner_id") or 0)
+                except (TypeError, ValueError):
+                    continue
+                record_channel = str(record.data.get("chat_id") or "").strip()
+                if record_owner == host_id and record_channel == channel_id:
+                    matches.append(record)
+
+            if len(matches) != 1:
+                unresolved.append({
+                    "giveaway_id": campaign.id,
+                    "reason": "no_exact_match" if not matches else "ambiguous_exact_match",
+                    "matches": len(matches),
+                })
+                continue
+
+            channel_record = matches[0]
+            updated = await self.records.update(
+                campaign.id,
+                data={
+                    "hosting_channel_record_id": channel_record.id,
+                    "channel_owner_id": host_id,
+                },
+            )
+            if updated is None:
+                unresolved.append({
+                    "giveaway_id": campaign.id,
+                    "reason": "campaign_disappeared",
+                    "matches": 1,
+                })
+                continue
+
+            repaired.append({
+                "giveaway_id": campaign.id,
+                "channel_record_id": channel_record.id,
+                "channel_id": channel_id,
+                "host_id": host_id,
+            })
+            await self.audit.log(
+                "legacy_giveaway_host_channel_link_repaired",
+                int(actor_id),
+                giveaway_id=campaign.id,
+                details={
+                    "channel_record_id": channel_record.id,
+                    "channel_id": channel_id,
+                    "host_id": host_id,
+                },
+            )
+
+        return {"repaired": repaired, "unresolved": unresolved}
+
     async def active_channel_conflicts(self):
         """Return channels with multiple active giveaways without mutating them.
 

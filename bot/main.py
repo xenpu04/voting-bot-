@@ -89,6 +89,7 @@ from handlers.start import (
     check_membership_callback, ownercheck_cmd, stop_broadcast_cmd, start_broadcast_cmd,
 )
 from handlers.community import community_action_callback, community_credit_request_callback
+from handlers.complaints import complaint_callback, handle_complaint_text
 from handlers.chat_tracking import track_my_chat_member, track_chat_member, track_chat_join_request
 from handlers.giveaway import my_giveaways_cmd
 from handlers.giveaway_wizard import (
@@ -729,6 +730,9 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     """
     if update.effective_user is None or update.channel_post is not None:
         return
+    if context.user_data.get("awaiting_complaint"):
+        if await handle_complaint_text(update, context):
+            return
     if context.user_data.get("owner_user_access_pending"):
         if await handle_owner_user_access_text(update, context):
             return
@@ -861,6 +865,7 @@ def build_application() -> Application:
     app.add_handler(CallbackQueryHandler(owner_user_access_cancel_callback, pattern=r"^owner_user:cancel$"))
     app.add_handler(CallbackQueryHandler(community_action_callback, pattern=r"^community:"))
     app.add_handler(CallbackQueryHandler(community_credit_request_callback, pattern=r"^community_req:"))
+    app.add_handler(CallbackQueryHandler(complaint_callback, pattern=r"^complaint:"))
     app.add_handler(CallbackQueryHandler(home_callback, pattern=r"^home(:|$)"))
     app.add_handler(CallbackQueryHandler(giveaways_menu_callback, pattern=r"^giveaways(:|$)"))
     app.add_handler(CallbackQueryHandler(my_participation_callback, pattern=r"^my_participation$"))
