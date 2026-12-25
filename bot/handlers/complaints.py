@@ -11,7 +11,6 @@ from config import CONFIG
 from security.callbacks import decode, encode
 from utils.formatting import esc
 from utils.helpers import clear_awaiting_states
-from utils.keyboards import home_menu
 from utils.small_caps import sc
 
 

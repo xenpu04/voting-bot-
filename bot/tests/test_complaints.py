@@ -164,3 +164,33 @@ async def test_non_owner_cannot_open_complaint_inbox(records, monkeypatch):
     await complaints.complaints_admin_cmd(update, SimpleNamespace(bot_data={"records": records}), [])
 
     assert "Only the main Owner" in message.replies[-1][0]
+
+@pytest.mark.asyncio
+async def test_complaint_cancel_button_clears_pending_state():
+    query = FakeQuery(data="complaint:cancel")
+    user = SimpleNamespace(id=101, first_name="A User")
+    context = SimpleNamespace(user_data={"awaiting_complaint": True}, bot_data={})
+    update = SimpleNamespace(callback_query=query, effective_user=user)
+
+    await complaints.complaint_callback(update, context)
+
+    assert context.user_data == {}
+    assert query.edits == ["Complaint submission cancelled."]
+
+
+@pytest.mark.asyncio
+async def test_cancel_command_clears_pending_complaint():
+    from handlers.giveaway_wizard import cancel_giveaway_setup
+
+    message = FakeMessage("/cancel")
+    update = SimpleNamespace(
+        callback_query=None,
+        effective_message=message,
+        effective_chat=message.chat,
+    )
+    context = SimpleNamespace(user_data={"awaiting_complaint": True})
+
+    await cancel_giveaway_setup(update, context)
+
+    assert context.user_data == {}
+    assert "Complaint submission cancelled." in message.replies[-1][0]
