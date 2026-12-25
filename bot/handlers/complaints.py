@@ -53,7 +53,8 @@ async def complaint_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await query.answer()
         await message.reply_text(
             f"<b>{sc('COMPLAINT BOX')}</b>\n\n"
-            "Send your complaint in one text message. Include a giveaway ID or channel "
+            "Report any Bot issue, error, voting/giveaway problem or other difficulty. "
+            "Describe what happened in one text message. Include a giveaway ID or channel "
             "when relevant so the Owner can investigate.\n\n"
             "Do not include passwords, API keys or other login secrets. "
             f"Maximum length: <b>{MAX_COMPLAINT_LENGTH} characters</b>.",
