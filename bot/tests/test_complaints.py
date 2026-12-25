@@ -282,3 +282,76 @@ async def test_owner_complaint_view_shows_name_id_and_id_based_profile_link(reco
     assert "303" in rendered
     assert 'href="tg://user?id=303"' in rendered
     assert "The voting button gives an error." in rendered
+
+
+@pytest.mark.asyncio
+async def test_owner_reply_is_sent_only_to_selected_complaint_user(records, fake_bot, monkeypatch):
+    monkeypatch.setattr(complaints, "CONFIG", SimpleNamespace(owner_id=777, creator_webapp_url=None))
+    record = await records.save(
+        "USER_COMPLAINT",
+        {"user_id": 101, "first_name": "Selected", "text": "My issue is fixed?"},
+        status="pending",
+    )
+    message = FakeMessage("/admin complaints reply")
+    update = SimpleNamespace(
+        effective_message=message,
+        effective_user=SimpleNamespace(id=777),
+        effective_chat=message.chat,
+    )
+    context = SimpleNamespace(bot_data={"records": records, "audit_service": None}, bot=fake_bot)
+
+    await complaints.complaints_admin_cmd(
+        update, context, ["reply", record.id, "The issue has been fixed. Please try again."]
+    )
+
+    assert fake_bot.sent
+    assert fake_bot.sent[-1][0] == 101
+    assert len(fake_bot.sent) == 1
+    assert "The issue has been fixed. Please try again." in fake_bot.sent[-1][1]
+    updated = await records.get(record.id)
+    assert updated.status == "replied"
+    assert updated.data["reply_recipient_id"] == 101
+    assert updated.data["reply_text"] == "The issue has been fixed. Please try again."
+    assert "Reply sent privately" in message.replies[-1][0]
+
+
+@pytest.mark.asyncio
+async def test_non_owner_cannot_send_complaint_reply(records, fake_bot, monkeypatch):
+    monkeypatch.setattr(complaints, "CONFIG", SimpleNamespace(owner_id=777, creator_webapp_url=None))
+    record = await records.save(
+        "USER_COMPLAINT", {"user_id": 101, "text": "Issue"}, status="pending"
+    )
+    message = FakeMessage("/admin complaints reply")
+    update = SimpleNamespace(
+        effective_message=message,
+        effective_user=SimpleNamespace(id=888),
+        effective_chat=message.chat,
+    )
+    context = SimpleNamespace(bot_data={"records": records}, bot=fake_bot)
+
+    await complaints.complaints_admin_cmd(update, context, ["reply", record.id, "Private reply"])
+
+    assert fake_bot.sent == []
+    assert (await records.get(record.id)).status == "pending"
+    assert "Only the main Owner" in message.replies[-1][0]
+
+
+@pytest.mark.asyncio
+async def test_closed_complaint_cannot_be_replied_to(records, fake_bot, monkeypatch):
+    monkeypatch.setattr(complaints, "CONFIG", SimpleNamespace(owner_id=777, creator_webapp_url=None))
+    record = await records.save(
+        "USER_COMPLAINT", {"user_id": 101, "text": "Issue"}, status="closed"
+    )
+    message = FakeMessage("/admin complaints reply")
+    update = SimpleNamespace(
+        effective_message=message,
+        effective_user=SimpleNamespace(id=777),
+        effective_chat=message.chat,
+    )
+    context = SimpleNamespace(bot_data={"records": records}, bot=fake_bot)
+
+    await complaints.complaints_admin_cmd(update, context, ["reply", record.id, "Private reply"])
+
+    assert fake_bot.sent == []
+    assert "closed" in message.replies[-1][0].lower()
+    assert (await records.get(record.id)).status == "closed"
