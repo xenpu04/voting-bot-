@@ -89,6 +89,11 @@ async def test_complaint_submission_persists_and_notifies_owner(fake_bot, record
     assert saved[0].data["owner_notified"] is True
     assert fake_bot.sent and fake_bot.sent[0][0] == 777
     assert sc("NEW USER COMPLAINT") in fake_bot.sent[0][1]
+    assert "Name: A User" in fake_bot.sent[0][1]
+    assert "Username: @auser" in fake_bot.sent[0][1]
+    assert "Telegram ID: <code>101</code>" in fake_bot.sent[0][1]
+    assert 'href="tg://user?id=101"' in fake_bot.sent[0][1]
+    assert "The giveaway link does not open." in fake_bot.sent[0][1]
     assert context.user_data == {}
     assert "submitted" in message.replies[-1][0].lower()
 
@@ -217,3 +222,63 @@ async def test_pending_private_complaint_is_not_echoed_into_a_group(records):
     assert message.replies == []
     assert context.user_data["awaiting_complaint"] is True
     assert await records.find("USER_COMPLAINT", user_id=101) == []
+
+
+@pytest.mark.asyncio
+async def test_complaint_profile_link_works_without_username(fake_bot, records, monkeypatch):
+    monkeypatch.setattr(complaints, "CONFIG", SimpleNamespace(owner_id=777, creator_webapp_url=None))
+    message = FakeMessage("The bot menu is not responding.")
+    user = SimpleNamespace(id=202, first_name="No", last_name="Username", username=None)
+    update = SimpleNamespace(
+        effective_message=message,
+        effective_user=user,
+        effective_chat=message.chat,
+    )
+    context = SimpleNamespace(
+        user_data={"awaiting_complaint": True},
+        bot_data={"records": records},
+        bot=fake_bot,
+    )
+
+    await complaints.handle_complaint_text(update, context)
+
+    saved = await records.find("USER_COMPLAINT", user_id=202)
+    assert len(saved) == 1
+    assert saved[0].data["first_name"] == "No"
+    assert saved[0].data["last_name"] == "Username"
+    assert saved[0].data["username"] == ""
+    assert saved[0].data["profile_link"] == "tg://user?id=202"
+    assert "Name: No Username" in fake_bot.sent[0][1]
+    assert "Username:" not in fake_bot.sent[0][1]
+    assert 'href="tg://user?id=202"' in fake_bot.sent[0][1]
+    assert "The bot menu is not responding." in fake_bot.sent[0][1]
+
+
+@pytest.mark.asyncio
+async def test_owner_complaint_view_shows_name_id_and_id_based_profile_link(records, monkeypatch):
+    monkeypatch.setattr(complaints, "CONFIG", SimpleNamespace(owner_id=777, creator_webapp_url=None))
+    record = await records.save(
+        "USER_COMPLAINT",
+        {
+            "user_id": 303,
+            "first_name": "Profile",
+            "last_name": "Test",
+            "username": "",
+            "profile_link": "tg://user?id=303",
+            "text": "The voting button gives an error.",
+        },
+        status="pending",
+    )
+    message = FakeMessage("/admin complaints")
+    update = SimpleNamespace(
+        effective_message=message,
+        effective_user=SimpleNamespace(id=777),
+        effective_chat=message.chat,
+    )
+    await complaints.complaints_admin_cmd(update, SimpleNamespace(bot_data={"records": records}), ["view", record.id])
+
+    rendered = message.replies[-1][0]
+    assert "Profile Test" in rendered
+    assert "303" in rendered
+    assert 'href="tg://user?id=303"' in rendered
+    assert "The voting button gives an error." in rendered
