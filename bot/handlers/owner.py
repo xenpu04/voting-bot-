@@ -42,6 +42,7 @@ from utils.helpers import clear_awaiting_states
 from utils import premium_emoji
 from utils.small_caps import sc
 from handlers.community import owner_credit_requests_panel
+from handlers.complaints import complaints_admin_cmd
 
 
 def _owner_button(label: str, callback_data: str) -> InlineKeyboardButton:
@@ -67,6 +68,11 @@ HELP = (
     "<code>/admin moderation &lt;bootstrap|chat_id|@handle&gt; on|off</code>\n"
     "<code>/admin channels</code> — check live membership in all known chats (main Owner only)\n"
     "<code>/admin giveaways</code> — read-only host/channel ownership audit (main Owner only)\n"
+    "<code>/admin giveaways repair</code> — repair only unique exact legacy host/channel links\n"
+    "<code>/admin complaints [view|close &lt;id&gt;]</code> — review user complaints (main Owner only)\n"
+    "<code>/admin welcomedm [on|off]</code> — toggle private Force-Join welcomes (main Owner only)\n"
+    "<code>/admin welcomedm add &lt;@username|chat_id&gt;</code> — attach a channel/group\n"
+    "<code>/admin welcomedm remove &lt;@username|chat_id&gt;</code> — detach a welcome target\n"
     "<code>/admin premiumemoji</code> — turn premium custom emoji on/off\n"
     "<code>/admin rewards</code> — view reward settings (main Owner only)\n"
     "<code>/admin rewards daily &lt;amount|on|off&gt;</code>\n"
@@ -522,6 +528,192 @@ async def restore_backup_document(update: Update, context: ContextTypes.DEFAULT_
 
 
 
+
+
+async def _giveaway_channels_panel(update, context):
+    """Show every distinct destination currently used by an active giveaway."""
+    user = getattr(update, "effective_user", None)
+    chat = getattr(update, "effective_chat", None)
+    message = getattr(update, "effective_message", None) or getattr(update, "message", None)
+    if (
+        user is None or chat is None or message is None
+        or chat.type != "private"
+        or int(user.id) != int(CONFIG.owner_id)
+    ):
+        if message is not None:
+            await message.reply_text("❌ Main Owner access only. Open this report in the private Bot chat.")
+        return
+
+    giveaway_service = context.bot_data.get("giveaway_service")
+    if giveaway_service is None:
+        await message.reply_text("❌ Giveaway service is not ready.")
+        return
+
+    active = await giveaway_service.list_active()
+    if not active:
+        await message.reply_text(
+            "📡 <b>LIVE GIVEAWAY CHANNELS</b>\n\n"
+            "There are no active giveaways, so no live giveaway destinations are currently in use.",
+            parse_mode="HTML",
+        )
+        return
+
+    # Resolve every stored reference through Telegram first. That lets a
+    # legacy @username and a newer numeric chat ID collapse into one channel.
+    references = {}
+    for campaign in active:
+        raw = campaign.data.get("channel_id")
+        if raw in (None, ""):
+            continue
+        ref = str(raw).strip()
+        key = ref.casefold() if ref.startswith("@") else ref
+        references.setdefault(key, {"ref": ref, "campaigns": []})["campaigns"].append(campaign)
+
+    if not references:
+        await message.reply_text(
+            "⚠️ <b>ACTIVE GIVEAWAYS FOUND, BUT NONE HAS A SAVED CHANNEL ID.</b>\n"
+            "Use <code>/admin giveaways</code> to inspect the affected records.",
+            parse_mode="HTML",
+        )
+        return
+
+    async def resolve_reference(item):
+        ref = item["ref"]
+        api_ref = int(ref) if ref.lstrip("-").isdigit() else ref
+        try:
+            channel = await context.bot.get_chat(api_ref)
+            return {
+                "key": str(channel.id),
+                "chat": channel,
+                "campaigns": item["campaigns"],
+                "ref": ref,
+                "lookup_error": None,
+            }
+        except TelegramError as exc:
+            return {
+                "key": ref.casefold() if ref.startswith("@") else ref,
+                "chat": None,
+                "campaigns": item["campaigns"],
+                "ref": ref,
+                "lookup_error": type(exc).__name__,
+            }
+        except Exception as exc:
+            return {
+                "key": ref.casefold() if ref.startswith("@") else ref,
+                "chat": None,
+                "campaigns": item["campaigns"],
+                "ref": ref,
+                "lookup_error": type(exc).__name__,
+            }
+
+    resolved = await asyncio.gather(*(resolve_reference(item) for item in references.values()))
+    grouped = {}
+    for item in resolved:
+        group = grouped.setdefault(item["key"], {
+            "chat": item["chat"],
+            "campaigns": [],
+            "lookup_error": item["lookup_error"],
+            "refs": set(),
+        })
+        group["campaigns"].extend(item["campaigns"])
+        group["refs"].add(item["ref"])
+        if group["chat"] is None and item["chat"] is not None:
+            group["chat"] = item["chat"]
+            group["lookup_error"] = None
+
+    bot_id = getattr(context.bot, "id", None)
+    if bot_id is None:
+        try:
+            bot_id = (await context.bot.get_me()).id
+        except Exception:
+            bot_id = None
+
+    async def inspect_group(group):
+        if group["chat"] is None:
+            group["bot_status"] = "UNKNOWN"
+            return
+        if bot_id is None:
+            group["bot_status"] = "UNKNOWN"
+            return
+        try:
+            member = await context.bot.get_chat_member(
+                chat_id=group["chat"].id,
+                user_id=int(bot_id),
+            )
+            raw_status = getattr(member, "status", "unknown")
+            status = str(getattr(raw_status, "value", raw_status)).lower().split(".")[-1]
+            if status in {"administrator", "creator"}:
+                group["bot_status"] = "ADMIN"
+            elif status in {"left", "kicked"}:
+                group["bot_status"] = "NOT IN CHANNEL"
+            else:
+                group["bot_status"] = "NOT ADMIN"
+        except Exception as exc:
+            group["bot_status"] = f"UNKNOWN ({type(exc).__name__})"
+
+    await asyncio.gather(*(inspect_group(group) for group in grouped.values()))
+
+    lines = [
+        "📡 <b>LIVE GIVEAWAY CHANNELS</b>",
+        f"Active giveaways: <b>{len(active)}</b> · Active channels: <b>{len(grouped)}</b>",
+        "<i>Built from active giveaway records, including older campaigns without a connected-channel link.</i>",
+        "",
+    ]
+    groups_sorted = sorted(
+        grouped.values(),
+        key=lambda group: str(
+            getattr(group["chat"], "title", None)
+            or getattr(group["chat"], "username", None)
+            or next(iter(group["refs"]), "Unknown")
+        ).casefold(),
+    )
+    for group in groups_sorted:
+        channel = group["chat"]
+        title = (
+            getattr(channel, "title", None)
+            or (f"@{channel.username}" if getattr(channel, "username", None) else None)
+            or next(iter(group["refs"]), "Unknown channel")
+        )
+        channel_id = str(getattr(channel, "id", None) or next(iter(group["refs"]), "Unknown"))
+        username = getattr(channel, "username", None) if channel is not None else None
+        status = group["bot_status"]
+        status_icon = "👑" if status == "ADMIN" else ("⛔" if status == "NOT IN CHANNEL" else ("⚠️" if status.startswith("UNKNOWN") else "🔸"))
+        lines.extend([
+            f"<b>{esc(str(title)[:100])}</b>",
+            f"Channel ID: <code>{esc(channel_id)}</code>"
+            + (f" · @{esc(username)}" if username else ""),
+            f"Bot access: {status_icon} <b>{esc(status)}</b>",
+            f"Running giveaways: <b>{len(group['campaigns'])}</b>",
+        ])
+        for campaign in sorted(group["campaigns"], key=lambda row: row.created_at):
+            data = campaign.data or {}
+            title_text = esc(str(data.get("title") or "Giveaway")[:90])
+            giveaway_id = esc(str(campaign.id))
+            host_id = esc(str(data.get("host_id") or "unknown"))
+            lines.append(f"• {title_text} · <code>{giveaway_id}</code> · host <code>{host_id}</code>")
+        lines.append("")
+
+    # Stay comfortably below Telegram's message limit, even with many
+    # active campaigns on one destination. The Owner Panel adapter adds
+    # its Back button to the first page automatically.
+    chunks = []
+    current = []
+    current_size = 0
+    for line in lines:
+        addition = len(line) + (1 if current else 0)
+        if current and current_size + addition > 3400:
+            chunks.append("\n".join(current))
+            current = [line]
+            current_size = len(line)
+        else:
+            current.append(line)
+            current_size += addition
+    if current:
+        chunks.append("\n".join(current))
+    for chunk in chunks:
+        await message.reply_text(chunk, parse_mode="HTML")
+
+
 async def owner_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Show the private control panel to the configured main Owner only."""
     query = update.callback_query
@@ -561,6 +753,106 @@ class _OwnerPanelReply:
             rows.append([back])
             kwargs["reply_markup"] = InlineKeyboardMarkup(rows)
         return await self.query.edit_message_text(text=text, *args, **kwargs)
+
+
+async def _welcome_dm_admin(update, context, rest):
+    """Main-Owner control screen for one-time Force-Join welcome DMs."""
+    message = getattr(update, "effective_message", None) or getattr(update, "message", None)
+    user = getattr(update, "effective_user", None)
+    chat = getattr(update, "effective_chat", None)
+    if message is None or user is None or chat is None:
+        return
+    if chat.type != "private" or int(user.id) != int(CONFIG.owner_id):
+        await message.reply_text("❌ Run Force-Join Welcome DM controls in the private Bot chat as the main Owner.")
+        return
+
+    service = context.bot_data.get("join_welcome_service")
+    if service is None:
+        await message.reply_text("❌ Join Welcome DM service is not ready.")
+        return
+
+    action = str(rest[0]).strip().lower() if rest else "status"
+    audit = context.bot_data.get("audit_service")
+
+    if action in {"on", "off"}:
+        enabled = await service.set_enabled(action == "on")
+        if audit is not None:
+            await audit.log("join_welcome_dm_enabled" if enabled else "join_welcome_dm_disabled", user.id)
+    elif action == "add":
+        if len(rest) < 2:
+            await message.reply_text("Usage: <code>/admin welcomedm add @username_or_chat_id</code>", parse_mode="HTML")
+            return
+        try:
+            record, created = await service.add_target(rest[1], added_by=user.id)
+        except ValueError as exc:
+            await message.reply_text(f"❌ {esc(str(exc))}")
+            return
+        if audit is not None:
+            await audit.log("join_welcome_target_added", user.id, details={"chat_id": record.data.get("chat_id")})
+        await message.reply_text(
+            f"✅ <b>{'Attached' if created else 'Re-activated'}</b>: {esc(record.data.get('title') or rest[1])}\n"
+            f"Chat ID: <code>{esc(record.data.get('chat_id'))}</code>\n"
+            "New group members receive a private-to-them welcome without starting the Bot. "
+            "Channel links can send a real DM only when the invite link requires an admin-approved join request.",
+            parse_mode="HTML",
+        )
+        rest = []
+    elif action == "remove":
+        if len(rest) < 2:
+            await message.reply_text("Usage: <code>/admin welcomedm remove @username_or_chat_id</code>", parse_mode="HTML")
+            return
+        removed = await service.remove_target(rest[1])
+        if removed is None:
+            await message.reply_text("No active welcome target matched that username/chat ID.")
+            return
+        if audit is not None:
+            await audit.log("join_welcome_target_removed", user.id, details={"chat_id": removed.data.get("chat_id")})
+    elif action != "status":
+        await message.reply_text(
+            "Usage: <code>/admin welcomedm</code> · <code>on</code> · <code>off</code> · "
+            "<code>add @username_or_chat_id</code> · <code>remove @username_or_chat_id</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    targets = await service.list_targets()
+    lines = [
+        "👋 <b>FORCE-JOIN WELCOME DM</b>",
+        "",
+        f"Status: <b>{'ON' if service.enabled else 'OFF'}</b>",
+        f"Attached chats: <b>{len(targets)}</b>",
+        "",
+        "<b>Attached channels/groups:</b>",
+    ]
+    if targets:
+        for target in targets[:25]:
+            username = target.data.get("username")
+            suffix = f" · @{esc(username)}" if username else ""
+            lines.append(
+                f"• {esc(target.data.get('title') or 'Chat')}{suffix} "
+                f"(<code>{esc(target.data.get('chat_id'))}</code>)"
+            )
+        if len(targets) > 25:
+            lines.append(f"…and {len(targets) - 25} more. Use /admin welcomedm to refresh.")
+    else:
+        lines.append("No extra chats attached. The global and active-giveaway Force-Join channels are also detected automatically.")
+    lines.extend([
+        "",
+        "Add: <code>/admin welcomedm add @username_or_chat_id</code>",
+        "Remove: <code>/admin welcomedm remove @username_or_chat_id</code>",
+        "Groups/supergroups: the Bot needs administrator permission 'Send Welcome Messages'.",
+        "Their welcome is private to the joining member in the group timeline; it is not a normal one-to-one bot chat.",
+        "Channels: the invite link must require admin approval (Join Request), and the Bot needs 'Invite Users'.",
+        "Join-request links can receive a real private DM for five minutes while the request is pending.",
+        "Each genuine join event gets one welcome; replayed Telegram updates are deduplicated.",
+    ])
+    toggle_label = "Turn OFF" if service.enabled else "Turn ON"
+    toggle_action = "off" if service.enabled else "on"
+    keyboard = InlineKeyboardMarkup([
+        [_owner_button(toggle_label, f"owner_panel:join_welcome_dm_{toggle_action}")],
+        [_owner_button("↩ OWNER PANEL", "owner_panel")],
+    ])
+    await message.reply_text("\n".join(lines), parse_mode="HTML", reply_markup=keyboard)
 
 
 async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -624,6 +916,14 @@ async def owner_panel_action_callback(update: Update, context: ContextTypes.DEFA
             parse_mode="HTML",
             reply_markup=user_tools,
         )
+    elif action == "giveaway_channels":
+        await _giveaway_channels_panel(panel_update, context)
+    elif action == "join_welcome_dm":
+        await _welcome_dm_admin(panel_update, context, [])
+    elif action == "join_welcome_dm_on":
+        await _welcome_dm_admin(panel_update, context, ["on"])
+    elif action == "join_welcome_dm_off":
+        await _welcome_dm_admin(panel_update, context, ["off"])
     elif action == "operations":
         await panel_update.message.reply_text(
             "🧰 <b>OPERATIONS</b>\\n\\nChoose one system operation.",
@@ -824,14 +1124,78 @@ async def _giveaway_inventory(update, context, rest):
     if chat.type != "private" or int(user.id) != int(CONFIG.owner_id):
         await message.reply_text("❌ Run the giveaway ownership audit in the main Owner's private chat.")
         return
-    if rest and rest[0].lower() not in {"audit", "list"}:
-        await message.reply_text("Usage: <code>/admin giveaways</code> — this report is read-only.", parse_mode="HTML")
+    if rest and (rest[0].lower() not in {"audit", "list", "repair"} or len(rest) > 1):
+        await message.reply_text(
+            "Usage: <code>/admin giveaways</code> (read-only) or "
+            "<code>/admin giveaways repair</code> (unique exact matches only).",
+            parse_mode="HTML",
+        )
         return
 
     giveaway_service = context.bot_data.get("giveaway_service")
     records = context.bot_data.get("records")
     if giveaway_service is None or records is None:
         await message.reply_text("❌ Giveaway storage is not ready.")
+        return
+
+    if rest and rest[0].lower() == "repair":
+        host_channel_service = context.bot_data.get("giveaway_host_channel_service")
+        if host_channel_service is None:
+            await message.reply_text("❌ Live hosting-channel permission verification is unavailable. No records were changed.")
+            return
+
+        resolved_channel_ids = {}
+        for campaign in await giveaway_service.list_active():
+            channel_ref = str(campaign.data.get("channel_id") or "").strip()
+            if not channel_ref.startswith("@") or channel_ref in resolved_channel_ids:
+                continue
+            try:
+                resolved_chat = await context.bot.get_chat(chat_id=channel_ref)
+                if getattr(resolved_chat, "type", None) == "channel":
+                    resolved_channel_ids[channel_ref] = int(resolved_chat.id)
+            except Exception:
+                # An unresolved username is deliberately left unchanged.
+                continue
+
+        result = await giveaway_service.repair_missing_host_channel_links(
+            actor_id=int(user.id),
+            resolved_channel_ids=resolved_channel_ids,
+            host_channel_service=host_channel_service,
+        )
+        normalized = result["normalized"]
+        repaired = result["repaired"]
+        unresolved = result["unresolved"]
+        lines = [
+            "🛠 <b>SAFE LEGACY LINK REPAIR</b>",
+            f"Username references normalized: <b>{len(normalized)}</b>",
+            f"Ownership links repaired: <b>{len(repaired)}</b>",
+            f"Left unresolved: <b>{len(unresolved)}</b>",
+            "Public @usernames were pinned to the exact chat IDs Telegram returned.",
+            "A hosting link was added only for one exact saved host/channel record after live admin-rights verification.",
+            "No campaign was ended; no participant or vote was changed.",
+            "",
+        ]
+        for item in normalized:
+            lines.append(
+                f"🔎 <code>{esc(item['giveaway_id'])}</code>: "
+                f"<code>{esc(item['from'])}</code> → <code>{item['to']}</code>"
+            )
+        for item in repaired:
+            lines.append(
+                f"✅ <code>{esc(item['giveaway_id'])}</code> → "
+                f"record <code>{esc(item['channel_record_id'])}</code>"
+            )
+        for item in unresolved:
+            lines.append(
+                f"⚠️ <code>{esc(item['giveaway_id'])}</code> — "
+                f"{esc(item['reason'])} ({item['matches']} matching records)"
+            )
+        lines.extend([
+            "",
+            "Unresolved ownership must be fixed by the actual channel owner reconnecting the channel. "
+            "Overlapping active campaigns remain active for their hosts to review; none are auto-ended.",
+        ])
+        await message.reply_text("\n".join(lines), parse_mode="HTML")
         return
 
     active = await giveaway_service.list_active()
@@ -944,7 +1308,7 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # User bans and Premium entitlements are main-Owner operations only.
     # Other delegated Bot Admins retain the operational tools, not account
     # punishment or entitlement authority.
-    if sub in {"user", "ban", "unban", "premium", "chats", "broadcast", "giveaways"} and not permissions.is_owner(update.effective_user.id):
+    if sub in {"user", "ban", "unban", "premium", "chats", "broadcast", "giveaways", "welcomedm", "complaints"} and not permissions.is_owner(update.effective_user.id):
         await update.message.reply_text("❌ Only the main Owner can use this operation.")
         return
 
@@ -969,6 +1333,10 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _channels(update, context)
     elif sub == "giveaways":
         await _giveaway_inventory(update, context, rest)
+    elif sub == "complaints":
+        await complaints_admin_cmd(update, context, rest)
+    elif sub == "welcomedm":
+        await _welcome_dm_admin(update, context, rest)
     elif sub == "premiumemoji":
         await _premiumemoji(update, context, rest)
     elif sub == "plan":
