@@ -214,18 +214,65 @@ class GiveawayService:
                 })
         return conflicts
 
-    async def repair_missing_host_channel_links(self, actor_id: int) -> dict[str, list[dict]]:
-        """Repair only missing legacy links with one exact saved owner/channel match.
+    async def repair_missing_host_channel_links(
+        self,
+        actor_id: int,
+        *,
+        resolved_channel_ids: dict[str, int] | None = None,
+        host_channel_service=None,
+    ) -> dict[str, list[dict]]:
+        """Safely normalize legacy @usernames and repair exact owner/channel links.
 
-        This never changes campaign state, destination channel, participants or
-        votes. It deliberately skips a campaign when the channel record is
-        absent, ambiguous, already linked, or owned by a different host.
+        Username references are normalized only from IDs returned by Telegram
+        getChat during the explicit Owner repair command. A saved host-channel
+        record is linked only when its owner and numeric chat ID match, and the
+        live verifier confirms both the host and Bot still have required admin
+        rights. No campaign is ended and no participant or vote is changed.
         """
+        resolved_channel_ids = resolved_channel_ids or {}
         host_channels = await self.records.list("GIVEAWAY_HOST_CHANNEL", status="active")
+        normalized: list[dict] = []
         repaired: list[dict] = []
         unresolved: list[dict] = []
+        active = await self.list_active()
+        campaigns = []
 
-        for campaign in await self.list_active():
+        # Convert resolvable legacy @username references to the exact Telegram
+        # chat ID returned by getChat. This preserves the current destination
+        # while preventing a later username change/reassignment from silently
+        # redirecting an active campaign.
+        for campaign in active:
+            raw_channel_id = str(campaign.data.get("channel_id") or "").strip()
+            resolved_id = resolved_channel_ids.get(raw_channel_id)
+            if resolved_id is not None:
+                try:
+                    canonical_id = int(resolved_id)
+                except (TypeError, ValueError):
+                    canonical_id = 0
+                if canonical_id and raw_channel_id != str(canonical_id):
+                    updated = await self.records.update(
+                        campaign.id,
+                        data={"channel_id": canonical_id},
+                    )
+                    if updated is not None:
+                        campaign = updated
+                        normalized.append({
+                            "giveaway_id": campaign.id,
+                            "from": raw_channel_id,
+                            "to": canonical_id,
+                        })
+                        await self.audit.log(
+                            "legacy_giveaway_channel_reference_normalized",
+                            int(actor_id),
+                            giveaway_id=campaign.id,
+                            details={
+                                "previous_channel_reference": raw_channel_id,
+                                "telegram_chat_id": canonical_id,
+                            },
+                        )
+            campaigns.append(campaign)
+
+        for campaign in campaigns:
             if campaign.data.get("hosting_channel_record_id"):
                 continue
 
@@ -258,6 +305,17 @@ class GiveawayService:
                 continue
 
             channel_record = matches[0]
+            if host_channel_service is not None:
+                try:
+                    await host_channel_service.verify_for_host(channel_record.id, host_id)
+                except Exception:
+                    unresolved.append({
+                        "giveaway_id": campaign.id,
+                        "reason": "live_host_or_bot_permissions_unverified",
+                        "matches": 1,
+                    })
+                    continue
+
             updated = await self.records.update(
                 campaign.id,
                 data={
@@ -290,7 +348,11 @@ class GiveawayService:
                 },
             )
 
-        return {"repaired": repaired, "unresolved": unresolved}
+        return {
+            "normalized": normalized,
+            "repaired": repaired,
+            "unresolved": unresolved,
+        }
 
     async def active_channel_conflicts(self):
         """Return channels with multiple active giveaways without mutating them.

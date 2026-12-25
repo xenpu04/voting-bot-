@@ -1139,17 +1139,47 @@ async def _giveaway_inventory(update, context, rest):
         return
 
     if rest and rest[0].lower() == "repair":
-        result = await giveaway_service.repair_missing_host_channel_links(actor_id=int(user.id))
+        host_channel_service = context.bot_data.get("giveaway_host_channel_service")
+        if host_channel_service is None:
+            await message.reply_text("❌ Live hosting-channel permission verification is unavailable. No records were changed.")
+            return
+
+        resolved_channel_ids = {}
+        for campaign in await giveaway_service.list_active():
+            channel_ref = str(campaign.data.get("channel_id") or "").strip()
+            if not channel_ref.startswith("@") or channel_ref in resolved_channel_ids:
+                continue
+            try:
+                resolved_chat = await context.bot.get_chat(chat_id=channel_ref)
+                if getattr(resolved_chat, "type", None) == "channel":
+                    resolved_channel_ids[channel_ref] = int(resolved_chat.id)
+            except Exception:
+                # An unresolved username is deliberately left unchanged.
+                continue
+
+        result = await giveaway_service.repair_missing_host_channel_links(
+            actor_id=int(user.id),
+            resolved_channel_ids=resolved_channel_ids,
+            host_channel_service=host_channel_service,
+        )
+        normalized = result["normalized"]
         repaired = result["repaired"]
         unresolved = result["unresolved"]
         lines = [
             "🛠 <b>SAFE LEGACY LINK REPAIR</b>",
-            f"Repaired: <b>{len(repaired)}</b>",
+            f"Username references normalized: <b>{len(normalized)}</b>",
+            f"Ownership links repaired: <b>{len(repaired)}</b>",
             f"Left unresolved: <b>{len(unresolved)}</b>",
-            "Only unique saved records with the exact same channel ID and host ID were linked.",
-            "No giveaway was ended; no participant, vote or destination was changed.",
+            "Public @usernames were pinned to the exact chat IDs Telegram returned.",
+            "A hosting link was added only for one exact saved host/channel record after live admin-rights verification.",
+            "No campaign was ended; no participant or vote was changed.",
             "",
         ]
+        for item in normalized:
+            lines.append(
+                f"🔎 <code>{esc(item['giveaway_id'])}</code>: "
+                f"<code>{esc(item['from'])}</code> → <code>{item['to']}</code>"
+            )
         for item in repaired:
             lines.append(
                 f"✅ <code>{esc(item['giveaway_id'])}</code> → "
@@ -1162,8 +1192,8 @@ async def _giveaway_inventory(update, context, rest):
             )
         lines.extend([
             "",
-            "For unresolved channels, the actual channel owner must reconnect the hosting channel "
-            "through the normal host setup. Do not assign @username channels by guesswork.",
+            "Unresolved ownership must be fixed by the actual channel owner reconnecting the channel. "
+            "Overlapping active campaigns remain active for their hosts to review; none are auto-ended.",
         ])
         await message.reply_text("\n".join(lines), parse_mode="HTML")
         return
