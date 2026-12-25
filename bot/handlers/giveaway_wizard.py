@@ -562,6 +562,13 @@ async def cancel_giveaway_setup(update: Update, context: ContextTypes.DEFAULT_TY
             reply_markup=back_home(),
         )
     elif update.effective_message:
+        if (
+            context.user_data.get("awaiting_complaint")
+            and getattr(update.effective_chat, "type", None) == "private"
+        ):
+            context.user_data.pop("awaiting_complaint", None)
+            await update.effective_message.reply_text("Complaint submission cancelled.")
+            return
         context.user_data.pop("gw_pending_create", None)
         context.user_data.pop("gw_pending_host_channel_id", None)
         context.user_data.pop("gw_channel_session", None)
