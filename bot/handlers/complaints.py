@@ -5,6 +5,7 @@ import logging
 import time
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from config import CONFIG
@@ -16,6 +17,7 @@ from utils.small_caps import sc
 
 log = logging.getLogger(__name__)
 MAX_COMPLAINT_LENGTH = 2000
+MAX_REPLY_LENGTH = 2000
 COMPLAINT_COOLDOWN_SECONDS = 60
 COMPLAINT_DAILY_LIMIT = 5
 
@@ -83,7 +85,6 @@ async def handle_complaint_text(update: Update, context: ContextTypes.DEFAULT_TY
     if message is None or user is None:
         return True
     if chat is None or getattr(chat, "type", None) != "private":
-        # The flow is private-only. Never echo complaint-related text into a group.
         return True
 
     text = str(getattr(message, "text", "") or "").strip()
@@ -144,6 +145,7 @@ async def handle_complaint_text(update: Update, context: ContextTypes.DEFAULT_TY
         f'<a href="{profile_link}">Open user profile</a>\n\n'
         f"<b>Complaint / Issue</b>\n<blockquote>{esc(text)}</blockquote>\n\n"
         f"Review: <code>/admin complaints view {esc(record.id)}</code>\n"
+        f"Reply: <code>/admin complaints reply {esc(record.id)} Your message</code>\n"
         f"Close: <code>/admin complaints close {esc(record.id)}</code>"
     )
     notified = False
@@ -172,11 +174,7 @@ async def handle_complaint_text(update: Update, context: ContextTypes.DEFAULT_TY
     audit = context.bot_data.get("audit_service")
     if audit is not None:
         try:
-            await audit.log(
-                "user_complaint_submitted",
-                int(user.id),
-                details={"complaint_id": record.id},
-            )
+            await audit.log("user_complaint_submitted", int(user.id), details={"complaint_id": record.id})
         except Exception:
             log.warning("Could not write audit entry for complaint %s.", record.id)
 
@@ -194,7 +192,7 @@ async def complaints_admin_cmd(
     context: ContextTypes.DEFAULT_TYPE,
     rest: list[str],
 ) -> None:
-    """Main-Owner-only complaint inbox: list, view, and close."""
+    """Main-Owner-only complaint inbox: list, view, reply to one user, and close."""
     message = getattr(update, "effective_message", None)
     user = update.effective_user
     chat = update.effective_chat
@@ -212,25 +210,25 @@ async def complaints_admin_cmd(
     action = str(rest[0]).lower() if rest else "list"
     if action == "list":
         pending = await records.list("USER_COMPLAINT", status="pending")
-        pending.sort(key=lambda item: item.created_at, reverse=True)
-        if not pending:
-            await message.reply_text("✅ There are no pending user complaints.")
+        replied = await records.list("USER_COMPLAINT", status="replied")
+        items = sorted([*pending, *replied], key=lambda item: item.created_at, reverse=True)
+        if not items:
+            await message.reply_text("There are no open or replied user complaints.")
             return
         lines = [
             f"<b>{sc('USER COMPLAINTS')}</b>",
-            f"Pending: <b>{len(pending)}</b>",
-            "Use <code>/admin complaints view ID</code> to read the full message.",
+            f"Awaiting reply: <b>{len(pending)}</b> · Replied: <b>{len(replied)}</b>",
+            "Use <code>/admin complaints view ID</code> to read a complaint.",
             "",
         ]
-        for item in pending[:10]:
-            preview = str(item.data.get("text") or "").replace("\n", " ")[:180]
+        for item in items[:10]:
+            preview = str(item.data.get("text") or "").replace("\n", " ")[:160]
             lines.append(
-                f"• <code>{esc(item.id)}</code> · User "
-                f"<code>{int(item.data.get('user_id') or 0)}</code>\n"
-                f"{esc(preview)}"
+                f"• <code>{esc(item.id)}</code> · <b>{esc(item.status.upper())}</b> · "
+                f"User <code>{int(item.data.get('user_id') or 0)}</code>\n{esc(preview)}"
             )
-        if len(pending) > 10:
-            lines.append(f"\nShowing the newest 10 of {len(pending)} pending complaints.")
+        if len(items) > 10:
+            lines.append(f"\nShowing the newest 10 of {len(items)} open/replied complaints.")
         await message.reply_text("\n".join(lines), parse_mode="HTML")
         return
 
@@ -245,6 +243,11 @@ async def complaints_admin_cmd(
         last_name = str(record.data.get("last_name") or "").strip()
         display_name = " ".join(part for part in (first_name, last_name) if part) or "Telegram user"
         username_line = f"Username: @{esc(username)}\n" if username else ""
+        reply_text = str(record.data.get("reply_text") or "").strip()
+        reply_section = (
+            f"\n\n<b>Last reply sent</b>\n<blockquote>{esc(reply_text)}</blockquote>"
+            if reply_text else ""
+        )
         await message.reply_text(
             f"<b>{sc('COMPLAINT DETAILS')}</b>\n"
             f"ID: <code>{esc(record.id)}</code>\n"
@@ -253,10 +256,83 @@ async def complaints_admin_cmd(
             f"{username_line}"
             f"Telegram ID: <code>{user_id}</code>\n"
             f'<a href="tg://user?id={user_id}">Open user profile</a>\n\n'
-            f"<b>Complaint / Issue</b>\n<blockquote>{esc(str(record.data.get('text') or ''))}</blockquote>\n\n"
+            f"<b>Complaint / Issue</b>\n<blockquote>{esc(str(record.data.get('text') or ''))}</blockquote>"
+            f"{reply_section}\n\n"
+            f"Reply: <code>/admin complaints reply {esc(record.id)} Your message</code>\n"
             f"Close: <code>/admin complaints close {esc(record.id)}</code>",
             parse_mode="HTML",
             reply_markup=_user_profile_keyboard(user_id) if user_id else None,
+        )
+        return
+
+    if action == "reply" and len(rest) >= 3:
+        complaint_id = str(rest[1]).strip()
+        reply_text = " ".join(str(part) for part in rest[2:]).strip()
+        if not reply_text or len(reply_text) > MAX_REPLY_LENGTH:
+            await message.reply_text(f"Reply must contain 1–{MAX_REPLY_LENGTH} characters.")
+            return
+        record = await records.get(complaint_id)
+        if record is None or record.type != "USER_COMPLAINT":
+            await message.reply_text("Complaint not found. No message was sent.")
+            return
+        if record.status == "closed":
+            await message.reply_text("This complaint is closed. Reopen it before replying.")
+            return
+        target_id = int(record.data.get("user_id") or 0)
+        if target_id <= 0 or target_id == int(CONFIG.owner_id):
+            await message.reply_text("The complaint has no valid reply recipient. No message was sent.")
+            return
+
+        # The destination is taken only from this selected complaint record.
+        # Never broadcast, loop over hosts, or use a username supplied in chat.
+        try:
+            await context.bot.send_message(
+                chat_id=target_id,
+                text=(
+                    f"<b>{sc('REPLY FROM ZEVIX SUPPORT')}</b>\n\n"
+                    f"Regarding complaint <code>{esc(record.id)}</code>:\n"
+                    f"<blockquote>{esc(reply_text)}</blockquote>"
+                ),
+                parse_mode="HTML",
+            )
+        except TelegramError as exc:
+            log.warning("Could not send complaint reply %s to user %s (%s).", complaint_id, target_id, type(exc).__name__)
+            await message.reply_text(
+                "Telegram could not deliver this reply to the selected user. "
+                "The complaint remains unchanged; check whether the user can receive bot messages."
+            )
+            return
+
+        updated = await records.update(
+            record.id,
+            status="replied",
+            data={
+                "reply_text": reply_text,
+                "replied_at": time.time(),
+                "replied_by": int(user.id),
+                "reply_recipient_id": target_id,
+            },
+        )
+        if updated is None:
+            await message.reply_text(
+                "The reply was sent to the selected user, but the complaint record could not be updated. "
+                "Check the record before sending another reply."
+            )
+            return
+        audit = context.bot_data.get("audit_service")
+        if audit is not None:
+            try:
+                await audit.log(
+                    "user_complaint_replied",
+                    int(user.id),
+                    details={"complaint_id": record.id, "recipient_id": target_id},
+                )
+            except Exception:
+                log.warning("Could not write audit entry for complaint reply %s.", record.id)
+        await message.reply_text(
+            f"Reply sent privately to the user linked to complaint <code>{esc(record.id)}</code> "
+            f"(<code>{target_id}</code>). Status: <b>REPLIED</b>.",
+            parse_mode="HTML",
         )
         return
 
@@ -265,21 +341,26 @@ async def complaints_admin_cmd(
         if record is None or record.type != "USER_COMPLAINT":
             await message.reply_text("Complaint not found.")
             return
+        if record.status not in {"pending", "replied"}:
+            await message.reply_text("This complaint is already closed or unavailable.")
+            return
         closed = await records.try_transition(
             record.id,
-            "pending",
+            record.status,
             "closed",
             data={"closed_by": int(user.id), "closed_at": time.time()},
         )
         if closed is None:
-            await message.reply_text("This complaint has already been closed or is unavailable.")
+            await message.reply_text("This complaint has already changed or is unavailable.")
             return
-        await message.reply_text(f"✅ Complaint <code>{esc(record.id)}</code> marked as closed.", parse_mode="HTML")
+        await message.reply_text(f"Complaint <code>{esc(record.id)}</code> marked as closed.", parse_mode="HTML")
         return
 
     await message.reply_text(
-        "Usage:\n<code>/admin complaints</code>\n"
+        "Usage:\n"
+        "<code>/admin complaints</code>\n"
         "<code>/admin complaints view ID</code>\n"
+        "<code>/admin complaints reply ID Your message</code>\n"
         "<code>/admin complaints close ID</code>",
         parse_mode="HTML",
     )
