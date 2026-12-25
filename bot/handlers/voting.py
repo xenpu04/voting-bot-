@@ -260,14 +260,22 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.message.reply_text("We could not complete your vote right now. Please try again.")
         raise
 
-    # The vote is now durably recorded. Update the confirmation card
-    # immediately and remove its keyboard before slower channel/Creator
-    # projections run, so the user never needs to tap Confirm repeatedly.
+    switched_from = (
+        str(vote_record.data.get("last_switch_from_participant_id") or "")
+        if vote_record.data.get("last_vote_action") == "switched" else ""
+    )
+    refreshed_participant_ids = list(dict.fromkeys(
+        candidate_id for candidate_id in (switched_from, participant_id) if candidate_id
+    ))
+    confirmation_text = (
+        "✅ Your vote has been switched to this entry. The previous entry's vote count has been reduced."
+        if switched_from else "✅ Your vote has been recorded successfully."
+    )
+
+    # The vote is durably recorded. Confirm immediately and remove the
+    # keyboard before refreshing both affected channel cards/projections.
     try:
-        await query.message.edit_text(
-            "✅ Your vote has been recorded successfully.",
-            reply_markup=None,
-        )
+        await query.message.edit_text(confirmation_text, reply_markup=None)
     except TelegramError:
         try:
             await query.message.edit_reply_markup(reply_markup=None)
@@ -280,29 +288,33 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
             await community.claim_mission(user.id, "first_vote")
         except Exception:
             pass
+
     contestant_service = context.bot_data.get("contestant_service")
     if contestant_service:
-        try:
-            await contestant_service.refresh_card(context.bot, participant_id)
-        except Exception:
-            # The count is committed in bot storage. A channel card refresh is best-effort.
-            pass
+        for candidate_id in refreshed_participant_ids:
+            try:
+                await contestant_service.refresh_card(context.bot, candidate_id)
+            except Exception:
+                # The vote is committed; public card refresh is best-effort.
+                pass
 
-    # Creator sync is an optional durable projection; it must never hold up vote acceptance.
+    # Creator is a versioned projection; Bot storage remains authoritative.
     creator_sync = context.bot_data.get("creator_sync")
     if creator_sync:
         try:
-            await creator_sync.enqueue_vote_details(giveaway_id, participant, user, vote_record.id)
+            await creator_sync.enqueue_vote_details(
+                giveaway_id, participant, user, vote_record.id, vote_version=vote_record.version
+            )
         except Exception:
             pass
-        try:
-            latest_participant = await vote_service.records.get(participant_id)
-            if latest_participant is not None:
-                await creator_sync.enqueue_participant_snapshot(giveaway_id, latest_participant)
-        except Exception:
-            # Creator standings are a projection; never roll back or block an
-            # accepted Telegram vote because the optional projection is down.
-            pass
+        for candidate_id in refreshed_participant_ids:
+            try:
+                latest_participant = await vote_service.records.get(candidate_id)
+                if latest_participant is not None:
+                    await creator_sync.enqueue_participant_snapshot(giveaway_id, latest_participant)
+            except Exception:
+                # A projection outage never rolls back or blocks an accepted Bot vote.
+                pass
 
 
 
