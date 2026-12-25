@@ -194,3 +194,25 @@ async def test_cancel_command_clears_pending_complaint():
 
     assert context.user_data == {}
     assert "Complaint submission cancelled." in message.replies[-1][0]
+
+
+@pytest.mark.asyncio
+async def test_pending_private_complaint_is_not_echoed_into_a_group(records):
+    message = FakeMessage("This is private complaint text.", chat_type="group")
+    update = SimpleNamespace(
+        effective_message=message,
+        effective_user=SimpleNamespace(id=101, first_name="A User"),
+        effective_chat=message.chat,
+    )
+    context = SimpleNamespace(
+        user_data={"awaiting_complaint": True},
+        bot_data={"records": records},
+        bot=SimpleNamespace(),
+    )
+
+    handled = await complaints.handle_complaint_text(update, context)
+
+    assert handled is True
+    assert message.replies == []
+    assert context.user_data["awaiting_complaint"] is True
+    assert await records.find("USER_COMPLAINT", user_id=101) == []

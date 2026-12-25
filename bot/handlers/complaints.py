@@ -72,7 +72,7 @@ async def handle_complaint_text(update: Update, context: ContextTypes.DEFAULT_TY
     if message is None or user is None:
         return True
     if chat is None or getattr(chat, "type", None) != "private":
-        await message.reply_text("Please send your complaint in the bot's private chat.")
+        # The flow is private-only. Never echo complaint-related text into a group.
         return True
 
     text = str(getattr(message, "text", "") or "").strip()
