@@ -163,7 +163,7 @@ def _voting_prompt() -> str:
         "Set the voting limit for each Telegram account in this giveaway.\n\n"
         "<b>Multi ON</b> — one vote for each contestant. An account may vote "
         "for A, B and C once each, but cannot vote for A twice.\n\n"
-        "<b>Multi OFF</b> — one active vote total. An account may move its vote "
+        "<b>Multi OFF</b> — one vote total, with one active vote at a time. An account may move its vote "
         "from A to B or C at any time; the previous entry's count is reduced automatically.\n\n"
         "This rule applies only to this giveaway. Self-voting is a separate setting."
     )
