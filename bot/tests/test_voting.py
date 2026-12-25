@@ -109,11 +109,10 @@ async def test_multi_vote_off_allows_only_one_total_vote_per_campaign(records, a
     )
 
     await vs.cast_vote("g-off", p1.id, voter_id=111)
-    with pytest.raises(VoteError, match="already_voted"):
-        await vs.cast_vote("g-off", p2.id, voter_id=111)
+    await vs.cast_vote("g-off", p2.id, voter_id=111)
 
-    assert (await records.get(p1.id)).data["votes"] == 1
-    assert (await records.get(p2.id)).data["votes"] == 0
+    assert (await records.get(p1.id)).data["votes"] == 0
+    assert (await records.get(p2.id)).data["votes"] == 1
 
 
 @pytest.mark.asyncio
@@ -135,8 +134,12 @@ async def test_multi_vote_mode_is_per_campaign(records, audit):
     await vs.cast_vote("g-on", participants["g-on"][0].id, voter_id=777)
     await vs.cast_vote("g-on", participants["g-on"][1].id, voter_id=777)
 
-    with pytest.raises(VoteError, match="already_voted"):
-        await vs.cast_vote("g-off", participants["g-off"][1].id, voter_id=777)
+    await vs.cast_vote("g-off", participants["g-off"][1].id, voter_id=777)
+
+    assert (await records.get(participants["g-off"][0].id)).data["votes"] == 0
+    assert (await records.get(participants["g-off"][1].id)).data["votes"] == 1
+    assert (await records.get(participants["g-on"][0].id)).data["votes"] == 1
+    assert (await records.get(participants["g-on"][1].id)).data["votes"] == 1
 
 
 
