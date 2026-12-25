@@ -132,17 +132,17 @@ async def handle_complaint_text(update: Update, context: ContextTypes.DEFAULT_TY
 
     last_name = str(getattr(user, "last_name", "") or "").strip()[:80]
     display_name = " ".join(part for part in (first_name, last_name) if part) or "Telegram user"
-    username_line = f"Username: @{esc(username)}\\n" if username else ""
+    username_line = f"Username: @{esc(username)}\n" if username else ""
     profile_link = f"tg://user?id={int(user.id)}"
     owner_text = (
-        f"<b>{sc('NEW USER COMPLAINT')}</b>\\n\\n"
-        f"Complaint ID: <code>{esc(record.id)}</code>\\n"
-        f"Name: {esc(display_name)}\\n"
+        f"<b>{sc('NEW USER COMPLAINT')}</b>\n\n"
+        f"Complaint ID: <code>{esc(record.id)}</code>\n"
+        f"Name: {esc(display_name)}\n"
         f"{username_line}"
-        f"Telegram ID: <code>{int(user.id)}</code>\\n"
-        f'<a href="{profile_link}">Open user profile</a>\\n\\n'
-        f"<b>Complaint / Issue</b>\\n<blockquote>{esc(text)}</blockquote>\\n\\n"
-        f"Review: <code>/admin complaints view {esc(record.id)}</code>\\n"
+        f"Telegram ID: <code>{int(user.id)}</code>\n"
+        f'<a href="{profile_link}">Open user profile</a>\n\n'
+        f"<b>Complaint / Issue</b>\n<blockquote>{esc(text)}</blockquote>\n\n"
+        f"Review: <code>/admin complaints view {esc(record.id)}</code>\n"
         f"Close: <code>/admin complaints close {esc(record.id)}</code>"
     )
     notified = False
@@ -243,16 +243,16 @@ async def complaints_admin_cmd(
         first_name = str(record.data.get("first_name") or "").strip()
         last_name = str(record.data.get("last_name") or "").strip()
         display_name = " ".join(part for part in (first_name, last_name) if part) or "Telegram user"
-        username_line = f"Username: @{esc(username)}\\n" if username else ""
+        username_line = f"Username: @{esc(username)}\n" if username else ""
         await message.reply_text(
-            f"<b>{sc('COMPLAINT DETAILS')}</b>\\n"
-            f"ID: <code>{esc(record.id)}</code>\\n"
-            f"Status: <b>{esc(record.status)}</b>\\n"
-            f"Name: {esc(display_name)}\\n"
+            f"<b>{sc('COMPLAINT DETAILS')}</b>\n"
+            f"ID: <code>{esc(record.id)}</code>\n"
+            f"Status: <b>{esc(record.status)}</b>\n"
+            f"Name: {esc(display_name)}\n"
             f"{username_line}"
-            f"Telegram ID: <code>{user_id}</code>\\n"
-            f'<a href="tg://user?id={user_id}">Open user profile</a>\\n\\n'
-            f"<b>Complaint / Issue</b>\\n<blockquote>{esc(str(record.data.get('text') or ''))}</blockquote>\\n\\n"
+            f"Telegram ID: <code>{user_id}</code>\n"
+            f'<a href="tg://user?id={user_id}">Open user profile</a>\n\n'
+            f"<b>Complaint / Issue</b>\n<blockquote>{esc(str(record.data.get('text') or ''))}</blockquote>\n\n"
             f"Close: <code>/admin complaints close {esc(record.id)}</code>",
             parse_mode="HTML",
             reply_markup=_user_profile_keyboard(user_id) if user_id else None,
