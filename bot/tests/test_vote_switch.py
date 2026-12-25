@@ -132,7 +132,7 @@ async def test_stale_membership_transition_cannot_deduct_after_vote_switch(recor
     service, first, second = await _single_vote_fixture(records, audit, "stale-membership-switch")
 
     original = await service.cast_vote("stale-membership-switch", first.id, voter_id=7006)
-    # Simulate a membership worker that read the old vote before the switch,
+    # Regression: simulate a membership worker that read the old vote before the switch,
     # then reaches storage only after the vote has moved to the second entry.
     await service.cast_vote("stale-membership-switch", second.id, voter_id=7006)
 
