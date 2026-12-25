@@ -260,9 +260,10 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.message.reply_text("We could not complete your vote right now. Please try again.")
         raise
 
+    vote_data = getattr(vote_record, "data", {}) or {}
     switched_from = (
-        str(vote_record.data.get("last_switch_from_participant_id") or "")
-        if vote_record.data.get("last_vote_action") == "switched" else ""
+        str(vote_data.get("last_switch_from_participant_id") or "")
+        if vote_data.get("last_vote_action") == "switched" else ""
     )
     refreshed_participant_ids = list(dict.fromkeys(
         candidate_id for candidate_id in (switched_from, participant_id) if candidate_id
@@ -303,7 +304,7 @@ async def vote_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TY
     if creator_sync:
         try:
             await creator_sync.enqueue_vote_details(
-                giveaway_id, participant, user, vote_record.id, vote_version=vote_record.version
+                giveaway_id, participant, user, vote_record.id, vote_version=int(getattr(vote_record, "version", 1) or 1)
             )
         except Exception:
             pass
