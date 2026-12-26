@@ -32,7 +32,11 @@ RECORD_TYPES = {
     "CONTESTANT_PUBLISH",   # dedup key: one per approved participant ever published to the voting channel
     "MODERATION_ALERT",     # dedup key: one per (chat_id, message_id) channel-content moderation alert
     "PAYMENT_ADMIN_GRANT",
+    "GIVEAWAY_HOST_CHANNEL", # a host-owned channel used as a giveaway publication destination
+    "USER_COMPLAINT",       # private user-submitted complaint retained for Owner review
     "CHANNEL",              # a host's connected Telegram channel (multi-channel CONNECT system)
+    "JOIN_WELCOME_TARGET",   # Owner-attached channels/groups that trigger a welcome DM
+    "JOIN_WELCOME_DM",       # idempotent welcome-DM delivery state per user and chat
 }
 
 

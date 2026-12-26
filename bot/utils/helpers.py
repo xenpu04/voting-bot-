@@ -44,6 +44,7 @@ AWAITING_STATE_KEYS = (
     "awaiting_payment_qr_photo",
     "awaiting_disqualify_id",
     "awaiting_user_vote_lookup",
+    "awaiting_complaint",
     "gw_pending_create",
     "gw_pending_host_channel_id",
 )

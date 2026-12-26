@@ -37,6 +37,19 @@ async def giveaway_selected_callback(update: Update, context: ContextTypes.DEFAU
         return
 
     is_host = await giveaway_service.is_host(giveaway_id, update.effective_user.id)
+    if not is_host:
+        await query.answer("❌ Only the host can manage this giveaway.", show_alert=True)
+        return
+    campaign_state = str(giveaway.data.get("state") or giveaway.status or "").upper()
+    if campaign_state not in {"ACTIVE", "RUNNING", "OPEN"}:
+        active_giveaways = await giveaway_service.list_active_by_host(update.effective_user.id)
+        await safe_edit(
+            query,
+            "ℹ️ This giveaway has ended and is no longer in the running list.",
+            reply_markup=giveaway_picker(active_giveaways[:20], "pg_dash"),
+        )
+        await query.answer("This giveaway has already ended.", show_alert=True)
+        return
 
     if ctx_code == "dash":
         if not is_host:
@@ -161,9 +174,9 @@ async def giveaways_menu_action_callback(update: Update, context: ContextTypes.D
 
     if action == "gw_manage":
         giveaway_service = context.bot_data["giveaway_service"]
-        giveaways = await giveaway_service.list_by_host(update.effective_user.id)
+        giveaways = await giveaway_service.list_active_by_host(update.effective_user.id)
         if not giveaways:
-            await query.answer("You don't host any giveaways yet — tap 🎁 Create to start one.", show_alert=True)
+            await query.answer("You don't have any running giveaways — tap 🎁 Create to start one.", show_alert=True)
             return
         await safe_edit(query, 
             "🗂 <b>Pick a giveaway to manage:</b>", parse_mode="HTML",

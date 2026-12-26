@@ -140,6 +140,7 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 event_id TEXT,
                 multi_vote_enabled INTEGER NOT NULL DEFAULT 1,
+                vote_version INTEGER NOT NULL DEFAULT 1,
                 FOREIGN KEY(giveaway_id) REFERENCES giveaways(giveaway_id) ON DELETE CASCADE
             );
             CREATE TABLE IF NOT EXISTS ingested_events (
@@ -283,6 +284,8 @@ def init_db() -> None:
             db.execute("ALTER TABLE giveaway_votes ADD COLUMN event_id TEXT")
         if "multi_vote_enabled" not in vote_columns:
             db.execute("ALTER TABLE giveaway_votes ADD COLUMN multi_vote_enabled INTEGER NOT NULL DEFAULT 1")
+        if "vote_version" not in vote_columns:
+            db.execute("ALTER TABLE giveaway_votes ADD COLUMN vote_version INTEGER NOT NULL DEFAULT 1")
         participant_columns = {row[1] for row in db.execute("PRAGMA table_info(giveaway_participants)").fetchall()}
         if "eligible_voter_count" not in participant_columns:
             db.execute("ALTER TABLE giveaway_participants ADD COLUMN eligible_voter_count INTEGER")
@@ -480,6 +483,7 @@ class VoteEvent(BaseModel):
     event_id: str | None = Field(default=None, max_length=80)
     candidate_telegram_user_id: str = Field(min_length=1, max_length=32)
     multi_vote_enabled: bool | None = None
+    vote_version: int = Field(default=1, ge=1, le=2_000_000_000)
     is_anonymous: bool = False
     voter_telegram_user_id: str | None = Field(default=None, max_length=32)
     voter_display_name: str | None = Field(default=None, max_length=100)
@@ -1673,27 +1677,99 @@ def ingest_vote(giveaway_id: str, payload: VoteEvent, _: None = Depends(require_
         photo = payload.voter_profile_photo_url if payload.voter_profile_photo_url and payload.voter_profile_photo_url.startswith("https://") else None
         if voter_id:
             duplicate_sql = (
-                "SELECT vote_id FROM giveaway_votes WHERE giveaway_id=? AND voter_telegram_user_id=? AND multi_vote_enabled=0"
+                "SELECT vote_id,candidate_telegram_user_id,vote_version FROM giveaway_votes WHERE giveaway_id=? AND voter_telegram_user_id=? AND multi_vote_enabled=0"
                 if not multi_enabled else
-                "SELECT vote_id FROM giveaway_votes WHERE giveaway_id=? AND candidate_telegram_user_id=? AND voter_telegram_user_id=? AND multi_vote_enabled=1"
+                "SELECT vote_id,candidate_telegram_user_id,vote_version FROM giveaway_votes WHERE giveaway_id=? AND candidate_telegram_user_id=? AND voter_telegram_user_id=? AND multi_vote_enabled=1"
             )
             duplicate_params = (giveaway_id, voter_id) if not multi_enabled else (giveaway_id, payload.candidate_telegram_user_id, voter_id)
             prior = db.execute(duplicate_sql, duplicate_params).fetchone()
             if prior:
-                # Refresh non-sensitive voter profile details without recording a
-                # second vote. The identity remains hidden for pending/rejected
-                # moderation states when the history endpoint is assembled.
+                if not multi_enabled:
+                    current_version = int(prior["vote_version"] or 1)
+                    incoming_version = max(1, int(payload.vote_version or 1))
+                    if incoming_version <= current_version:
+                        if payload.event_id:
+                            db.execute(
+                                "INSERT OR IGNORE INTO ingested_events(event_id,event_type,received_at) VALUES(?,?,?)",
+                                (payload.event_id, "vote_stale", now),
+                            )
+                        current_total = db.execute(
+                            "SELECT COUNT(*) FROM giveaway_votes WHERE giveaway_id=? AND candidate_telegram_user_id=?",
+                            (giveaway_id, payload.candidate_telegram_user_id),
+                        ).fetchone()[0]
+                        return {
+                            "ok": True,
+                            "stale": True,
+                            "votes_received": int(current_total),
+                            "vote_version": current_version,
+                        }
+
+                    previous_candidate_id = str(prior["candidate_telegram_user_id"])
+                    next_event_id = payload.event_id or uuid.uuid4().hex
+                    db.execute(
+                        "UPDATE giveaway_votes SET candidate_telegram_user_id=?,event_id=?,vote_version=?,"
+                        "voter_display_name=COALESCE(?,voter_display_name),"
+                        "voter_username=COALESCE(?,voter_username),"
+                        "voter_profile_photo_url=COALESCE(?,voter_profile_photo_url) "
+                        "WHERE vote_id=?",
+                        (
+                            payload.candidate_telegram_user_id,
+                            next_event_id,
+                            incoming_version,
+                            payload.voter_display_name,
+                            payload.voter_username,
+                            photo,
+                            prior["vote_id"],
+                        ),
+                    )
+                    if payload.event_id:
+                        db.execute(
+                            "INSERT OR IGNORE INTO ingested_events(event_id,event_type,received_at) VALUES(?,?,?)",
+                            (payload.event_id, "vote_switched", now),
+                        )
+                    if previous_candidate_id != payload.candidate_telegram_user_id:
+                        insert_notification(
+                            db,
+                            payload.candidate_telegram_user_id,
+                            "vote",
+                            "A vote moved to your entry",
+                            "A voter switched their vote to your approved entry.",
+                            giveaway_id,
+                        )
+                    visibility_rows = db.execute(
+                        "SELECT is_anonymous FROM giveaway_votes WHERE giveaway_id=?",
+                        (giveaway_id,),
+                    ).fetchall()
+                    vis_values = {bool(row["is_anonymous"]) for row in visibility_rows}
+                    visibility = "mixed" if len(vis_values) > 1 else ("anonymous" if True in vis_values else "named")
+                    db.execute("UPDATE giveaways SET voting_visibility=? WHERE giveaway_id=?", (visibility, giveaway_id))
+                    current_total = db.execute(
+                        "SELECT COUNT(*) FROM giveaway_votes WHERE giveaway_id=? AND candidate_telegram_user_id=?",
+                        (giveaway_id, payload.candidate_telegram_user_id),
+                    ).fetchone()[0]
+                    return {
+                        "ok": True,
+                        "vote_switched": previous_candidate_id != payload.candidate_telegram_user_id,
+                        "votes_received": int(current_total),
+                        "vote_version": incoming_version,
+                    }
+
+                # Multi ON keeps its existing duplicate protection.
                 if payload.voter_display_name or payload.voter_username or photo:
-                    identity_sql = (
+                    db.execute(
                         "UPDATE giveaway_votes SET voter_display_name=COALESCE(?,voter_display_name),"
                         "voter_username=COALESCE(?,voter_username),"
                         "voter_profile_photo_url=COALESCE(?,voter_profile_photo_url) "
-                        "WHERE giveaway_id=? AND voter_telegram_user_id=?"
+                        "WHERE giveaway_id=? AND voter_telegram_user_id=? AND candidate_telegram_user_id=?",
+                        (
+                            payload.voter_display_name,
+                            payload.voter_username,
+                            photo,
+                            giveaway_id,
+                            voter_id,
+                            payload.candidate_telegram_user_id,
+                        ),
                     )
-                    db.execute(identity_sql, (
-                        payload.voter_display_name, payload.voter_username, photo,
-                        giveaway_id, voter_id,
-                    ))
                 if payload.event_id:
                     db.execute(
                         "INSERT OR IGNORE INTO ingested_events(event_id,event_type,received_at) VALUES(?,?,?)",
@@ -1709,13 +1785,14 @@ def ingest_vote(giveaway_id: str, payload: VoteEvent, _: None = Depends(require_
         try:
             db.execute(
                 "INSERT INTO giveaway_votes(vote_id,giveaway_id,candidate_telegram_user_id,voter_telegram_user_id,"
-                "voter_display_name,voter_username,voter_profile_photo_url,voter_visible,is_anonymous,created_at,event_id,multi_vote_enabled) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "voter_display_name,voter_username,voter_profile_photo_url,voter_visible,is_anonymous,created_at,event_id,multi_vote_enabled,vote_version) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     str(uuid.uuid4()), giveaway_id, payload.candidate_telegram_user_id, voter_id,
                     None if anonymous else payload.voter_display_name,
                     None if anonymous else payload.voter_username,
                     photo, int(not anonymous), int(anonymous), now, event_id, int(multi_enabled),
+                    max(1, int(payload.vote_version or 1)),
                 ),
             )
         except sqlite3.IntegrityError:
@@ -1744,10 +1821,10 @@ def ingest_vote(giveaway_id: str, payload: VoteEvent, _: None = Depends(require_
             giveaway_id,
         )
         vis = db.execute(
-            "SELECT is_anonymous FROM giveaway_votes WHERE giveaway_id=? AND candidate_telegram_user_id=?",
-            (giveaway_id, payload.candidate_telegram_user_id),
+            "SELECT is_anonymous FROM giveaway_votes WHERE giveaway_id=?",
+            (giveaway_id,),
         ).fetchall()
-        vis_values = {bool(r["is_anonymous"]) for r in vis}
+        vis_values = {bool(row["is_anonymous"]) for row in vis}
         visibility = "mixed" if len(vis_values) > 1 else ("anonymous" if True in vis_values else "named")
         db.execute("UPDATE giveaways SET voting_visibility=? WHERE giveaway_id=?", (visibility, giveaway_id))
         total = db.execute(

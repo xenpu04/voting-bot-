@@ -109,11 +109,10 @@ async def test_multi_vote_off_allows_only_one_total_vote_per_campaign(records, a
     )
 
     await vs.cast_vote("g-off", p1.id, voter_id=111)
-    with pytest.raises(VoteError, match="already_voted"):
-        await vs.cast_vote("g-off", p2.id, voter_id=111)
+    await vs.cast_vote("g-off", p2.id, voter_id=111)
 
-    assert (await records.get(p1.id)).data["votes"] == 1
-    assert (await records.get(p2.id)).data["votes"] == 0
+    assert (await records.get(p1.id)).data["votes"] == 0
+    assert (await records.get(p2.id)).data["votes"] == 1
 
 
 @pytest.mark.asyncio
@@ -135,8 +134,12 @@ async def test_multi_vote_mode_is_per_campaign(records, audit):
     await vs.cast_vote("g-on", participants["g-on"][0].id, voter_id=777)
     await vs.cast_vote("g-on", participants["g-on"][1].id, voter_id=777)
 
-    with pytest.raises(VoteError, match="already_voted"):
-        await vs.cast_vote("g-off", participants["g-off"][1].id, voter_id=777)
+    await vs.cast_vote("g-off", participants["g-off"][1].id, voter_id=777)
+
+    assert (await records.get(participants["g-off"][0].id)).data["votes"] == 0
+    assert (await records.get(participants["g-off"][1].id)).data["votes"] == 1
+    assert (await records.get(participants["g-on"][0].id)).data["votes"] == 1
+    assert (await records.get(participants["g-on"][1].id)).data["votes"] == 1
 
 
 
@@ -317,13 +320,15 @@ async def test_deducted_votes_keep_their_multi_vote_slot_reserved(records, audit
         status="approved",
     )
 
-    # Multi OFF: the deducted vote still consumes the account's single
-    # giveaway-wide slot; switching contestants must not bypass the rule.
-    await vs.cast_vote("deduct-off", off_p1.id, voter_id=501)
+    # Multi OFF: membership deduction removes the visible count, but the
+    # same vote record can still move to a new contestant without subtracting twice.
+    original = await vs.cast_vote("deduct-off", off_p1.id, voter_id=501)
     await vs.deduct_for_membership_leave("deduct-off", 501, off_p1.id)
     assert await vs.has_voted("deduct-off", off_p2.id, 501)
-    with pytest.raises(VoteError, match="already_voted"):
-        await vs.cast_vote("deduct-off", off_p2.id, voter_id=501)
+    moved = await vs.cast_vote("deduct-off", off_p2.id, voter_id=501)
+    assert moved.id == original.id
+    assert (await records.get(off_p1.id)).data["votes"] == 0
+    assert (await records.get(off_p2.id)).data["votes"] == 1
 
     # Multi ON: the deducted slot remains reserved for that contestant,
     # while a different contestant still has its own independent slot.

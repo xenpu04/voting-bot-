@@ -50,6 +50,14 @@ class RecordManager:
         """Atomic find-or-create — see TelegramStorage.save_if_unique."""
         return await self.storage.save_if_unique(type_, unique_fields, data, status=status)
 
+    async def cast_or_switch_single_vote(
+        self, giveaway_id: str, participant_id: str, voter_id: int, data: dict[str, Any]
+    ) -> tuple[Record | None, str, str | None]:
+        """Atomically create, restore, or move a voter's single campaign vote."""
+        return await self.storage.cast_or_switch_single_vote(
+            giveaway_id, participant_id, voter_id, data
+        )
+
     async def get(self, record_id: str) -> Record | None:
         return await self.storage.get_record(record_id)
 

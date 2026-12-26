@@ -22,6 +22,7 @@ from telegram.ext import (
     ApplicationHandlerStop,
     AIORateLimiter,
     ChatMemberHandler,
+    ChatJoinRequestHandler,
 )
 from telegram.request import HTTPXRequest
 
@@ -81,13 +82,15 @@ from security.ban_guard import persistent_user_ban_guard
 from security.permissions import Permissions
 from services.bot_settings import BotSettingsService
 from services.community_service import CommunityService
+from services.join_welcome_service import JoinWelcomeService
 
 from handlers.start import (
     start_cmd, home_callback, giveaways_menu_callback, profile_menu_callback,
     check_membership_callback, ownercheck_cmd, stop_broadcast_cmd, start_broadcast_cmd,
 )
 from handlers.community import community_action_callback, community_credit_request_callback
-from handlers.chat_tracking import track_my_chat_member, track_chat_member
+from handlers.complaints import complaint_callback, handle_complaint_text
+from handlers.chat_tracking import track_my_chat_member, track_chat_member, track_chat_join_request
 from handlers.giveaway import my_giveaways_cmd
 from handlers.giveaway_wizard import (
     start_wizard, host_channel_selected_callback,
@@ -117,6 +120,10 @@ from handlers.pickers import (
     handle_custom_vote_amount_text,
 )
 from handlers.leaderboard import leaderboard_cmd
+from handlers.participant_leaderboard import (
+    my_participation_callback, participant_entries_page_callback,
+    participant_leaderboard_callback, participant_voters_callback,
+)
 from handlers.premium import (
     premium_menu_cmd, premium_menu_callback, plans_cmd, plan_selected_callback, payment_done_callback,
 )
@@ -166,6 +173,8 @@ async def post_init(application: Application) -> None:
     restored_user_bans = await user_ban_service.load()
     bot_settings = BotSettingsService(records)
     await bot_settings.load()  # restore the persisted Premium Emoji ON/OFF preference
+    join_welcome_service = JoinWelcomeService(bot, records)
+    await join_welcome_service.load()
     audit = AuditService(records)
     if recovery_result.get("backup_restored"):
         await audit.log(
@@ -188,17 +197,18 @@ async def post_init(application: Application) -> None:
         format_check=is_valid_groq_key_format,
         format_hint="'gsk_...'",
     )
+    groq_health = pool.health_report()
     if not pool.has_keys():
         logger.error(
-            "Automatic participant-name moderation is disabled: no non-empty GROQ_API_KEY value was loaded."
+            "Automatic participant-name moderation is disabled: no non-empty GROQ_API_KEY value was loaded. "
+            "Check /admin ai after updating the Testing environment variable."
         )
-        await notify_owner(
-            "⚠️ <b>AUTOMATIC NAME APPROVAL IS DISABLED</b>\n\n"
-            "This Bot deployment has no usable Groq API key loaded. New entries will remain in "
-            "manual review or the retry queue instead of receiving an automatic AI verdict. "
-            "Add a valid, non-empty <code>GROQ_API_KEY_1</code> value in Railway Variables "
-            "for this environment, then restart the Bot. Queued capacity/configuration entries "
-            "will be checked again automatically."
+    elif groq_health["wrong_format"]:
+        logger.error(
+            "Automatic participant-name moderation is disabled: %d/%d Groq API key(s) have an invalid format. "
+            "Check /admin ai; startup diagnostics are kept in Railway logs to avoid repeat Telegram alerts.",
+            groq_health["wrong_format"],
+            groq_health["configured_keys"],
         )
     ai = AiModerationService(pool)
     image_moderation = ImageModerationService(bot, pool, client_factory=ai.client_for_key)
@@ -251,6 +261,7 @@ async def post_init(application: Application) -> None:
         "records": records,
         "user_ban_service": user_ban_service,
         "bot_settings": bot_settings,
+        "join_welcome_service": join_welcome_service,
         "audit_service": audit,
         "permissions": permissions,
         "community_service": community_service,
@@ -285,48 +296,35 @@ async def post_init(application: Application) -> None:
     })
 
     active_giveaways = await giveaway_service.list_active()
-    # Older releases could create multiple active campaigns in one channel
-    # when numeric/string chat IDs did not compare equally. Never end any of
-    # those campaigns automatically; make the overlap visible to the Owner.
+    # Legacy duplicate/ownership conflicts are intentionally NOT sent as
+    # Telegram DMs on every process start. Railway deployments/restarts can
+    # happen for normal configuration updates, and repeating the same owner
+    # alert on every boot creates notification spam. The full read-only report
+    # remains available through /admin giveaways; keep a concise diagnostic
+    # in Railway logs until the conflicts are resolved.
     try:
         channel_conflicts = await giveaway_service.active_channel_conflicts()
         if channel_conflicts:
-            conflict_lines = []
-            for channel_id, campaigns in sorted(channel_conflicts.items()):
-                conflict_lines.append(f"Channel <code>{esc(channel_id)}</code>:")
-                for campaign in campaigns:
-                    conflict_lines.append(
-                        f"• {esc(campaign.data.get('title') or 'Giveaway')} · "
-                        f"host <code>{esc(campaign.data.get('host_id'))}</code> · "
-                        f"giveaway <code>{esc(campaign.id)}</code>"
-                    )
-            await notify_owner(
-                "⚠️ <b>MULTIPLE ACTIVE GIVEAWAYS SHARE A HOSTING CHANNEL</b>\n\n"
-                + "\n".join(conflict_lines)
-                + "\n\nNo campaigns were ended automatically. Review the host/channel assignments "
-                "and end only the campaign(s) you no longer want running."
+            summary = {
+                channel_id: [campaign.id for campaign in campaigns]
+                for channel_id, campaigns in sorted(channel_conflicts.items())
+            }
+            logger.warning(
+                "Active giveaway hosting-channel overlaps remain (no campaigns were changed): %s. "
+                "Run /admin giveaways for the read-only ownership report.",
+                summary,
             )
     except Exception:
         logger.exception("Could not check for overlapping active giveaway destinations.")
+
     try:
         ownership_conflicts = await giveaway_service.active_host_channel_ownership_conflicts()
         if ownership_conflicts:
-            ownership_lines = [
-                "⚠️ <b>GIVEAWAY HOST/CHANNEL OWNER MISMATCH</b>",
-                "",
-            ]
-            for item in ownership_conflicts:
-                ownership_lines.append(
-                    f"• <code>{esc(item['giveaway_id'])}</code> · channel "
-                    f"<code>{esc(item['channel_id'])}</code> · host "
-                    f"<code>{item['host_id']}</code> · channel owner "
-                    f"<code>{esc(item['channel_owner_id'] if item['channel_owner_id'] is not None else 'missing')}</code>"
-                )
-            ownership_lines.extend([
-                "",
-                "No campaigns were changed. Use <code>/admin giveaways</code> for the complete read-only audit.",
-            ])
-            await notify_owner("\n".join(ownership_lines))
+            logger.warning(
+                "Active giveaway host/channel ownership mismatches remain (no campaigns were changed): %s. "
+                "Run /admin giveaways for the read-only ownership report.",
+                ownership_conflicts,
+            )
     except Exception:
         logger.exception("Could not audit active giveaway host/channel ownership.")
 
@@ -367,13 +365,13 @@ async def post_init(application: Application) -> None:
         raise
 
     register_jobs(application)
-    # Only touch live channel posts after the stored active-giveaway set has
-    # passed its startup/restore verification above.
+    # Retire old tracked leaderboard posts after restore verification.
+    # Hosting channels now contain contestant cards only; standings are private/on-demand.
     for active_giveaway in active_giveaways:
         try:
-            await contestant_service.refresh_live_leaderboard(bot, active_giveaway.id)
+            await contestant_service.remove_live_leaderboard(bot, active_giveaway.id)
         except Exception:
-            logger.warning("Could not refresh live leaderboard for an active giveaway.", exc_info=True)
+            logger.warning("Could not remove an old live leaderboard post.", exc_info=True)
     if release_checkpoint is not None:
         # Consume the one-shot manifest only after the snapshot and active
         # giveaway set have been verified and background jobs are registered.
@@ -395,18 +393,9 @@ async def post_init(application: Application) -> None:
         "ON" if bot_settings.premium_emoji_enabled else "OFF",
     )
 
-    try:
-        recovery_note = "Encrypted backup restored. " if recovery_result.get("backup_restored") else ""
-        await bot.send_message(
-            chat_id=CONFIG.owner_id,
-            text=(
-                f"✅ Bot started. {recovery_note}Restored {recovery_result.get('loaded', 0)} records; "
-                f"{len(active_giveaways)} active giveaway(s) resumed. Auto-end and background monitoring restarted. "
-                f"Payments are {'ON' if CONFIG.payments_enabled else 'OFF'}."
-            ),
-        )
-    except Exception:
-        pass
+    # Normal startup/redeploy status is recorded in Railway logs above.
+    # Avoid an unsolicited Telegram DM on every config-triggered redeploy;
+    # critical restore failures still use notify_owner earlier in this flow.
 
 
 async def post_shutdown(application: Application) -> None:
@@ -741,6 +730,9 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     """
     if update.effective_user is None or update.channel_post is not None:
         return
+    if context.user_data.get("awaiting_complaint"):
+        if await handle_complaint_text(update, context):
+            return
     if context.user_data.get("owner_user_access_pending"):
         if await handle_owner_user_access_text(update, context):
             return
@@ -812,7 +804,7 @@ def build_application() -> Application:
         .concurrent_updates(UserKeyedUpdateProcessor(CONFIG.update_concurrency, queue_size=CONFIG.update_queue_size))
         .request(HTTPXRequest(**request_kwargs))
         .get_updates_request(HTTPXRequest(**get_updates_kwargs))
-        .rate_limiter(AIORateLimiter(overall_max_rate=25, group_max_rate=0, max_retries=3))
+        .rate_limiter(AIORateLimiter(overall_max_rate=25, group_max_rate=18, group_time_period=60, max_retries=3))
         .post_init(post_init)
         .post_shutdown(post_shutdown)
         .build()
@@ -864,6 +856,7 @@ def build_application() -> Application:
     app.add_handler(ChatMemberHandler(track_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     # Requires the Bot to be an admin in the giveaway channel to receive voter join/leave updates.
     app.add_handler(ChatMemberHandler(track_chat_member, ChatMemberHandler.CHAT_MEMBER))
+    app.add_handler(ChatJoinRequestHandler(track_chat_join_request))
 
     # Callback queries (button presses) — routed by action prefix
     app.add_handler(CallbackQueryHandler(owner_panel_callback, pattern=r"^owner_panel$"))
@@ -872,8 +865,13 @@ def build_application() -> Application:
     app.add_handler(CallbackQueryHandler(owner_user_access_cancel_callback, pattern=r"^owner_user:cancel$"))
     app.add_handler(CallbackQueryHandler(community_action_callback, pattern=r"^community:"))
     app.add_handler(CallbackQueryHandler(community_credit_request_callback, pattern=r"^community_req:"))
+    app.add_handler(CallbackQueryHandler(complaint_callback, pattern=r"^complaint:"))
     app.add_handler(CallbackQueryHandler(home_callback, pattern=r"^home(:|$)"))
     app.add_handler(CallbackQueryHandler(giveaways_menu_callback, pattern=r"^giveaways(:|$)"))
+    app.add_handler(CallbackQueryHandler(my_participation_callback, pattern=r"^my_participation$"))
+    app.add_handler(CallbackQueryHandler(participant_entries_page_callback, pattern=r"^p_entries(:|$)"))
+    app.add_handler(CallbackQueryHandler(participant_leaderboard_callback, pattern=r"^p_lb:"))
+    app.add_handler(CallbackQueryHandler(participant_voters_callback, pattern=r"^p_voters:"))
     app.add_handler(CallbackQueryHandler(profile_menu_callback, pattern=r"^profile(:|$)"))
     app.add_handler(CallbackQueryHandler(channels_menu_callback, pattern=r"^channels(:|$)"))
     app.add_handler(CallbackQueryHandler(add_channel_start_callback, pattern=r"^ch_add(:|$)"))

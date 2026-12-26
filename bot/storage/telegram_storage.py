@@ -427,6 +427,7 @@ class TelegramStorage:
                 vote is None
                 or vote.type != "VOTE"
                 or vote.status != expected_status
+                or vote.data.get("participant_id") != participant_id
                 or participant is None
                 or participant.type != "PARTICIPANT"
             ):
@@ -518,6 +519,195 @@ class TelegramStorage:
             await asyncio.to_thread(self._persist_snapshot)
             self._queue_write(rec)
             return rec, True
+
+    async def cast_or_switch_single_vote(
+        self,
+        giveaway_id: str,
+        participant_id: str,
+        voter_id: int,
+        data: dict[str, Any],
+    ) -> tuple[Optional[Record], str, str | None]:
+        """Atomically create, restore, or switch a single active campaign vote.
+
+        The vote record keeps one stable ID. A switch creates a new immutable
+        storage-chat version of that record and adjusts both participant
+        counters in the same snapshot commit. Outcomes are: created, switched,
+        restored, duplicate, conflict, and invalid_participant.
+        """
+        async with self._lock:
+            target = self._by_id.get(participant_id)
+            if (
+                target is None
+                or target.type != "PARTICIPANT"
+                or target.data.get("giveaway_id") != giveaway_id
+                or target.status != "approved"
+                or target.data.get("disqualified")
+            ):
+                return None, "invalid_participant", None
+
+            fields = {"giveaway_id": giveaway_id, "voter_id": int(voter_id)}
+            candidate_ids = self._candidate_record_ids("VOTE", fields)
+            if candidate_ids is None:
+                candidate_ids = set(self._by_type.get("VOTE", set()))
+            matches = [
+                self._by_id[rid]
+                for rid in candidate_ids
+                if rid in self._by_id
+                and self._by_id[rid].type == "VOTE"
+                and all(self._by_id[rid].data.get(key) == value for key, value in fields.items())
+            ]
+            if len(matches) > 1:
+                # A single-vote campaign should have one record per voter.
+                # Do not guess which of multiple historical records is authoritative.
+                return None, "conflict", None
+
+            existing = matches[0] if matches else None
+            if existing is not None and existing.status not in {"valid", "deducted"}:
+                return None, "conflict", None
+            if existing is None:
+                vote = Record(
+                    type="VOTE",
+                    id=new_id("vote"),
+                    version=1,
+                    status="valid",
+                    data={**data, "giveaway_id": giveaway_id, "participant_id": participant_id,
+                          "voter_id": int(voter_id), "last_vote_action": "created"},
+                )
+                current = int(target.data.get("votes", 0) or 0)
+                target_next = Record(
+                    type=target.type,
+                    id=target.id,
+                    version=target.version + 1,
+                    status=target.status,
+                    data={**target.data, "votes": max(0, current + 1)},
+                    created_at=target.created_at,
+                )
+                self._index_record(vote)
+                self._index_record(target_next)
+                try:
+                    await asyncio.to_thread(self._persist_snapshot)
+                except Exception:
+                    self._remove_record_indexes(vote)
+                    self._by_id.pop(vote.id, None)
+                    self._index_record(target)
+                    raise
+                self._queue_write(vote)
+                self._queue_write(target_next)
+                return vote, "created", None
+
+            old_participant_id = str(existing.data.get("participant_id") or "")
+            was_counted = existing.status == "valid"
+
+            if old_participant_id == participant_id and was_counted:
+                return existing, "duplicate", None
+
+            old_participant = self._by_id.get(old_participant_id)
+            if old_participant_id != participant_id and (
+                old_participant is None
+                or old_participant.type != "PARTICIPANT"
+                or old_participant.data.get("giveaway_id") != giveaway_id
+            ):
+                return None, "invalid_participant", None
+
+            if old_participant_id == participant_id:
+                # A membership-deducted vote can be restored by a fresh,
+                # successful vote confirmation for that same contestant.
+                now = time.time()
+                vote_next = Record(
+                    type=existing.type,
+                    id=existing.id,
+                    version=existing.version + 1,
+                    status="valid",
+                    data={
+                        **existing.data,
+                        **data,
+                        "giveaway_id": giveaway_id,
+                        "participant_id": participant_id,
+                        "voter_id": int(voter_id),
+                        "last_vote_action": "restored",
+                        "last_switch_from_participant_id": None,
+                        "restored_at": now,
+                    },
+                    created_at=existing.created_at,
+                )
+                current = int(target.data.get("votes", 0) or 0)
+                target_next = Record(
+                    type=target.type,
+                    id=target.id,
+                    version=target.version + 1,
+                    status=target.status,
+                    data={**target.data, "votes": max(0, current + 1)},
+                    created_at=target.created_at,
+                )
+                self._index_record(vote_next)
+                self._index_record(target_next)
+                try:
+                    await asyncio.to_thread(self._persist_snapshot)
+                except Exception:
+                    self._index_record(existing)
+                    self._index_record(target)
+                    raise
+                self._queue_write(vote_next)
+                self._queue_write(target_next)
+                return vote_next, "restored", None
+
+            # A different contestant was selected. Subtract the previous
+            # vote only when it was still counted; membership-deducted votes
+            # have already been removed from the old contestant's total.
+            old_current = int(old_participant.data.get("votes", 0) or 0)
+            new_current = int(target.data.get("votes", 0) or 0)
+            old_delta = -1 if was_counted else 0
+            now = time.time()
+            vote_next = Record(
+                type=existing.type,
+                id=existing.id,
+                version=existing.version + 1,
+                status="valid",
+                data={
+                    **existing.data,
+                    **data,
+                    "giveaway_id": giveaway_id,
+                    "participant_id": participant_id,
+                    "voter_id": int(voter_id),
+                    "last_vote_action": "switched",
+                    "last_switch_from_participant_id": old_participant_id,
+                    "last_switch_at": now,
+                    "switch_count": int(existing.data.get("switch_count", 0) or 0) + 1,
+                },
+                created_at=existing.created_at,
+            )
+            old_next = Record(
+                type=old_participant.type,
+                id=old_participant.id,
+                version=old_participant.version + 1,
+                status=old_participant.status,
+                data={**old_participant.data, "votes": max(0, old_current + old_delta)},
+                created_at=old_participant.created_at,
+            )
+            new_next = Record(
+                type=target.type,
+                id=target.id,
+                version=target.version + 1,
+                status=target.status,
+                data={**target.data, "votes": max(0, new_current + 1)},
+                created_at=target.created_at,
+            )
+
+            self._index_record(vote_next)
+            self._index_record(old_next)
+            self._index_record(new_next)
+            try:
+                await asyncio.to_thread(self._persist_snapshot)
+            except Exception:
+                self._index_record(existing)
+                self._index_record(old_participant)
+                self._index_record(target)
+                raise
+
+            self._queue_write(vote_next)
+            self._queue_write(old_next)
+            self._queue_write(new_next)
+            return vote_next, "switched", old_participant_id
 
     async def save_giveaway_if_channel_available(
         self, data: dict[str, Any], status: str = "ACTIVE",
