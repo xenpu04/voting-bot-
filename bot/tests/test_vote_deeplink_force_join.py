@@ -82,7 +82,7 @@ async def test_plain_start_checks_only_the_global_force_join_channel(monkeypatch
 
     assert membership.calls == [(70001, [GLOBAL_FORCE_JOIN])]
     assert len(message.replies) == 1
-    assert "ACCESS REQUIRED" in message.replies[0][0]
+    assert "Please join our official channel" in message.replies[0][0]
 
 
 @pytest.mark.asyncio
@@ -105,7 +105,7 @@ async def test_vote_deep_link_skips_plain_start_gate_and_routes_to_vote_flow(mon
     routed = []
 
     async def fake_join_cmd(routed_update, routed_context, message=None):
-        routed.append((list(routed_context.args), message))
+        routed.append((list(routed_context.args), message or routed_update.message))
 
     monkeypatch.setattr(participant, "join_cmd", fake_join_cmd)
 
