@@ -138,6 +138,13 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # this user gets their first approved giveaway entry.
     launch_new_giveaway = False
     launch_channels = False
+    # Vote deep-links must reach the vote-specific gate below. That gate
+    # checks the global channel plus this exact giveaway's own Force-Join
+    # channels and hosting channel together, instead of prompting for the
+    # global channel first and the campaign channel in a second step.
+    is_vote_deep_link = bool(
+        context.args and str(context.args[0]).strip().startswith("vote_")
+    )
     if context.args:
         start_parameter = str(context.args[0]).strip()
         if start_parameter.startswith("ref_"):
@@ -171,7 +178,11 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Real, live Telegram verification — never assume a click means the
     # user actually joined.
-    membership_status = "member" if user.id == CONFIG.owner_id else await _membership_status(context, user.id)
+    membership_status = (
+        "member"
+        if user.id == CONFIG.owner_id or is_vote_deep_link
+        else await _membership_status(context, user.id)
+    )
     if membership_status != "member":
         # Preserve a deep-link giveaway id (if any) so that once membership
         # is verified, the user lands in the giveaway they actually opened.
