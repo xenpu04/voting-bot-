@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 
+# The single bot-wide Force-Join channel checked on normal /start.
 GLOBAL_FORCE_JOIN = "@growxchannel"
 
 
